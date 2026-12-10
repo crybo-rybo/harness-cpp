@@ -7,8 +7,10 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <scry/error.hpp>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -107,17 +109,12 @@ inline constexpr TurnId turn_id{42};
   };
 }
 
-[[nodiscard]] inline ToolResultReady
-result(std::string id, std::string json, const MachineTimePoint observed_at = at(1ms),
-       const bool is_error = false) {
+[[nodiscard]] inline ToolResultBlock tool_result(std::string id, std::string json,
+                                                 const bool is_error = false) {
   return {
-      .result =
-          {
-              .tool_call_id = std::move(id),
-              .result = scrydantic::Json{.text = std::move(json)},
-              .is_error = is_error,
-          },
-      .observed_at = observed_at,
+      .tool_call_id = std::move(id),
+      .result = scrydantic::Json{.text = std::move(json)},
+      .is_error = is_error,
   };
 }
 
@@ -132,14 +129,30 @@ final_response(std::string text = "done", const std::uint64_t input_tokens = 7,
   };
 }
 
-// Asserts the transition applied and issued exactly one Command. Callers that only
-// need the assertion discard the reference.
-template <typename Command>
-const Command& only_command(const TransitionResult& result) {
-  REQUIRE(result.status == TransitionStatus::applied);
-  REQUIRE(result.commands.size() == 1);
-  REQUIRE(std::holds_alternative<Command>(result.commands.front()));
-  return std::get<Command>(result.commands.front());
+// Asserts that a transition produced an action of type `Target` (either a
+// direct MachineAction alternative or an alternative nested inside WorkerEvent).
+template <typename Target>
+const Target& expect_action(const std::optional<MachineAction>& action) {
+  REQUIRE(action);
+  if constexpr (std::is_same_v<Target, IssueModelRequest> ||
+                std::is_same_v<Target, ScheduleRetryWake> ||
+                std::is_same_v<Target, PublishToolBatch> ||
+                std::is_same_v<Target, WorkerEvent>) {
+    REQUIRE(std::holds_alternative<Target>(*action));
+    return std::get<Target>(*action);
+  } else {
+    REQUIRE(std::holds_alternative<WorkerEvent>(*action));
+    const auto& event = std::get<WorkerEvent>(*action);
+    REQUIRE(std::holds_alternative<Target>(event));
+    return std::get<Target>(event);
+  }
+}
+
+[[nodiscard]] inline const ToolCallEvent&
+only_tool_call(const std::optional<MachineAction>& action) {
+  const auto& batch = expect_action<PublishToolBatch>(action);
+  REQUIRE(batch.calls.size() == 1);
+  return batch.calls.front();
 }
 
 [[nodiscard]] inline TurnMachine
@@ -149,64 +162,36 @@ make_machine(const RetryPolicy policy = retry_policy(),
 }
 
 inline void begin(TurnMachine& machine, const std::chrono::milliseconds elapsed = 0ms) {
-  const auto result = machine.apply(BeginTurn{.observed_at = at(elapsed)});
-  only_command<IssueModelRequest>(result);
+  static_cast<void>(expect_action<IssueModelRequest>(machine.begin(at(elapsed))));
 }
 
 inline void enter_streaming(TurnMachine& machine) {
   begin(machine);
-  const auto result = machine.apply(ModelTextDelta{.text = "first"});
-  only_command<PublishTextDelta>(result);
+  const auto delta = machine.on_text_delta("first");
+  REQUIRE(delta);
+  CHECK(delta->turn_id == turn_id);
 }
 
 inline void enter_retry_wait(TurnMachine& machine) {
   begin(machine);
-  const auto result = machine.apply(AttemptFailed{
-      .error = error(ErrorCategory::network),
-      .observed_at = at(0ms),
-  });
-  only_command<ScheduleRetryWake>(result);
+  static_cast<void>(expect_action<ScheduleRetryWake>(
+      machine.on_attempt_failed(error(ErrorCategory::network), at(0ms))));
 }
 
 inline void enter_awaiting_tool(TurnMachine& machine) {
   begin(machine);
-  const auto result = machine.apply(ModelCompleted{.response = tool_response()});
-  only_command<PublishToolCall>(result);
+  static_cast<void>(only_tool_call(machine.on_model_completed(tool_response())));
 }
 
-[[nodiscard]] inline bool is_terminal_command(const MachineCommand& command) {
-  return std::holds_alternative<CommitCompletion>(command) ||
-         std::holds_alternative<PublishError>(command) ||
-         std::holds_alternative<PublishCancelled>(command);
-}
-
-// One sample of every event, in MachineEvent's alternative order.
-[[nodiscard]] inline std::vector<MachineEvent> sample_events() {
-  return {
-      BeginTurn{.observed_at = at(0ms)},
-      ModelTextDelta{.text = "delta"},
-      ModelSemanticOutput{},
-      ModelCompleted{.response = text_response()},
-      AttemptFailed{
-          .error = error(ErrorCategory::protocol),
-          .observed_at = at(0ms),
-      },
-      RetryWake{.observed_at = at(100ms)},
-      result("call-1", "{}", at(0ms)),
-      ToolExecutionFailed{.error = error(ErrorCategory::resource_limit)},
-      AnswerAccepted{.call_id = "call-1"},
-      CancelTurn{},
-  };
-}
-
-// The sample events a phase must reject: every one but the Accepted kinds.
-template <typename... Accepted>
-[[nodiscard]] std::vector<MachineEvent> events_except() {
-  auto events = sample_events();
-  std::erase_if(events, [](const MachineEvent& event) {
-    return (std::holds_alternative<Accepted>(event) || ...);
-  });
-  return events;
+[[nodiscard]] inline bool
+is_terminal_action(const std::optional<MachineAction>& action) {
+  if (!action || !std::holds_alternative<WorkerEvent>(*action)) {
+    return false;
+  }
+  const auto& event = std::get<WorkerEvent>(*action);
+  return std::holds_alternative<CompletionEvent>(event) ||
+         std::holds_alternative<ErrorEvent>(event) ||
+         std::holds_alternative<CancelledEvent>(event);
 }
 
 } // namespace scry::detail::machine_test

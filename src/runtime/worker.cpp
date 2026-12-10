@@ -50,13 +50,6 @@ namespace {
   return event;
 }
 
-void append_commands(std::deque<MachineCommand>& destination,
-                     TransitionResult transition) {
-  for (auto& command : transition.commands) {
-    destination.push_back(std::move(command));
-  }
-}
-
 [[nodiscard]] bool contains_secret(const std::string_view text,
                                    const std::string_view secret) noexcept {
   return !secret.empty() && text.find(secret) != std::string_view::npos;
@@ -173,67 +166,48 @@ void WorkerActor::process_turn(SendTurnCommand&& command,
           .limit_policy = config_.tool_round_limit,
       },
   };
-  std::deque<MachineCommand> machine_commands;
-  if (command.cancelled->load(std::memory_order_acquire)) {
-    append_commands(machine_commands, machine.apply(CancelTurn{}));
-  } else {
-    append_commands(machine_commands, machine.apply(BeginTurn{
-                                          .observed_at = time_.now(),
-                                      }));
-  }
+  auto action = command.cancelled->load(std::memory_order_acquire)
+                    ? machine.cancel()
+                    : machine.begin(time_.now());
 
   while (!stopped.stop_requested()) {
-    if (machine_commands.empty()) {
+    if (!action) {
       if (machine.phase() == MachinePhase::awaiting_tool) {
-        append_commands(machine_commands, wait_for_tool(machine, command, stopped));
+        action = wait_for_tool(machine, command, stopped);
         continue;
+      }
+      assert(machine.phase() == MachinePhase::terminal);
+      if (machine.phase() != MachinePhase::terminal) {
+        publish_unhandled_failure(command.turn_id);
       }
       return;
     }
-    auto next = std::move(machine_commands.front());
-    machine_commands.pop_front();
-    process_machine_command(machine, std::move(next), command, stopped,
-                            machine_commands);
-  }
-}
-
-void WorkerActor::process_machine_command(
-    TurnMachine& machine, MachineCommand command, const SendTurnCommand& turn,
-    const std::stop_token& stopped, std::deque<MachineCommand>& pending_commands) {
-  if (auto* issue = std::get_if<IssueModelRequest>(&command)) {
-    if (turn.cancelled->load(std::memory_order_acquire)) {
-      append_commands(pending_commands, machine.apply(CancelTurn{}));
+    if (auto* issue = std::get_if<IssueModelRequest>(&*action)) {
+      action =
+          command.cancelled->load(std::memory_order_acquire)
+              ? machine.cancel()
+              : perform_attempt(machine, std::move(*issue), command.cancelled, stopped);
+    } else if (const auto* wake = std::get_if<ScheduleRetryWake>(&*action)) {
+      action = wait_for_retry(machine, *wake, command.cancelled, stopped);
+    } else if (auto* batch = std::get_if<PublishToolBatch>(&*action)) {
+      if (events_->push_batch(std::move(batch->calls), streamed_event_limit())) {
+        action.reset();
+      } else {
+        action = machine.on_tool_failure(worker_error(
+            ErrorCategory::resource_limit,
+            "tool-call batch exceeds the configured queue limit", command.turn_id));
+      }
     } else {
-      append_commands(pending_commands, perform_attempt(machine, std::move(*issue),
-                                                        turn.cancelled, stopped));
+      publish_terminal_event(std::move(std::get<WorkerEvent>(*action)));
+      return;
     }
-    return;
   }
-  if (const auto* wake = std::get_if<ScheduleRetryWake>(&command)) {
-    append_commands(pending_commands,
-                    wait_for_retry(machine, *wake, turn.cancelled, stopped));
-    return;
-  }
-  if (auto* tool = std::get_if<PublishToolCall>(&command)) {
-    auto published = publish_tool_batch(std::move(*tool), pending_commands);
-    if (!published) {
-      pending_commands.clear();
-      append_commands(pending_commands, machine.apply(ToolExecutionFailed{
-                                            .error = std::move(published.error()),
-                                        }));
-    }
-    return;
-  }
-  // Text deltas are the only other publication, and the machine emits them
-  // while the provider stream is consumed, so everything reaching here ends the
-  // turn and goes out through the queue's terminal reserve.
-  publish_terminal_command(std::move(command));
 }
 
 // Records a failed attempt on the machine: redacts the API key out of the error,
 // fills in the turn and attempt numbers, and draws this attempt's retry jitter.
-TransitionResult WorkerActor::failed_attempt(TurnMachine& machine, Error error,
-                                             const TurnId turn_id) {
+std::optional<MachineAction>
+WorkerActor::failed_attempt(TurnMachine& machine, Error error, const TurnId turn_id) {
   redact_sensitive_fields(error, config_.api_key);
   const auto attempt = machine.attempt_count();
   const auto retry_after = error.retry_after;
@@ -243,19 +217,16 @@ TransitionResult WorkerActor::failed_attempt(TurnMachine& machine, Error error,
   if (error.attempt == 0) {
     error.attempt = attempt;
   }
-  return machine.apply(AttemptFailed{
-      .error = std::move(error),
-      .observed_at = time_.now(),
-      .retry_after = retry_after,
-      .jitter_sample = retry_jitter_sample(retry_jitter_seed_, turn_id, attempt),
-  });
+  return machine.on_attempt_failed(
+      std::move(error), time_.now(), retry_after,
+      retry_jitter_sample(retry_jitter_seed_, turn_id, attempt));
 }
 
 // Takes the issued command by value because it holds the only request snapshot
 // outside the machine. Everything after encoding reads the TransportRequest, so
 // the snapshot is dropped at once: the machine is then its sole owner and a
 // completion moves the transcript out instead of copying it.
-TransitionResult
+std::optional<MachineAction>
 WorkerActor::perform_attempt(TurnMachine& machine, IssueModelRequest issue,
                              const std::shared_ptr<std::atomic<bool>>& cancelled,
                              const std::stop_token& stopped) {
@@ -268,7 +239,11 @@ WorkerActor::perform_attempt(TurnMachine& machine, IssueModelRequest issue,
   AttemptState state{config_.limits};
   BodyChunkSink body_sink{
       [this, &machine, &state](const std::string_view chunk) -> Status {
-        return consume_stream_chunk(machine, state, chunk);
+        state.sse_events.clear();
+        if (auto status = state.parser.push(chunk, state.sse_events); !status) {
+          return status;
+        }
+        return consume_sse_events(machine, state);
       }};
 
   auto result = transport_->perform(*request, stopped, *cancelled, body_sink);
@@ -279,16 +254,13 @@ WorkerActor::perform_attempt(TurnMachine& machine, IssueModelRequest issue,
   if (!response) {
     return failed_attempt(machine, std::move(response.error()), issue.turn_id);
   }
-  return complete_attempt(machine, std::move(*response), *result);
-}
-
-Status WorkerActor::consume_stream_chunk(TurnMachine& machine, AttemptState& state,
-                                         const std::string_view chunk) {
-  state.sse_events.clear();
-  if (auto status = state.parser.push(chunk, state.sse_events); !status) {
-    return status;
+  if (response->provider_request_id.empty()) {
+    response->provider_request_id = result->provider_request_id;
   }
-  return consume_sse_events(machine, state);
+  if (contains_secret(response->provider_request_id, config_.api_key)) {
+    response->provider_request_id.clear();
+  }
+  return machine.on_model_completed(std::move(*response));
 }
 
 Status WorkerActor::consume_sse_events(TurnMachine& machine, AttemptState& state) {
@@ -325,171 +297,97 @@ Result<ModelResponse> WorkerActor::finish_stream(TurnMachine& machine,
   return std::move(*state.completed);
 }
 
-TransitionResult WorkerActor::complete_attempt(TurnMachine& machine,
-                                               ModelResponse response,
-                                               const TransportResult& result) {
-  if (response.provider_request_id.empty()) {
-    response.provider_request_id = result.provider_request_id;
-  }
-  if (contains_secret(response.provider_request_id, config_.api_key)) {
-    response.provider_request_id.clear();
-  }
-  return machine.apply(ModelCompleted{.response = std::move(response)});
-}
-
-TransitionResult
+std::optional<MachineAction>
 WorkerActor::wait_for_retry(TurnMachine& machine, const ScheduleRetryWake& wake,
                             const std::shared_ptr<std::atomic<bool>>& cancelled,
                             const std::stop_token& stopped) {
-  while (!stopped.stop_requested()) {
-    if (cancelled->load(std::memory_order_acquire)) {
-      return machine.apply(CancelTurn{});
+  while (!stopped.stop_requested() && !cancelled->load(std::memory_order_acquire)) {
+    if (auto command = time_.wait_until(*commands_, stopped, wake.deadline)) {
+      accept_command(std::move(*command));
+      continue;
     }
-    auto command = time_.wait_until(*commands_, stopped, wake.deadline);
-    if (!command) {
+    if (stopped.stop_requested() || cancelled->load(std::memory_order_acquire)) {
       break;
     }
-    accept_command(std::move(*command));
+    const auto now = time_.now();
+    if (now >= wake.deadline) {
+      return machine.on_retry_wake(now);
+    }
   }
-  if (stopped.stop_requested() || cancelled->load(std::memory_order_acquire)) {
-    return machine.apply(CancelTurn{});
-  }
-  return machine.apply(RetryWake{
-      .observed_at = time_.now(),
-  });
+  return machine.cancel();
 }
 
-TransitionResult WorkerActor::wait_for_tool(TurnMachine& machine,
-                                            const SendTurnCommand& turn,
-                                            const std::stop_token& stopped) {
+std::optional<MachineAction>
+WorkerActor::wait_for_tool(TurnMachine& machine, const SendTurnCommand& turn,
+                           const std::stop_token& stopped) {
   while (!stopped.stop_requested()) {
     if (turn.cancelled->load(std::memory_order_acquire)) {
-      return machine.apply(CancelTurn{});
+      return machine.cancel();
     }
     auto command = commands_->wait_pop(stopped);
     if (!command) {
       break;
     }
-    auto transition = handle_tool_wait_command(machine, std::move(*command), turn);
-    if (transition) {
-      return std::move(*transition);
+    if (auto* result = std::get_if<ToolResultCommand>(&*command);
+        result != nullptr && result->turn_id == turn.turn_id) {
+      return result->result
+                 ? machine.on_tool_result(std::move(*result->result), time_.now())
+                 : machine.on_tool_failure(std::move(result->result.error()));
     }
+    if (auto* accepted = std::get_if<AnswerAcceptedCommand>(&*command);
+        accepted != nullptr && accepted->turn_id == turn.turn_id) {
+      return machine.on_answer_accepted(accepted->call_id);
+    }
+    if (const auto* cancel = std::get_if<CancelTurnCommand>(&*command);
+        cancel != nullptr && cancel->turn_id == turn.turn_id) {
+      return machine.cancel();
+    }
+    accept_command(std::move(*command));
   }
-  return machine.apply(CancelTurn{});
+  return machine.cancel();
 }
 
-std::optional<TransitionResult>
-WorkerActor::handle_tool_wait_command(TurnMachine& machine, WorkerCommand command,
-                                      const SendTurnCommand& turn) {
-  if (auto* result = std::get_if<ToolResultCommand>(&command)) {
-    if (result->turn_id != turn.turn_id) {
-      return std::nullopt;
-    }
-    if (!result->result) {
-      return machine.apply(
-          ToolExecutionFailed{.error = std::move(result->result.error())});
-    }
-    return machine.apply(ToolResultReady{
-        .result = std::move(*result->result),
-        .observed_at = time_.now(),
-    });
-  }
-  if (auto* accepted = std::get_if<AnswerAcceptedCommand>(&command);
-      accepted != nullptr && accepted->turn_id == turn.turn_id) {
-    return machine.apply(AnswerAccepted{.call_id = std::move(accepted->call_id)});
-  }
-  if (const auto* cancel = std::get_if<CancelTurnCommand>(&command);
-      cancel != nullptr && cancel->turn_id == turn.turn_id) {
-    return machine.apply(CancelTurn{});
-  }
-  accept_command(std::move(command));
-  return std::nullopt;
-}
-
-// Provider events and machine commands are consumed exactly once, so both take
-// ownership of their payloads and streamed text moves through to the event queue.
-// The event sink is the attempt's, so its elements are moved from and the vector
-// is reused.
+// Provider events and machine transitions are consumed exactly once, so both
+// take ownership of their payloads and streamed text moves through to the event
+// queue. The event sink is the attempt's, so its elements are moved from and
+// the vector is reused.
 Status
 WorkerActor::publish_stream_events(TurnMachine& machine,
                                    std::vector<ProviderEvent>& provider_events,
                                    std::optional<ModelResponse>& completed_response,
                                    const bool semantic_output_consumed) {
-  // The machine accepts semantic output whenever an attempt is in flight, so
-  // the transition cannot be refused here; the phase check only skips a no-op.
   if (semantic_output_consumed && machine.phase() == MachinePhase::awaiting_model) {
-    static_cast<void>(machine.apply(ModelSemanticOutput{}));
+    machine.on_semantic_output();
   }
   for (auto& event : provider_events) {
-    auto status = publish_provider_event(machine, std::move(event), completed_response);
-    if (!status) {
-      return status;
-    }
-  }
-  return {};
-}
-
-Status
-WorkerActor::publish_provider_event(TurnMachine& machine, ProviderEvent event,
-                                    std::optional<ModelResponse>& completed_response) {
-  if (auto* text = std::get_if<ProviderTextDelta>(&event)) {
-    auto transition = machine.apply(ModelTextDelta{.text = std::move(text->text)});
-    for (auto& command : transition.commands) {
-      auto* delta = std::get_if<PublishTextDelta>(&command);
-      // A text delta transition publishes text and nothing else.
-      assert(delta != nullptr);
-      if (delta == nullptr) {
-        continue;
+    if (auto* text = std::get_if<ProviderTextDelta>(&event)) {
+      if (auto delta = machine.on_text_delta(std::move(text->text))) {
+        if (auto status =
+                publish_text_delta(std::move(*delta), machine.attempt_count());
+            !status) {
+          return status;
+        }
       }
-      auto status = publish_text_delta(std::move(*delta));
-      if (!status) {
-        return status;
+    } else if (auto* completed = std::get_if<ProviderCompleted>(&event)) {
+      if (completed_response) {
+        return std::unexpected(
+            worker_error(ErrorCategory::protocol,
+                         "provider stream emitted more than one completion", TurnId{}));
       }
+      completed_response = std::move(completed->response);
     }
-    return {};
-  }
-  if (auto* completed = std::get_if<ProviderCompleted>(&event)) {
-    if (completed_response) {
-      return std::unexpected(
-          worker_error(ErrorCategory::protocol,
-                       "provider stream emitted more than one completion", TurnId{}));
-    }
-    completed_response = std::move(completed->response);
-    return {};
   }
   return {};
 }
 
-Status WorkerActor::publish_tool_batch(PublishToolCall first,
-                                       std::deque<MachineCommand>& pending_commands) {
-  const auto turn_id = first.turn_id;
-  std::vector<WorkerEvent> events;
-  events.emplace_back(std::move(first));
-  while (!pending_commands.empty()) {
-    auto* next = std::get_if<PublishToolCall>(&pending_commands.front());
-    if (next == nullptr || next->turn_id != turn_id) {
-      break;
-    }
-    events.emplace_back(std::move(*next));
-    pending_commands.pop_front();
-  }
-  if (!events_->push_batch(std::move(events), streamed_event_limit())) {
-    return std::unexpected(
-        worker_error(ErrorCategory::resource_limit,
-                     "tool-call batch exceeds the configured queue limit", turn_id));
-  }
-  return {};
-}
-
-Status WorkerActor::publish_text_delta(PublishTextDelta delta) {
+Status WorkerActor::publish_text_delta(TextDeltaEvent delta,
+                                       const std::uint32_t attempt) {
   // The rejection path below reads only the scalar correlation fields, so
   // handing the text to the queue costs nothing on failure.
-  if (!events_->push(
-          TextDeltaEvent{.turn_id = delta.turn_id, .text = std::move(delta.text)},
-          streamed_event_limit())) {
+  if (!events_->push(std::move(delta), streamed_event_limit())) {
     return std::unexpected(worker_error(ErrorCategory::resource_limit,
                                         "turn events exceed the configured queue limit",
-                                        delta.turn_id, delta.attempt));
+                                        delta.turn_id, attempt));
   }
   return {};
 }
@@ -497,22 +395,6 @@ Status WorkerActor::publish_text_delta(PublishTextDelta delta) {
 // Terminal publications always fit: the queue keeps a per-turn reserve that no
 // streamed payload may consume, and bound_terminal_event trims whatever the
 // worker hands it to that reserve.
-void WorkerActor::publish_terminal_command(MachineCommand command) {
-  if (auto* completion = std::get_if<CommitCompletion>(&command)) {
-    publish_terminal_event(CompletionEvent{std::move(*completion)});
-    return;
-  }
-  if (auto* error = std::get_if<PublishError>(&command)) {
-    const auto turn_id = error->error.turn_id.value_or(TurnId{});
-    publish_terminal_event(
-        ErrorEvent{.turn_id = turn_id, .error = std::move(error->error)});
-    return;
-  }
-  if (const auto* cancelled = std::get_if<PublishCancelled>(&command)) {
-    publish_terminal_event(*cancelled);
-  }
-}
-
 void WorkerActor::publish_terminal_event(WorkerEvent event) {
   event = bound_terminal_event(std::move(event));
   const auto pushed =

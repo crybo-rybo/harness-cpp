@@ -33,19 +33,11 @@ make_typed_machine(const ToolLoopPolicy tools = tool_policy()) {
   return tool_response(std::move(content));
 }
 
-[[nodiscard]] std::vector<PublishToolCall>
-published_calls(const TransitionResult& result) {
-  REQUIRE(result.status == TransitionStatus::applied);
-  std::vector<PublishToolCall> calls;
-  for (const auto& command : result.commands) {
-    REQUIRE(std::holds_alternative<PublishToolCall>(command));
-    calls.push_back(std::get<PublishToolCall>(command));
-  }
-  return calls;
-}
-
-[[nodiscard]] ToolResultReady rejection(std::string id) {
-  return result(std::move(id), R"({"error":"$.a must be a boolean"})", at(5ms), true);
+[[nodiscard]] std::optional<MachineAction> reject_answer(TurnMachine& machine,
+                                                         std::string id) {
+  return machine.on_tool_result(
+      tool_result(std::move(id), R"({"error":"$.a must be a boolean"})", true),
+      at(5ms));
 }
 
 } // namespace
@@ -53,8 +45,8 @@ published_calls(const TransitionResult& result) {
 TEST_CASE("a lone answer is published for validation and its acceptance commits it") {
   auto machine = make_typed_machine();
   begin(machine);
-  const auto published = machine.apply(ModelCompleted{.response = answer_response()});
-  const auto& candidate = only_command<PublishToolCall>(published);
+  const auto published = machine.on_model_completed(answer_response());
+  const auto& candidate = only_tool_call(published);
   CHECK(candidate.role == ToolCallRole::answer);
   CHECK(candidate.call.name == "respond");
   // The machine canonicalizes the arguments before anything sees them.
@@ -63,8 +55,8 @@ TEST_CASE("a lone answer is published for validation and its acceptance commits 
   CHECK(candidate.index == 0);
   CHECK(machine.phase() == MachinePhase::awaiting_tool);
 
-  const auto accepted = machine.apply(AnswerAccepted{.call_id = "answer-1"});
-  const auto& commit = only_command<CommitCompletion>(accepted);
+  const auto accepted = machine.on_answer_accepted("answer-1");
+  const auto& commit = expect_action<CompletionEvent>(accepted);
   CHECK(commit.answered);
   CHECK(commit.finish_reason == scry::FinishReason::completed);
   CHECK(commit.tool_round_count == 0);
@@ -86,11 +78,11 @@ TEST_CASE("a lone answer is published for validation and its acceptance commits 
 TEST_CASE("a rejected answer costs a round and the corrected answer completes") {
   auto machine = make_typed_machine();
   begin(machine);
-  only_command<PublishToolCall>(
-      machine.apply(ModelCompleted{.response = answer_response({answer_call()})}));
+  static_cast<void>(
+      only_tool_call(machine.on_model_completed(answer_response({answer_call()}))));
 
-  const auto resent = machine.apply(rejection("answer-1"));
-  const auto& issue = only_command<IssueModelRequest>(resent);
+  const auto resent = reject_answer(machine, "answer-1");
+  const auto& issue = expect_action<IssueModelRequest>(resent);
   // The rejected attempt is an ordinary round: the call and its error result.
   REQUIRE(issue.request->messages.size() == 3);
   const auto& results = issue.request->messages[2];
@@ -99,14 +91,14 @@ TEST_CASE("a rejected answer costs a round and the corrected answer completes") 
   CHECK(error.tool_call_id == "answer-1");
   CHECK(error.is_error);
 
-  const auto second = machine.apply(ModelCompleted{
-      .response = answer_response({answer_call("answer-2", R"({"a":false,"z":2})")})});
-  const auto& candidate = only_command<PublishToolCall>(second);
+  const auto second = machine.on_model_completed(
+      answer_response({answer_call("answer-2", R"({"a":false,"z":2})")}));
+  const auto& candidate = only_tool_call(second);
   CHECK(candidate.role == ToolCallRole::answer);
   CHECK(candidate.round == 2);
 
-  const auto accepted = machine.apply(AnswerAccepted{.call_id = "answer-2"});
-  const auto& commit = only_command<CommitCompletion>(accepted);
+  const auto accepted = machine.on_answer_accepted("answer-2");
+  const auto& commit = expect_action<CompletionEvent>(accepted);
   CHECK(commit.answered);
   CHECK(commit.tool_round_count == 1);
   CHECK(commit.tool_call_count == 0);
@@ -124,9 +116,9 @@ TEST_CASE("a rejected answer costs a round and the corrected answer completes") 
 TEST_CASE("an answer beside real tool calls is refused and the real calls dispatch") {
   auto machine = make_typed_machine();
   begin(machine);
-  const auto published = machine.apply(ModelCompleted{
-      .response = answer_response({tool_call("call-1"), answer_call()})});
-  const auto calls = published_calls(published);
+  const auto published =
+      machine.on_model_completed(answer_response({tool_call("call-1"), answer_call()}));
+  const auto& calls = expect_action<PublishToolBatch>(published).calls;
   REQUIRE(calls.size() == 2);
   CHECK(calls[0].role == ToolCallRole::tool);
   CHECK(calls[0].round == 1);
@@ -135,16 +127,17 @@ TEST_CASE("an answer beside real tool calls is refused and the real calls dispat
   CHECK(calls[1].index == 1);
 
   // Acceptance is not an answer to a misplaced call.
-  CHECK(machine.apply(AnswerAccepted{.call_id = "answer-1"}).status ==
-        TransitionStatus::event_not_allowed);
+  CHECK_FALSE(machine.on_answer_accepted("answer-1"));
 
-  static_cast<void>(machine.apply(result("call-1", R"({"x":1})", at(2ms))));
-  only_command<IssueModelRequest>(machine.apply(rejection("answer-1")));
+  static_cast<void>(
+      machine.on_tool_result(tool_result("call-1", R"({"x":1})"), at(2ms)));
+  static_cast<void>(
+      expect_action<IssueModelRequest>(reject_answer(machine, "answer-1")));
 
-  only_command<PublishToolCall>(machine.apply(
-      ModelCompleted{.response = answer_response({answer_call("answer-2")})}));
-  const auto accepted = machine.apply(AnswerAccepted{.call_id = "answer-2"});
-  const auto& commit = only_command<CommitCompletion>(accepted);
+  static_cast<void>(only_tool_call(
+      machine.on_model_completed(answer_response({answer_call("answer-2")}))));
+  const auto accepted = machine.on_answer_accepted("answer-2");
+  const auto& commit = expect_action<CompletionEvent>(accepted);
   CHECK(commit.tool_round_count == 1);
   CHECK(commit.tool_call_count == 1);
   CHECK(commit.answer_attempt_count == 2);
@@ -161,20 +154,21 @@ TEST_CASE("an answer beside real tool calls is refused and the real calls dispat
 TEST_CASE("two answers in one response are both refused") {
   auto machine = make_typed_machine();
   begin(machine);
-  const auto calls = published_calls(machine.apply(ModelCompleted{
-      .response =
-          answer_response({TextBlock{.text = "Either of these."},
-                           answer_call("answer-1"), answer_call("answer-2")})}));
+  const auto published = machine.on_model_completed(
+      answer_response({TextBlock{.text = "Either of these."}, answer_call("answer-1"),
+                       answer_call("answer-2")}));
+  const auto& calls = expect_action<PublishToolBatch>(published).calls;
   REQUIRE(calls.size() == 2);
   CHECK(calls[0].role == ToolCallRole::misplaced_answer);
   CHECK(calls[1].role == ToolCallRole::misplaced_answer);
 
-  static_cast<void>(machine.apply(rejection("answer-1")));
-  only_command<IssueModelRequest>(machine.apply(rejection("answer-2")));
-  only_command<PublishToolCall>(machine.apply(
-      ModelCompleted{.response = answer_response({answer_call("answer-3")})}));
-  const auto accepted = machine.apply(AnswerAccepted{.call_id = "answer-3"});
-  const auto& commit = only_command<CommitCompletion>(accepted);
+  static_cast<void>(reject_answer(machine, "answer-1"));
+  static_cast<void>(
+      expect_action<IssueModelRequest>(reject_answer(machine, "answer-2")));
+  static_cast<void>(only_tool_call(
+      machine.on_model_completed(answer_response({answer_call("answer-3")}))));
+  const auto accepted = machine.on_answer_accepted("answer-3");
+  const auto& commit = expect_action<CompletionEvent>(accepted);
   CHECK(commit.answer_attempt_count == 3);
   // The round's prose survives the refused calls; the results message they left
   // empty does not, so two assistant messages follow each other.
@@ -190,9 +184,8 @@ TEST_CASE("a typed turn whose response calls no tool fails with protocol") {
   SECTION("the server ignored the required tool choice") {
     auto machine = make_typed_machine();
     begin(machine);
-    const auto failed =
-        machine.apply(ModelCompleted{.response = final_response("I think yes.")});
-    const auto& error = only_command<PublishError>(failed).error;
+    const auto failed = machine.on_model_completed(final_response("I think yes."));
+    const auto& error = expect_action<ErrorEvent>(failed).error;
     CHECK(error.category == scry::ErrorCategory::protocol);
     CHECK(error.message == "model response did not call the response tool \"respond\"; "
                            "the server may not honor the required tool choice");
@@ -204,8 +197,8 @@ TEST_CASE("a typed turn whose response calls no tool fails with protocol") {
     begin(machine);
     auto truncated = final_response("I think");
     truncated.finish_reason = scry::FinishReason::length;
-    const auto failed = machine.apply(ModelCompleted{.response = truncated});
-    const auto& error = only_command<PublishError>(failed).error;
+    const auto failed = machine.on_model_completed(truncated);
+    const auto& error = expect_action<ErrorEvent>(failed).error;
     CHECK(error.category == scry::ErrorCategory::protocol);
     CHECK(error.message ==
           "model output reached its token limit before calling the response tool "
@@ -218,8 +211,8 @@ TEST_CASE("a forced call reported with a plain stop is still a tool response") {
   begin(machine);
   auto response = answer_response({answer_call()});
   response.finish_reason = scry::FinishReason::completed;
-  const auto published = machine.apply(ModelCompleted{.response = response});
-  CHECK(only_command<PublishToolCall>(published).role == ToolCallRole::answer);
+  const auto published = machine.on_model_completed(response);
+  CHECK(only_tool_call(published).role == ToolCallRole::answer);
 }
 
 namespace {
@@ -241,9 +234,10 @@ namespace {
 // Spends the turn's one round on a real tool.
 void spend_the_round(TurnMachine& machine) {
   begin(machine);
-  only_command<PublishToolCall>(
-      machine.apply(ModelCompleted{.response = tool_response({tool_call()})}));
-  only_command<IssueModelRequest>(machine.apply(result("call-1", "{}")));
+  static_cast<void>(
+      only_tool_call(machine.on_model_completed(tool_response({tool_call()}))));
+  static_cast<void>(expect_action<IssueModelRequest>(
+      machine.on_tool_result(tool_result("call-1", "{}"), at(1ms))));
 }
 
 } // namespace
@@ -253,14 +247,15 @@ TEST_CASE("a rejected answer at the round limit fails under either policy") {
     INFO(static_cast<int>(limits.limit_policy));
     auto machine = make_typed_machine(limits);
     begin(machine);
-    only_command<PublishToolCall>(
-        machine.apply(ModelCompleted{.response = answer_response({answer_call()})}));
-    only_command<IssueModelRequest>(machine.apply(rejection("answer-1")));
+    static_cast<void>(
+        only_tool_call(machine.on_model_completed(answer_response({answer_call()}))));
+    static_cast<void>(
+        expect_action<IssueModelRequest>(reject_answer(machine, "answer-1")));
     // The one round is spent, but a lone answer is still validated.
-    only_command<PublishToolCall>(machine.apply(
-        ModelCompleted{.response = answer_response({answer_call("answer-2")})}));
-    const auto failed = machine.apply(rejection("answer-2"));
-    const auto& error = only_command<PublishError>(failed).error;
+    static_cast<void>(only_tool_call(
+        machine.on_model_completed(answer_response({answer_call("answer-2")}))));
+    const auto failed = reject_answer(machine, "answer-2");
+    const auto& error = expect_action<ErrorEvent>(failed).error;
     CHECK(error.category == scry::ErrorCategory::max_tool_rounds);
     CHECK(error.message ==
           "model exceeded the configured tool-round limit without a valid answer");
@@ -272,9 +267,9 @@ TEST_CASE("tool calls at the round limit fail a typed turn under either policy")
     INFO(static_cast<int>(limits.limit_policy));
     auto machine = make_typed_machine(limits);
     spend_the_round(machine);
-    const auto failed = machine.apply(ModelCompleted{
-        .response = tool_response({tool_call("call-2"), answer_call()})});
-    CHECK(only_command<PublishError>(failed).error.category ==
+    const auto failed =
+        machine.on_model_completed(tool_response({tool_call("call-2"), answer_call()}));
+    CHECK(expect_action<ErrorEvent>(failed).error.category ==
           scry::ErrorCategory::max_tool_rounds);
   }
 }
@@ -284,10 +279,10 @@ TEST_CASE("an accepted answer at the round limit completes") {
     INFO(static_cast<int>(limits.limit_policy));
     auto machine = make_typed_machine(limits);
     spend_the_round(machine);
-    only_command<PublishToolCall>(
-        machine.apply(ModelCompleted{.response = answer_response({answer_call()})}));
-    const auto accepted = machine.apply(AnswerAccepted{.call_id = "answer-1"});
-    const auto& commit = only_command<CommitCompletion>(accepted);
+    static_cast<void>(
+        only_tool_call(machine.on_model_completed(answer_response({answer_call()}))));
+    const auto accepted = machine.on_answer_accepted("answer-1");
+    const auto& commit = expect_action<CompletionEvent>(accepted);
     CHECK(commit.finish_reason == scry::FinishReason::completed);
     CHECK(commit.tool_round_count == 1);
     CHECK(commit.tool_call_count == 1);
@@ -297,29 +292,24 @@ TEST_CASE("an accepted answer at the round limit completes") {
 TEST_CASE("cancellation while an answer is validated ends the turn uncommitted") {
   auto machine = make_typed_machine();
   begin(machine);
-  only_command<PublishToolCall>(
-      machine.apply(ModelCompleted{.response = answer_response()}));
-  only_command<PublishCancelled>(machine.apply(CancelTurn{}));
+  static_cast<void>(only_tool_call(machine.on_model_completed(answer_response())));
+  static_cast<void>(expect_action<CancelledEvent>(machine.cancel()));
   CHECK(machine.phase() == MachinePhase::terminal);
-  CHECK(machine.apply(AnswerAccepted{.call_id = "answer-1"}).status ==
-        TransitionStatus::ignored_terminal);
+  CHECK_FALSE(machine.on_answer_accepted("answer-1"));
 }
 
 TEST_CASE("an answer verdict is refused where no candidate awaits it") {
   SECTION("a different call") {
     auto machine = make_typed_machine();
     begin(machine);
-    only_command<PublishToolCall>(
-        machine.apply(ModelCompleted{.response = answer_response()}));
-    CHECK(machine.apply(AnswerAccepted{.call_id = "answer-9"}).status ==
-          TransitionStatus::unknown_tool_call);
+    static_cast<void>(only_tool_call(machine.on_model_completed(answer_response())));
+    CHECK_FALSE(machine.on_answer_accepted("answer-9"));
     CHECK(machine.phase() == MachinePhase::awaiting_tool);
   }
   SECTION("while the model is still answering") {
     auto machine = make_typed_machine();
     begin(machine);
-    CHECK(machine.apply(AnswerAccepted{.call_id = "answer-1"}).status ==
-          TransitionStatus::event_not_allowed);
+    CHECK_FALSE(machine.on_answer_accepted("answer-1"));
   }
 }
 
@@ -327,7 +317,6 @@ TEST_CASE(
     "a call named like the response tool is an ordinary tool in an untyped turn") {
   auto machine = make_machine();
   begin(machine);
-  const auto published =
-      machine.apply(ModelCompleted{.response = answer_response({answer_call()})});
-  CHECK(only_command<PublishToolCall>(published).role == ToolCallRole::tool);
+  const auto published = machine.on_model_completed(answer_response({answer_call()}));
+  CHECK(only_tool_call(published).role == ToolCallRole::tool);
 }

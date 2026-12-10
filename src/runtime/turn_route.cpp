@@ -14,15 +14,6 @@ namespace {
 
 template <typename> inline constexpr bool unhandled_worker_event = false;
 
-/// Terminal error reported to on_finished when a turn ends through cancellation.
-[[nodiscard]] Error cancellation_error(const TurnId turn_id) {
-  return Error{
-      .category = ErrorCategory::cancelled,
-      .message = "turn cancelled",
-      .turn_id = turn_id,
-  };
-}
-
 // The context borrows from the event, which outlives the dispatch that uses it.
 [[nodiscard]] ToolCallContext call_context(const TurnId turn_id,
                                            const ToolCallEvent& event) noexcept {
@@ -50,13 +41,6 @@ typed_call_limit_message(const std::string_view response_tool) {
   message.append(response_tool);
   message.append(" on its own with your final answer, and call no other tool");
   return message;
-}
-
-// Model-visible refusal of a response-tool call that did not come on its own: the
-// turn can only end on a lone answer, so the model is told how to give one.
-[[nodiscard]] std::string misplaced_answer_message(const ToolCallBlock& call) {
-  return "call " + call.name +
-         " exactly once, on its own, after your other tool calls have returned";
 }
 
 // An admission hook that throws is treated exactly like a handler that throws:
@@ -222,7 +206,11 @@ void TurnRoute::invoke(WorkerEvent& event) {
           callbacks_.on_finished(std::unexpected(std::move(value.error)));
         } else if constexpr (std::is_same_v<Event, CancelledEvent>) {
           terminal_delivered_ = true;
-          callbacks_.on_finished(std::unexpected(cancellation_error(value.turn_id)));
+          callbacks_.on_finished(std::unexpected(Error{
+              .category = ErrorCategory::cancelled,
+              .message = "turn cancelled",
+              .turn_id = value.turn_id,
+          }));
         } else {
           static_assert(unhandled_worker_event<Event>,
                         "TurnRoute::invoke must handle every WorkerEvent");
@@ -309,7 +297,12 @@ void TurnRoute::dispatch(ToolCallEvent& event) {
       .result = std::move(result),
   });
   if (observed) {
-    notify_tool_observer(event, *observed);
+    // Runs after the result is posted: call_context() and ToolRequest borrow
+    // event.call's strings only inside produce(), so they are free to move.
+    observed->id = std::move(event.call.id);
+    observed->name = std::move(event.call.name);
+    observed->arguments = std::move(event.call.arguments);
+    callbacks_.on_tool_call(*observed);
   }
 }
 
@@ -322,8 +315,12 @@ void TurnRoute::settle_answer(ToolCallEvent& event) {
   auto rejection =
       event.role == ToolCallRole::answer
           ? check_answer(event.call)
-          : std::optional{error_result(event.call, misplaced_answer_message(event.call),
-                                       max_tool_result_bytes_)};
+          : std::optional{error_result(
+                event.call,
+                "call " + event.call.name +
+                    " exactly once, on its own, after your other tool calls have "
+                    "returned",
+                max_tool_result_bytes_)};
   if (cancelled_->load(std::memory_order_acquire)) {
     return;
   }
@@ -402,15 +399,6 @@ TurnRoute::observation(const ToolCallEvent& event,
       .round = event.round,
       .index = event.index,
   };
-}
-
-// Runs after the result is posted: call_context() and ToolRequest borrow
-// event.call's strings only inside produce(), so they are free to move here.
-void TurnRoute::notify_tool_observer(ToolCallEvent& event, ToolCall& observed) {
-  observed.id = std::move(event.call.id);
-  observed.name = std::move(event.call.name);
-  observed.arguments = std::move(event.call.arguments);
-  callbacks_.on_tool_call(observed);
 }
 
 } // namespace scry::detail

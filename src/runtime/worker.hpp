@@ -21,7 +21,9 @@ namespace scry::detail {
 // The worker's only two reads of real time. Both are empty in production,
 // meaning the real steady clock and CommandQueue::wait_pop_until; tests fill
 // them in so backoff and Retry-After scheduling are assertable to the
-// millisecond without waiting on a wall clock.
+// millisecond without waiting on a wall clock. Returning std::nullopt from
+// wait_until without stop or cancellation re-checks now() and keeps waiting
+// until now() >= deadline, so a fake wait_until must advance the clock.
 struct WorkerTimeSource {
   UniqueFunction<MachineTimePoint()> now{};
   UniqueFunction<std::optional<WorkerCommand>(CommandQueue&, const std::stop_token&,
@@ -52,44 +54,26 @@ private:
 
   void accept_command(WorkerCommand command);
   void process_turn(SendTurnCommand&& command, const std::stop_token& stopped);
-  void process_machine_command(TurnMachine& machine, MachineCommand command,
-                               const SendTurnCommand& turn,
-                               const std::stop_token& stopped,
-                               std::deque<MachineCommand>& pending_commands);
-  [[nodiscard]] TransitionResult failed_attempt(TurnMachine& machine, Error error,
-                                                TurnId turn_id);
-  [[nodiscard]] TransitionResult
+  [[nodiscard]] std::optional<MachineAction>
+  failed_attempt(TurnMachine& machine, Error error, TurnId turn_id);
+  [[nodiscard]] std::optional<MachineAction>
   perform_attempt(TurnMachine& machine, IssueModelRequest issue,
                   const std::shared_ptr<std::atomic<bool>>& cancelled,
                   const std::stop_token& stopped);
-  [[nodiscard]] TransitionResult
+  [[nodiscard]] std::optional<MachineAction>
   wait_for_retry(TurnMachine& machine, const ScheduleRetryWake& wake,
                  const std::shared_ptr<std::atomic<bool>>& cancelled,
                  const std::stop_token& stopped);
-  [[nodiscard]] TransitionResult wait_for_tool(TurnMachine& machine,
-                                               const SendTurnCommand& turn,
-                                               const std::stop_token& stopped);
-  [[nodiscard]] std::optional<TransitionResult>
-  handle_tool_wait_command(TurnMachine& machine, WorkerCommand command,
-                           const SendTurnCommand& turn);
-  [[nodiscard]] Status consume_stream_chunk(TurnMachine& machine, AttemptState& state,
-                                            std::string_view chunk);
+  [[nodiscard]] std::optional<MachineAction>
+  wait_for_tool(TurnMachine& machine, const SendTurnCommand& turn,
+                const std::stop_token& stopped);
   [[nodiscard]] Status consume_sse_events(TurnMachine& machine, AttemptState& state);
   [[nodiscard]] Result<ModelResponse> finish_stream(TurnMachine& machine,
                                                     AttemptState& state);
-  [[nodiscard]] TransitionResult complete_attempt(TurnMachine& machine,
-                                                  ModelResponse response,
-                                                  const TransportResult& result);
   [[nodiscard]] Status publish_stream_events(
       TurnMachine& machine, std::vector<ProviderEvent>& provider_events,
       std::optional<ModelResponse>& completed_response, bool semantic_output_consumed);
-  [[nodiscard]] Status
-  publish_provider_event(TurnMachine& machine, ProviderEvent event,
-                         std::optional<ModelResponse>& completed_response);
-  [[nodiscard]] Status publish_tool_batch(PublishToolCall first,
-                                          std::deque<MachineCommand>& pending_commands);
-  [[nodiscard]] Status publish_text_delta(PublishTextDelta delta);
-  void publish_terminal_command(MachineCommand command);
+  [[nodiscard]] Status publish_text_delta(TextDeltaEvent delta, std::uint32_t attempt);
   void publish_terminal_event(WorkerEvent event);
   void publish_unhandled_failure(TurnId turn_id) noexcept;
   [[nodiscard]] std::size_t streamed_event_limit() const noexcept;

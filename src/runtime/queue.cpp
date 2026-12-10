@@ -24,6 +24,10 @@ namespace {
   return bytes;
 }
 
+[[nodiscard]] std::size_t tool_call_bytes(const ToolCallEvent& event) noexcept {
+  return content_payload_bytes(event.call);
+}
+
 } // namespace
 
 std::size_t event_payload_bytes(const WorkerEvent& event) noexcept {
@@ -33,7 +37,7 @@ std::size_t event_payload_bytes(const WorkerEvent& event) noexcept {
         if constexpr (std::is_same_v<Event, TextDeltaEvent>) {
           return value.text.size();
         } else if constexpr (std::is_same_v<Event, ToolCallEvent>) {
-          return content_payload_bytes(value.call);
+          return tool_call_bytes(value);
         } else if constexpr (std::is_same_v<Event, CompletionEvent>) {
           // The transcript and the calls dropped at the tool-round limit are
           // already reserved against the Conversation budget, and delivery only
@@ -154,14 +158,14 @@ bool EventQueue::push(WorkerEvent event, const std::size_t max_bytes_per_turn) {
   return true;
 }
 
-bool EventQueue::push_batch(std::vector<WorkerEvent> events,
+bool EventQueue::push_batch(std::vector<ToolCallEvent> events,
                             const std::size_t max_bytes_per_turn) {
   assert(!events.empty());
-  const auto turn_id = event_turn_id(events.front());
+  const auto turn_id = events.front().turn_id;
   std::size_t payload_bytes = 0;
   for (const auto& event : events) {
-    assert(event_turn_id(event) == turn_id);
-    payload_bytes = saturating_payload_add(payload_bytes, event_payload_bytes(event));
+    assert(event.turn_id == turn_id);
+    payload_bytes = saturating_payload_add(payload_bytes, tool_call_bytes(event));
   }
   {
     const std::scoped_lock lock{mutex_};
@@ -169,7 +173,7 @@ bool EventQueue::push_batch(std::vector<WorkerEvent> events,
       return false;
     }
     for (auto& event : events) {
-      values_.push_back(std::move(event));
+      values_.emplace_back(std::move(event));
     }
   }
   ready_.notify_one();

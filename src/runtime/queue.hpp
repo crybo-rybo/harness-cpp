@@ -45,7 +45,7 @@ class EventQueue final {
 public:
   [[nodiscard]] bool push(WorkerEvent event, std::size_t max_bytes_per_turn);
   // Admits every event of one turn's non-empty batch, or none of them.
-  [[nodiscard]] bool push_batch(std::vector<WorkerEvent> events,
+  [[nodiscard]] bool push_batch(std::vector<ToolCallEvent> events,
                                 std::size_t max_bytes_per_turn);
   void release(const WorkerEvent& event);
   void release(TurnId turn_id, std::size_t payload_bytes);
