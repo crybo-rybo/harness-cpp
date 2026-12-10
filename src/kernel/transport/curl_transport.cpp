@@ -580,20 +580,21 @@ std::string http_error_detail(const std::string_view body,
                                   std::string{token});
 }
 
+bool valid_provider_token(const std::string_view token) noexcept {
+  return !token.empty() && std::ranges::all_of(token, [](const char value) {
+    return std::isalnum(static_cast<unsigned char>(value)) != 0 || value == '_';
+  });
+}
+
 std::string sanitize_provider_detail(const std::string_view detail) {
   constexpr std::size_t maximum_size = 128;
   const auto separator = detail.find(':');
-  if (detail.empty() || detail.size() > maximum_size ||
-      separator == std::string_view::npos || separator == 0 ||
-      separator + 1 == detail.size() ||
-      detail.find(':', separator + 1) != std::string_view::npos) {
+  if (detail.size() > maximum_size || separator == std::string_view::npos ||
+      !valid_provider_token(detail.substr(0, separator)) ||
+      !valid_provider_token(detail.substr(separator + 1))) {
     return {};
   }
-  const auto safe = std::ranges::all_of(detail, [](const char value) {
-    const auto character = static_cast<unsigned char>(value);
-    return std::isalnum(character) != 0 || value == '_' || value == ':';
-  });
-  return safe ? std::string{detail} : std::string{};
+  return std::string{detail};
 }
 
 } // namespace transport_policy

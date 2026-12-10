@@ -163,12 +163,8 @@ add_library(
   scry
   STATIC
     src/machine/turn_machine.cpp
-    src/provider/anthropic_content.cpp
-    src/provider/anthropic_request.cpp
-    src/provider/anthropic_stream.cpp
-    src/provider/openai_request.cpp
-    src/provider/openai_stream.cpp
-    src/provider/provider.cpp
+    src/provider/anthropic.cpp
+    src/provider/openai.cpp
     src/runtime/config.cpp
     src/runtime/conversation.cpp
     src/runtime/conversation_persistence.cpp

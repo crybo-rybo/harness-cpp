@@ -81,6 +81,7 @@ void append_error_body(std::string& body, std::string_view chunk);
 [[nodiscard]] std::string http_error_detail(std::string_view body,
                                             std::string_view provider_namespace);
 
+[[nodiscard]] bool valid_provider_token(std::string_view token) noexcept;
 [[nodiscard]] std::string sanitize_provider_detail(std::string_view detail);
 
 } // namespace transport_policy
