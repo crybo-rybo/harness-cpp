@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <netinet/in.h>
@@ -106,15 +107,20 @@ void configure_client(const int client) {
 #endif
 }
 
-// Waits until the descriptor is ready for `events`. False means the server is
-// stopping.
+// While a kept connection is idle, also watch the listener. A new client
+// takes the slot if the current one has no more data ready. During a request
+// or response, only the active connection and stop token matter.
 [[nodiscard]] bool wait_ready(const int descriptor, const short events,
-                              const std::stop_token& stop) {
-  pollfd entry{.fd = descriptor, .events = events, .revents = 0};
+                              const std::stop_token& stop, const int listener = -1) {
+  pollfd entries[]{
+      {.fd = descriptor, .events = events, .revents = 0},
+      {.fd = listener, .events = POLLIN, .revents = 0},
+  };
   while (!stop.stop_requested()) {
-    const auto ready = ::poll(&entry, 1, static_cast<int>(poll_period.count()));
+    const auto ready =
+        ::poll(entries, listener < 0 ? 1U : 2U, static_cast<int>(poll_period.count()));
     if (ready > 0) {
-      return true;
+      return entries[0].revents != 0;
     }
     if (ready < 0 && errno != EINTR) {
       return false;
@@ -244,19 +250,23 @@ receive_request(const int client, const std::stop_token& stop) {
 }
 
 [[nodiscard]] std::string response_head(const ScriptedResponse& response) {
-  auto head = "HTTP/1.1 " + std::to_string(response.status) + " Scripted\r\n";
+  auto head = std::format("HTTP/1.1 {} Scripted\r\n", response.status);
   const auto typed = std::ranges::any_of(response.headers, [](const auto& header) {
     return equal_ignoring_case(header.name, "content-type");
   });
   if (!typed) {
-    const auto success = response.status >= 200 && response.status < 300;
-    head += success ? "Content-Type: text/event-stream\r\n"
-                    : "Content-Type: application/json\r\n";
+    head += response.status >= 200 && response.status < 300
+                ? "Content-Type: text/event-stream\r\n"
+                : "Content-Type: application/json\r\n";
   }
   for (const auto& header : response.headers) {
-    head += header.name + ": " + header.value + "\r\n";
+    head += std::format("{}: {}\r\n", header.name, header.value);
   }
-  head += "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+  head += "Transfer-Encoding: chunked\r\n";
+  if (!response.keep_alive) {
+    head += "Connection: close\r\n";
+  }
+  head += "\r\n";
   return head;
 }
 
@@ -266,14 +276,7 @@ receive_request(const int client, const std::stop_token& stop) {
   if (chunk.empty()) {
     return {};
   }
-  std::array<char, 2 * sizeof(std::size_t)> digits{};
-  const auto end =
-      std::to_chars(digits.data(), digits.data() + digits.size(), chunk.size(), 16).ptr;
-  auto frame = std::string{digits.data(), end};
-  frame += "\r\n";
-  frame += chunk;
-  frame += "\r\n";
-  return frame;
+  return std::format("{:x}\r\n{}\r\n", chunk.size(), chunk);
 }
 
 // The body has the error shape of both dialects, so the provider_detail of the
@@ -289,128 +292,111 @@ receive_request(const int client, const std::stop_token& stop) {
 } // namespace
 
 // The server thread and the test threads share the script, the received
-// requests, and the release count, so one lock covers them. The sockets belong
-// to the server thread alone.
-class ScriptedServer::Impl final {
-public:
-  Impl(Socket listener, const std::uint16_t port)
-      : listener_{std::move(listener)}, port_{port},
-        thread_{[this](const std::stop_token& stop) { serve(stop); }} {}
+// requests, the release count, and the accepted connection count, so one lock
+// covers them. The sockets belong to the server thread alone.
+struct ScriptedServer::Impl final {
+  Impl(Socket listener_socket, const std::uint16_t listen_port)
+      : listener{std::move(listener_socket)}, port{listen_port},
+        thread{[this](const std::stop_token& stop) { serve(stop); }} {}
 
-  [[nodiscard]] std::string url() const {
-    return "http://127.0.0.1:" + std::to_string(port_);
-  }
-
-  void enqueue(ScriptedResponse response) {
-    const std::scoped_lock lock{mutex_};
-    responses_.push_back(std::move(response));
-  }
-
-  [[nodiscard]] std::vector<CapturedRequest> requests() const {
-    const std::scoped_lock lock{mutex_};
-    return requests_;
-  }
-
-  [[nodiscard]] std::size_t remaining() const {
-    const std::scoped_lock lock{mutex_};
-    return responses_.size();
-  }
-
-  [[nodiscard]] bool wait_for_request(const std::size_t count,
-                                      const std::chrono::milliseconds timeout) {
-    std::unique_lock lock{mutex_};
-    return changed_.wait_for(lock, timeout,
-                             [this, count] { return requests_.size() >= count; });
-  }
-
-  void release() {
-    {
-      const std::scoped_lock lock{mutex_};
-      ++releases_;
-    }
-    changed_.notify_all();
-  }
-
-private:
   void serve(const std::stop_token& stop) {
-    while (wait_ready(listener_.get(), POLLIN, stop)) {
-      const Socket client{::accept(listener_.get(), nullptr, nullptr)};
+    while (wait_ready(listener.get(), POLLIN, stop)) {
+      const Socket client{::accept(listener.get(), nullptr, nullptr)};
       if (client.get() >= 0) {
+        {
+          const std::scoped_lock lock{mutex};
+          ++accepted_connections;
+        }
         configure_client(client.get());
         serve_connection(client.get(), stop);
       }
     }
   }
 
-  // Each return before the last chunk closes the connection with the body
-  // unfinished, which is what close_after_chunks asks for.
   void serve_connection(const int client, const std::stop_token& stop) {
-    auto request = receive_request(client, stop);
-    if (!request) {
-      return;
-    }
-    const auto response = claim(std::move(*request));
-    if (response.hold && !await_release(client, stop)) {
-      return;
-    }
-    if (!send_all(client, response_head(response), stop)) {
-      return;
-    }
-    const auto& chunks = response.body_chunks;
-    for (std::size_t index = 0; index <= chunks.size(); ++index) {
-      if (response.pause_after_chunks == index && !await_release(client, stop)) {
+    while (!stop.stop_requested()) {
+      auto request = receive_request(client, stop);
+      if (!request) {
         return;
       }
-      if (response.close_after_chunks == index) {
+      const auto response = claim(std::move(*request));
+      if (response.hold && !await_release(client, stop)) {
         return;
       }
-      const auto frame =
-          index < chunks.size() ? chunk_frame(chunks[index]) : std::string{last_chunk};
-      if (!send_all(client, frame, stop)) {
+      if (!send_response(client, response, stop) || !response.keep_alive ||
+          !wait_ready(client, POLLIN, stop, listener.get())) {
         return;
       }
     }
   }
 
+  // Each return before the last chunk closes the connection with the body
+  // unfinished, which is what close_after_chunks asks for.
+  [[nodiscard]] bool send_response(const int client, const ScriptedResponse& response,
+                                   const std::stop_token& stop) {
+    if (response.raw_response) {
+      return send_all(client, *response.raw_response, stop);
+    }
+    if (!send_all(client, response_head(response), stop)) {
+      return false;
+    }
+    const auto& chunks = response.body_chunks;
+    for (std::size_t index = 0; index <= chunks.size(); ++index) {
+      if (response.pause_after_chunks == index && !await_release(client, stop)) {
+        return false;
+      }
+      if (response.close_after_chunks == index) {
+        return false;
+      }
+      const auto frame =
+          index < chunks.size() ? chunk_frame(chunks[index]) : std::string{last_chunk};
+      if (!send_all(client, frame, stop)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   [[nodiscard]] ScriptedResponse claim(CapturedRequest request) {
     auto response = unscripted_response();
     {
-      const std::scoped_lock lock{mutex_};
-      requests_.push_back(std::move(request));
-      if (!responses_.empty()) {
-        response = std::move(responses_.front());
-        responses_.pop_front();
+      const std::scoped_lock lock{mutex};
+      requests.push_back(std::move(request));
+      if (!responses.empty()) {
+        response = std::move(responses.front());
+        responses.pop_front();
       }
     }
-    changed_.notify_all();
+    changed.notify_all();
     return response;
   }
 
   // Takes one release. False if the client left or the server stops first; the
   // release then stays for the next hold or pause.
   [[nodiscard]] bool await_release(const int client, const std::stop_token& stop) {
-    std::unique_lock lock{mutex_};
-    while (releases_ == 0) {
+    std::unique_lock lock{mutex};
+    while (releases == 0) {
       if (stop.stop_requested() || peer_closed(client)) {
         return false;
       }
       static_cast<void>(
-          changed_.wait_for(lock, poll_period, [this] { return releases_ > 0; }));
+          changed.wait_for(lock, poll_period, [this] { return releases > 0; }));
     }
-    --releases_;
+    --releases;
     return true;
   }
 
-  mutable std::mutex mutex_{};
-  std::condition_variable changed_{};
-  std::deque<ScriptedResponse> responses_{};
-  std::vector<CapturedRequest> requests_{};
-  std::size_t releases_{};
-  Socket listener_;
-  std::uint16_t port_;
+  mutable std::mutex mutex{};
+  std::condition_variable changed{};
+  std::deque<ScriptedResponse> responses{};
+  std::vector<CapturedRequest> requests{};
+  std::size_t releases{};
+  std::size_t accepted_connections{};
+  Socket listener;
+  std::uint16_t port;
   // Last, so it starts after every other member exists and is stopped and
   // joined before any of them is destroyed.
-  std::jthread thread_;
+  std::jthread thread;
 };
 
 Result<ScriptedServer> ScriptedServer::create() {
@@ -431,23 +417,43 @@ ScriptedServer::ScriptedServer(ScriptedServer&&) noexcept = default;
 
 ScriptedServer& ScriptedServer::operator=(ScriptedServer&&) noexcept = default;
 
-std::string ScriptedServer::url() const { return impl_->url(); }
+std::string ScriptedServer::url() const {
+  return std::format("http://127.0.0.1:{}", impl_->port);
+}
 
 void ScriptedServer::enqueue(ScriptedResponse response) {
-  impl_->enqueue(std::move(response));
+  const std::scoped_lock lock{impl_->mutex};
+  impl_->responses.push_back(std::move(response));
 }
 
 std::vector<CapturedRequest> ScriptedServer::requests() const {
-  return impl_->requests();
+  const std::scoped_lock lock{impl_->mutex};
+  return impl_->requests;
 }
 
-std::size_t ScriptedServer::remaining() const { return impl_->remaining(); }
+std::size_t ScriptedServer::remaining() const {
+  const std::scoped_lock lock{impl_->mutex};
+  return impl_->responses.size();
+}
 
 bool ScriptedServer::wait_for_request(const std::size_t count,
                                       const std::chrono::milliseconds timeout) {
-  return impl_->wait_for_request(count, timeout);
+  std::unique_lock lock{impl_->mutex};
+  return impl_->changed.wait_for(
+      lock, timeout, [this, count] { return impl_->requests.size() >= count; });
 }
 
-void ScriptedServer::release() { impl_->release(); }
+void ScriptedServer::release() {
+  {
+    const std::scoped_lock lock{impl_->mutex};
+    ++impl_->releases;
+  }
+  impl_->changed.notify_all();
+}
+
+std::size_t ScriptedServer::accepted_connections() const {
+  const std::scoped_lock lock{impl_->mutex};
+  return impl_->accepted_connections;
+}
 
 } // namespace scry::testing

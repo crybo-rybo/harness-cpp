@@ -1,7 +1,6 @@
 add_executable(
   scry_transport_tests
   curl_transport_tests.cpp
-  loopback_server.cpp
   transport_policy_tests.cpp
 )
 target_include_directories(

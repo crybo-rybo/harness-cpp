@@ -5,12 +5,11 @@
 from __future__ import annotations
 
 import argparse
-import errno
-import socket
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 import ssl
 import subprocess
 import threading
-from pathlib import Path
 
 
 STREAM = """event: message_start
@@ -34,82 +33,52 @@ data: {"type":"message_stop"}
 """.encode()
 
 
-def response() -> bytes:
-    headers = (
-        b"HTTP/1.1 200 OK\r\n"
-        b"Content-Type: text/event-stream\r\n"
-        b"Connection: close\r\n"
-        + f"Content-Length: {len(STREAM)}\r\n\r\n".encode()
-    )
-    return headers + STREAM
+class SelfSignedHandler(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:
+        content_length = int(self.headers.get("Content-Length", "0"))
+        if content_length > 0:
+            self.rfile.read(content_length)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(STREAM)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(STREAM)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
 
 
-def receive_request(connection: ssl.SSLSocket) -> bool:
-    payload = b""
-    while b"\r\n\r\n" not in payload:
-        chunk = connection.recv(4096)
-        if not chunk:
-            return False
-        payload += chunk
-    head, body = payload.split(b"\r\n\r\n", 1)
-    content_length = 0
-    for line in head.split(b"\r\n"):
-        if line.lower().startswith(b"content-length:"):
-            content_length = int(line.split(b":", 1)[1].strip())
-    while len(body) < content_length:
-        chunk = connection.recv(4096)
-        if not chunk:
-            return False
-        body += chunk
-    return True
-
-
-class SelfSignedServer:
+class SelfSignedHTTPServer(HTTPServer):
     def __init__(self, certificate: Path, key: Path) -> None:
-        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.listener.bind(("127.0.0.1", 0))
-        self.listener.listen(4)
-        self.listener.settimeout(0.1)
-        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        self.context.load_cert_chain(certificate, key)
+        super().__init__(("127.0.0.1", 0), SelfSignedHandler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate, key)
+        self.socket = context.wrap_socket(
+            self.socket, server_side=True, do_handshake_on_connect=False
+        )
         self.accepted = 0
         self.errors: list[str] = []
-        self.stopped = threading.Event()
-        self.thread = threading.Thread(target=self.serve, daemon=True)
 
     @property
     def url(self) -> str:
-        return f"https://127.0.0.1:{self.listener.getsockname()[1]}"
+        return f"https://127.0.0.1:{self.server_address[1]}"
 
-    def serve(self) -> None:
-        while not self.stopped.is_set() and self.accepted < 2:
-            try:
-                raw, _ = self.listener.accept()
-            except TimeoutError:
-                continue
-            self.accepted += 1
-            try:
-                with raw:
-                    with self.context.wrap_socket(raw, server_side=True) as secured:
-                        if receive_request(secured):
-                            secured.sendall(response())
-            except ssl.SSLError:
-                if self.accepted != 1:
-                    self.errors.append("unexpected TLS handshake failure")
-            except OSError as error:
-                # The verification-enabled client can close or reset the
-                # connection after receiving the self-signed certificate.
-                if self.accepted != 1 or error.errno not in {
-                    errno.ECONNRESET,
-                    errno.EPIPE,
-                }:
-                    self.errors.append(str(error))
+    def get_request(self):
+        client, addr = super().get_request()
+        self.accepted += 1
+        try:
+            client.do_handshake()
+        except (ssl.SSLError, ConnectionResetError, BrokenPipeError) as error:
+            client.close()
+            if self.accepted != 1:
+                self.errors.append(f"unexpected TLS handshake failure: {error}")
+            raise
+        return client, addr
 
-    def close(self) -> None:
-        self.stopped.set()
-        self.thread.join(timeout=2)
-        self.listener.close()
+    def handle_error(self, request, client_address) -> None:
+        if self.accepted != 1:
+            self.errors.append(f"unexpected request error from {client_address}")
 
 
 def run_probe(probe: Path, url: str, mode: str) -> None:
@@ -136,13 +105,16 @@ def main() -> int:
     parser.add_argument("--key", type=Path, required=True)
     args = parser.parse_args()
 
-    server = SelfSignedServer(args.cert, args.key)
-    server.thread.start()
+    server = SelfSignedHTTPServer(args.cert, args.key)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     try:
         run_probe(args.probe, server.url, "verify")
         run_probe(args.probe, server.url, "insecure")
     finally:
-        server.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
     if server.accepted != 2 or server.errors:
         raise RuntimeError(
             f"expected two TLS connections, got {server.accepted}: {server.errors}"
