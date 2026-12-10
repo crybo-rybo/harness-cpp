@@ -278,7 +278,7 @@ TEST_CASE("an answered completion carries the answer apart from the prose") {
        }}});
   auto completion = completion_event(route->id(), {.text = "Here it is."});
   completion.transcript.back().content.emplace_back(
-      scry::detail::TextBlock{.text = R"({"supported":true})"});
+      scry::TextBlock{.text = R"({"supported":true})"});
   completion.answered = true;
   completion.answer_attempt_count = 2;
   REQUIRE(fixture.events->push(std::move(completion), 4096));
@@ -296,7 +296,7 @@ TEST_CASE("an answered completion carries the answer apart from the prose") {
   const auto& history = *fixture.conversation->messages;
   REQUIRE(history.size() == 2);
   REQUIRE(history.back().content.size() == 2);
-  CHECK(std::get<scry::detail::TextBlock>(history.back().content.back()).text ==
+  CHECK(std::get<scry::TextBlock>(history.back().content.back()).text ==
         R"({"supported":true})");
 }
 

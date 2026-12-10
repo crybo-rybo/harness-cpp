@@ -189,7 +189,6 @@ TEST_CASE("turn cancellation sets the atomic and queues a command once") {
       scry::TurnId{.value = 14}, cancelled, fixture.commands, fixture.conversation,
       scry::detail::TurnRouteOptions{
           .max_tool_result_bytes = 1024,
-          .max_conversation_bytes = 1024,
       });
   CHECK(route->cancel());
   CHECK_FALSE(route->cancel());
@@ -209,7 +208,6 @@ TEST_CASE("turn cancellation stays safe after its command queue expires") {
       std::weak_ptr<scry::detail::CommandQueue>{}, conversation,
       scry::detail::TurnRouteOptions{
           .max_tool_result_bytes = 1024,
-          .max_conversation_bytes = 1024,
       });
 
   CHECK(route->cancel());

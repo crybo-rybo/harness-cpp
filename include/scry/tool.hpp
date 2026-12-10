@@ -68,25 +68,4 @@ using ToolHandler = UniqueFunction<Result<scrydantic::Json>(scrydantic::Json)>;
 using ContextualToolHandler =
     UniqueFunction<Result<scrydantic::Json>(const ToolCallContext&, scrydantic::Json)>;
 
-namespace detail {
-
-/// Internal handler shape stored by ToolRegistry and invoked at dispatch time.
-/// Borrowing the argument JSON lets reflected tools decode directly from the
-/// call block's text without copying it, while dynamic handlers receive a copy
-/// only when invoked.
-using DispatchedToolHandler = UniqueFunction<Result<scrydantic::Json>(
-    const ToolCallContext&, const scrydantic::Json&)>;
-
-/// One tool on its way into a ToolRegistry, in the shape every registration
-/// path lowers to. A reflected toolbox or namespace produces several at once,
-/// and the registry inserts them together or not at all.
-struct ToolEntry {
-  /// Provider-visible contract.
-  ToolDefinition definition{};
-  /// Handler invoked with the call identity and borrowed canonical argument JSON.
-  DispatchedToolHandler handler{};
-};
-
-} // namespace detail
-
 } // namespace scry

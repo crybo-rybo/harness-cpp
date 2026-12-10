@@ -1,5 +1,4 @@
 #include "runtime/config.hpp"
-#include "runtime/startup.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>

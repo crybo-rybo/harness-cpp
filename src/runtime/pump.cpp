@@ -56,20 +56,6 @@ void append_history(ConversationState& conversation,
   }
 }
 
-class UpdateGuard final {
-public:
-  explicit UpdateGuard(bool& updating) noexcept : updating_(updating) {
-    updating_ = true;
-  }
-  ~UpdateGuard() { updating_ = false; }
-
-  UpdateGuard(const UpdateGuard&) = delete;
-  UpdateGuard& operator=(const UpdateGuard&) = delete;
-
-private:
-  bool& updating_;
-};
-
 [[nodiscard]] std::chrono::steady_clock::time_point
 update_deadline(const std::chrono::steady_clock::time_point started,
                 const std::optional<std::chrono::microseconds> time_budget) {
@@ -118,7 +104,8 @@ UpdateStats PumpState::update(const UpdateOptions options) {
         .budget_exhausted = true,
     };
   }
-  UpdateGuard guard{updating_};
+  updating_ = true;
+  const ScopeGuard guard{[this]() noexcept { updating_ = false; }};
   const auto started = clock_();
   const auto deadline = update_deadline(started, options.time_budget);
   std::size_t delivered = 0;
@@ -246,26 +233,14 @@ bool PumpState::coalesce_pending_delta(const TextDeltaEvent& event,
 
 void PumpState::apply_terminal(TurnRoute& route, WorkerEvent& event) {
   if (auto* completion = std::get_if<CompletionEvent>(&event)) {
-    if (conversation_limit_exceeded(route, *completion)) {
-      event = ErrorEvent{
-          .turn_id = completion->turn_id,
-          .error =
-              Error{
-                  .category = ErrorCategory::resource_limit,
-                  .attempt = completion->attempt_count,
-                  .message = "completion exceeds the Conversation byte limit",
-                  .turn_id = completion->turn_id,
-                  .provider_request_id = completion->provider_request_id,
-              },
-      };
-    } else {
-      // The callback needs only the final assistant text and answer, so capture
-      // them before the transcript moves into the Conversation rather than
-      // retaining a second copy of it.
-      completion->text = completion_text(*completion);
-      completion->structured = completion_answer(*completion);
-      append_history(*route.conversation_, std::move(completion->transcript));
-    }
+    // The callback needs only the final assistant text and answer, so capture
+    // them before the transcript moves into the Conversation rather than
+    // retaining a second copy of it.
+    completion->text = completion_text(*completion);
+    completion->structured = completion_answer(*completion);
+    append_history(*route.conversation_, std::move(completion->transcript));
+    // The machine already reserved the entire transcript against this limit.
+    assert(route.conversation_->payload_bytes <= route.max_conversation_bytes_);
   }
   if (std::holds_alternative<CompletionEvent>(event) ||
       std::holds_alternative<ErrorEvent>(event) ||
@@ -273,24 +248,6 @@ void PumpState::apply_terminal(TurnRoute& route, WorkerEvent& event) {
     route.conversation_->busy = false;
     route.terminal_ = true;
   }
-}
-
-bool PumpState::conversation_limit_exceeded(
-    const TurnRoute& route, const CompletionEvent& event) const noexcept {
-  const auto current = route.conversation_->payload_bytes;
-  const auto limit = route.max_conversation_bytes_;
-  if (current > limit) {
-    return true;
-  }
-  auto remaining = limit - current;
-  for (const auto& message : event.transcript) {
-    const auto bytes = message_payload_bytes(message);
-    if (bytes > remaining) {
-      return true;
-    }
-    remaining -= bytes;
-  }
-  return false;
 }
 
 bool PumpState::deliver_one(std::size_t& callbacks_delivered) {

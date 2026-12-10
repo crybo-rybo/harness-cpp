@@ -8,67 +8,13 @@
 #include <iterator>
 #include <memory>
 #include <scrydantic/codec.hpp>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 namespace scry::detail {
-
-DispatchedToolHandler to_dispatched_handler(ToolHandler handler) {
-  if (!handler) {
-    return {};
-  }
-  return DispatchedToolHandler{
-      [inner = std::move(handler)](const ToolCallContext&,
-                                   const scrydantic::Json& input) mutable {
-        return inner(input);
-      }};
-}
-
-DispatchedToolHandler to_dispatched_handler(ContextualToolHandler handler) {
-  if (!handler) {
-    return {};
-  }
-  return DispatchedToolHandler{
-      [inner = std::move(handler)](const ToolCallContext& context,
-                                   const scrydantic::Json& input) mutable {
-        return inner(context, input);
-      }};
-}
-
-DispatchedToolHandler reflected_handler(scrydantic::ToolFunction<> handler) {
-  if (!handler) {
-    return {};
-  }
-  return DispatchedToolHandler{
-      [inner = std::move(handler)](
-          const ToolCallContext&,
-          const scrydantic::Json& input) -> Result<scrydantic::Json> {
-        auto result = inner(std::string_view{input.text});
-        if (!result) {
-          return std::unexpected(tool_error(std::move(result.error())));
-        }
-        return std::move(*result);
-      }};
-}
-
-DispatchedToolHandler
-reflected_handler(scrydantic::ToolFunction<ToolCallContext> handler) {
-  if (!handler) {
-    return {};
-  }
-  return DispatchedToolHandler{
-      [inner = std::move(handler)](
-          const ToolCallContext& context,
-          const scrydantic::Json& input) -> Result<scrydantic::Json> {
-        auto result = inner(context, std::string_view{input.text});
-        if (!result) {
-          return std::unexpected(tool_error(std::move(result.error())));
-        }
-        return std::move(*result);
-      }};
-}
 
 const RegisteredTool* find_tool(const ToolSnapshot& tools,
                                 const std::string_view name) noexcept {
@@ -106,7 +52,7 @@ struct ToolManifest {
 }
 
 // Checks one entry on its own and canonicalizes its schema in place.
-[[nodiscard]] Status validate_entry(detail::ToolEntry& entry) {
+[[nodiscard]] Status validate_entry(detail::RegisteredTool& entry) {
   if (entry.definition.name.empty()) {
     return invalid("tool name must not be empty");
   }
@@ -123,51 +69,50 @@ struct ToolManifest {
   return {};
 }
 
-// Lowers one pre-bound Scrydantic tool into a ToolEntry.
+// Lowers one pre-bound Scrydantic tool into a RegisteredTool.
 template <typename Context>
-[[nodiscard]] detail::ToolEntry to_tool_entry(scrydantic::BoundTool<Context> tool) {
-  return detail::ToolEntry{
+[[nodiscard]] detail::RegisteredTool
+to_registered_tool(scrydantic::BoundTool<Context> tool) {
+  return detail::RegisteredTool{
       .definition =
           ToolDefinition{
               .name = std::move(tool.name),
               .description = std::move(tool.description),
               .input_schema = std::move(tool.input_schema),
           },
-      .handler = detail::reflected_handler(std::move(tool.invoke)),
+      .handler = detail::adapt_handler(std::move(tool.invoke)),
   };
 }
 
-// Lowers a batch of pre-bound Scrydantic tools into ToolEntries.
+[[nodiscard]] Status add_entries(auto* const impl,
+                                 std::span<detail::RegisteredTool> entries) {
+  if (impl == nullptr) {
+    return std::unexpected(inactive_registry());
+  }
+  return impl->add(entries);
+}
+
 template <typename Context>
-[[nodiscard]] std::vector<detail::ToolEntry>
-to_tool_entries(std::vector<scrydantic::BoundTool<Context>> tools) {
-  std::vector<detail::ToolEntry> entries{};
+[[nodiscard]] Status add_bound_tool(auto* const impl,
+                                    scrydantic::BoundTool<Context> tool) {
+  auto entry = to_registered_tool(std::move(tool));
+  return add_entries(impl, std::span{&entry, 1});
+}
+
+template <typename Context>
+[[nodiscard]] Status
+add_bound_tools(auto* const impl, std::vector<scrydantic::BoundTool<Context>> tools) {
+  std::vector<detail::RegisteredTool> entries{};
   entries.reserve(tools.size());
   for (auto& tool : tools) {
-    entries.push_back(to_tool_entry(std::move(tool)));
+    entries.push_back(to_registered_tool(std::move(tool)));
   }
-  return entries;
-}
-
-// The one-entry batch a single-tool registration submits. ToolEntry is move-only,
-// so the vector cannot be brace-initialized.
-[[nodiscard]] std::vector<detail::ToolEntry> single_entry(detail::ToolEntry entry) {
-  std::vector<detail::ToolEntry> entries{};
-  entries.push_back(std::move(entry));
-  return entries;
-}
-
-[[nodiscard]] std::vector<detail::ToolEntry>
-single_entry(ToolDefinition definition, detail::DispatchedToolHandler handler) {
-  return single_entry(detail::ToolEntry{
-      .definition = std::move(definition),
-      .handler = std::move(handler),
-  });
+  return add_entries(impl, entries);
 }
 
 } // namespace
 
-Status ToolRegistry::Impl::add(std::vector<detail::ToolEntry> entries) {
+Status ToolRegistry::Impl::add(std::span<detail::RegisteredTool> entries) {
   for (auto entry = entries.begin(); entry != entries.end(); ++entry) {
     if (auto valid = validate_entry(*entry); !valid) {
       return valid;
@@ -176,9 +121,10 @@ Status ToolRegistry::Impl::add(std::vector<detail::ToolEntry> entries) {
     if (detail::find_tool(entries_, name) != nullptr) {
       return invalid("a tool named \"" + name + "\" is already registered");
     }
-    if (std::any_of(entries.begin(), entry, [&name](const detail::ToolEntry& earlier) {
-          return earlier.definition.name == name;
-        })) {
+    if (std::any_of(entries.begin(), entry,
+                    [&name](const detail::RegisteredTool& earlier) {
+                      return earlier.definition.name == name;
+                    })) {
       return invalid("a tool named \"" + name + "\" appears twice in one registration");
     }
   }
@@ -188,11 +134,7 @@ Status ToolRegistry::Impl::add(std::vector<detail::ToolEntry> entries) {
   detail::ToolSnapshot added{};
   added.reserve(entries.size());
   for (auto& entry : entries) {
-    added.push_back(
-        std::make_shared<const detail::RegisteredTool>(detail::RegisteredTool{
-            .definition = std::move(entry.definition),
-            .handler = std::move(entry.handler),
-        }));
+    added.push_back(std::make_shared<const detail::RegisteredTool>(std::move(entry)));
   }
   entries_.reserve(entries_.size() + added.size());
   std::ranges::move(added, std::back_inserter(entries_));
@@ -226,43 +168,42 @@ ToolRegistry::ToolRegistry(ToolRegistry&&) noexcept = default;
 ToolRegistry& ToolRegistry::operator=(ToolRegistry&&) noexcept = default;
 
 Status ToolRegistry::add_dynamic(ToolDefinition definition, ToolHandler handler) {
-  return add_all(single_entry(std::move(definition),
-                              detail::to_dispatched_handler(std::move(handler))));
+  detail::RegisteredTool entry{
+      .definition = std::move(definition),
+      .handler = detail::adapt_handler(std::move(handler)),
+  };
+  return add_entries(impl_.get(), std::span{&entry, 1});
 }
 
 Status ToolRegistry::add_dynamic(ToolDefinition definition,
                                  ContextualToolHandler handler) {
-  return add_all(single_entry(std::move(definition),
-                              detail::to_dispatched_handler(std::move(handler))));
+  detail::RegisteredTool entry{
+      .definition = std::move(definition),
+      .handler = detail::adapt_handler(std::move(handler)),
+  };
+  return add_entries(impl_.get(), std::span{&entry, 1});
 }
 
 Status ToolRegistry::add(scrydantic::BoundTool<>&& tool) {
-  return add_all(single_entry(to_tool_entry(std::move(tool))));
+  return add_bound_tool(impl_.get(), std::move(tool));
 }
 
 Status ToolRegistry::add(std::vector<scrydantic::BoundTool<>>&& tools) {
-  return add_all(to_tool_entries(std::move(tools)));
+  return add_bound_tools(impl_.get(), std::move(tools));
 }
 
 Status ToolRegistry::add(scrydantic::ToolSet<>&& set) { return add(set.release()); }
 
 Status ToolRegistry::add(scrydantic::BoundTool<ToolCallContext>&& tool) {
-  return add_all(single_entry(to_tool_entry(std::move(tool))));
+  return add_bound_tool(impl_.get(), std::move(tool));
 }
 
 Status ToolRegistry::add(std::vector<scrydantic::BoundTool<ToolCallContext>>&& tools) {
-  return add_all(to_tool_entries(std::move(tools)));
+  return add_bound_tools(impl_.get(), std::move(tools));
 }
 
 Status ToolRegistry::add(scrydantic::ToolSet<ToolCallContext>&& set) {
   return add(set.release());
-}
-
-Status ToolRegistry::add_all(std::vector<detail::ToolEntry> entries) {
-  if (impl_ == nullptr) {
-    return std::unexpected(inactive_registry());
-  }
-  return impl_->add(std::move(entries));
 }
 
 std::size_t ToolRegistry::size() const noexcept {

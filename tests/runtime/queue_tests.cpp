@@ -21,17 +21,17 @@ TEST_CASE("payload byte accounting saturates instead of wrapping") {
 }
 
 TEST_CASE("payload accounting sums text, tool call, and tool result blocks") {
-  const scry::detail::Message message{
-      .role = scry::detail::Role::assistant,
+  const scry::Message message{
+      .role = scry::Role::assistant,
       .content =
           {
-              scry::detail::TextBlock{.text = "abc"},
-              scry::detail::ToolCallBlock{
+              scry::TextBlock{.text = "abc"},
+              scry::ToolCallBlock{
                   .id = "id",
                   .name = "tool",
                   .arguments = {.text = "input"},
               },
-              scry::detail::ToolResultBlock{
+              scry::ToolResultBlock{
                   .tool_call_id = "ref",
                   .result = {.text = "json"},
                   .is_error = true,

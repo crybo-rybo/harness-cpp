@@ -32,13 +32,13 @@ namespace {
 large_completion(const scry::TurnId turn_id) {
   return {
       .turn_id = turn_id,
-      .transcript = {scry::detail::Message{
-          .role = scry::detail::Role::assistant,
-          .content = {scry::detail::TextBlock{
+      .transcript = {scry::Message{
+          .role = scry::Role::assistant,
+          .content = {scry::TextBlock{
               .text = std::string(4096, 'a'),
           }},
       }},
-      .finish_reason = scry::detail::FinishReason::completed,
+      .finish_reason = scry::FinishReason::completed,
       .attempt_count = 1,
       .provider_request_id = "request-id",
   };
@@ -47,9 +47,8 @@ large_completion(const scry::TurnId turn_id) {
 // The pump derives the callback text while committing, before the transcript
 // moves into the Conversation, so these cases drive real deliveries rather
 // than invoking the route directly.
-[[nodiscard]] std::string
-delivered_text(PumpFixture& fixture, const std::uint64_t id,
-               std::vector<scry::detail::Message> transcript) {
+[[nodiscard]] std::string delivered_text(PumpFixture& fixture, const std::uint64_t id,
+                                         std::vector<scry::Message> transcript) {
   std::string observed;
   bool delivered = false;
   const auto route = fixture.add(
@@ -248,17 +247,17 @@ TEST_CASE("completion callback text concatenates only the final message text blo
 
   CHECK(delivered_text(fixture, 402, {}).empty());
   CHECK(delivered_text(fixture, 403,
-                       {scry::detail::Message{
-                           .role = scry::detail::Role::assistant,
+                       {scry::Message{
+                           .role = scry::Role::assistant,
                            .content = {tool_call("worker", "call-worker")},
                        }})
             .empty());
   CHECK(delivered_text(fixture, 404,
-                       {scry::detail::Message{
-                           .role = scry::detail::Role::assistant,
-                           .content = {scry::detail::TextBlock{.text = "first "},
+                       {scry::Message{
+                           .role = scry::Role::assistant,
+                           .content = {scry::TextBlock{.text = "first "},
                                        tool_call("worker", "call-worker"),
-                                       scry::detail::TextBlock{.text = "second"}},
+                                       scry::TextBlock{.text = "second"}},
                        }}) == "first second");
 }
 
@@ -432,9 +431,9 @@ TEST_CASE("a callback limit ignores an entry no route can consume any more") {
 
 TEST_CASE("commit reseats history while a retained snapshot stays immutable") {
   PumpFixture fixture;
-  fixture.conversation->messages->push_back(scry::detail::Message{
-      .role = scry::detail::Role::assistant,
-      .content = {scry::detail::TextBlock{.text = "committed"}},
+  fixture.conversation->messages->push_back(scry::Message{
+      .role = scry::Role::assistant,
+      .content = {scry::TextBlock{.text = "committed"}},
   });
   const auto snapshot = fixture.conversation->messages;
   const auto* original_block = snapshot.get();
@@ -447,7 +446,7 @@ TEST_CASE("commit reseats history while a retained snapshot stays immutable") {
   CHECK(snapshot.get() == original_block);
   CHECK(fixture.conversation->messages.get() != original_block);
   REQUIRE(fixture.conversation->messages->size() == 3);
-  CHECK(std::get<scry::detail::TextBlock>(snapshot->front().content.front()).text ==
+  CHECK(std::get<scry::TextBlock>(snapshot->front().content.front()).text ==
         "committed");
 }
 
@@ -588,9 +587,9 @@ TEST_CASE("a disconnected route keeps its turn but delivers nothing") {
   CHECK_FALSE(finished);
   // The turn itself ran to completion: history committed and busy cleared.
   REQUIRE(fixture.conversation->messages->size() == 2);
-  CHECK(std::get<scry::detail::TextBlock>(
-            fixture.conversation->messages->back().content.front())
-            .text == "done");
+  CHECK(
+      std::get<scry::TextBlock>(fixture.conversation->messages->back().content.front())
+          .text == "done");
   CHECK_FALSE(fixture.conversation->busy);
   // With no delivery left to wait for, the turn is finished as soon as the
   // terminal event is processed.
@@ -690,9 +689,9 @@ TEST_CASE("disconnecting from inside on_text_delta does not destroy the running 
   CHECK_FALSE(finished);
   // The turn itself ran to completion: history committed and busy cleared.
   REQUIRE(fixture.conversation->messages->size() == 2);
-  CHECK(std::get<scry::detail::TextBlock>(
-            fixture.conversation->messages->back().content.front())
-            .text == "done");
+  CHECK(
+      std::get<scry::TextBlock>(fixture.conversation->messages->back().content.front())
+          .text == "done");
   CHECK_FALSE(fixture.conversation->busy);
 }
 

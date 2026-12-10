@@ -16,6 +16,14 @@
 #include <vector>
 
 using namespace std::chrono_literals;
+using scry::ContentBlock;
+using scry::FinishReason;
+using scry::Message;
+using scry::Role;
+using scry::TextBlock;
+using scry::ToolCallBlock;
+using scry::ToolResultBlock;
+using scry::Usage;
 using namespace scry::detail;
 
 namespace scry::detail::machine_test {

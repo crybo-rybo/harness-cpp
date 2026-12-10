@@ -77,43 +77,36 @@ namespace {
   return invalid("reasoning_mode is invalid");
 }
 
-[[nodiscard]] Status validate_anthropic_sampling(const SamplingConfig& sampling) {
+struct SamplingRules {
+  double max_temperature{};
+  std::string_view temperature_error{};
+  bool allow_zero_top_p{false};
+  std::string_view top_p_error{};
+  bool require_max_tokens{false};
+  std::string_view max_tokens_error{};
+  bool allow_seed{false};
+};
+
+[[nodiscard]] Status validate_sampling(const SamplingConfig& sampling,
+                                       const SamplingRules& rules) {
   if (sampling.temperature &&
       (!std::isfinite(*sampling.temperature) || *sampling.temperature < 0.0 ||
-       *sampling.temperature > 1.0)) {
-    return invalid("Anthropic temperature must be finite and between 0 and 1");
+       *sampling.temperature > rules.max_temperature)) {
+    return invalid(std::string{rules.temperature_error});
   }
-  if (sampling.top_p && (!std::isfinite(*sampling.top_p) || *sampling.top_p <= 0.0 ||
-                         *sampling.top_p > 1.0)) {
-    return invalid("top_p must be finite, greater than 0, and at most 1");
+  if (sampling.top_p &&
+      (!std::isfinite(*sampling.top_p) ||
+       (rules.allow_zero_top_p ? *sampling.top_p < 0.0 : *sampling.top_p <= 0.0) ||
+       *sampling.top_p > 1.0)) {
+    return invalid(std::string{rules.top_p_error});
   }
-  if (!sampling.max_tokens || *sampling.max_tokens == 0) {
-    return invalid(
-        "Anthropic max_tokens must be set and greater than 0; the Messages API "
-        "requires it");
+  if (sampling.max_tokens ? *sampling.max_tokens == 0 : rules.require_max_tokens) {
+    return invalid(std::string{rules.max_tokens_error});
   }
   // The Messages API has no seed. Dropping one silently would let a host believe
   // its runs were seeded when they were not.
-  if (sampling.seed) {
+  if (!rules.allow_seed && sampling.seed) {
     return invalid("seed requires the OpenAI-compatible provider dialect");
-  }
-  return {};
-}
-
-[[nodiscard]] Status validate_openai_sampling(const SamplingConfig& sampling) {
-  if (sampling.temperature &&
-      (!std::isfinite(*sampling.temperature) || *sampling.temperature < 0.0 ||
-       *sampling.temperature > 2.0)) {
-    return invalid("OpenAI temperature must be finite and between 0 and 2");
-  }
-  if (sampling.top_p && (!std::isfinite(*sampling.top_p) || *sampling.top_p < 0.0 ||
-                         *sampling.top_p > 1.0)) {
-    return invalid("OpenAI top_p must be finite and between 0 and 1");
-  }
-  // An absent max_tokens is valid for this dialect: the field is omitted from the
-  // request and the server default applies.
-  if (sampling.max_tokens && *sampling.max_tokens == 0) {
-    return invalid("OpenAI max_tokens must be greater than 0 when set");
   }
   return {};
 }
@@ -129,9 +122,33 @@ namespace {
   }
   switch (config.dialect) {
   case ProviderDialect::anthropic:
-    return validate_anthropic_sampling(config.sampling);
+    return validate_sampling(
+        config.sampling,
+        SamplingRules{
+            .max_temperature = 1.0,
+            .temperature_error =
+                "Anthropic temperature must be finite and between 0 and 1",
+            .allow_zero_top_p = false,
+            .top_p_error = "top_p must be finite, greater than 0, and at most 1",
+            .require_max_tokens = true,
+            .max_tokens_error =
+                "Anthropic max_tokens must be set and greater than 0; the Messages API "
+                "requires it",
+            .allow_seed = false,
+        });
   case ProviderDialect::openai_compatible:
-    return validate_openai_sampling(config.sampling);
+    return validate_sampling(
+        config.sampling,
+        SamplingRules{
+            .max_temperature = 2.0,
+            .temperature_error =
+                "OpenAI temperature must be finite and between 0 and 2",
+            .allow_zero_top_p = true,
+            .top_p_error = "OpenAI top_p must be finite and between 0 and 1",
+            .require_max_tokens = false,
+            .max_tokens_error = "OpenAI max_tokens must be greater than 0 when set",
+            .allow_seed = true,
+        });
   }
   return invalid("the configured provider dialect is not available");
 }

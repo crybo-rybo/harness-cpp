@@ -42,14 +42,14 @@ registered_dispatched_tool(std::string name,
 // would, so the two paths cannot drift.
 [[nodiscard]] inline scry::detail::ToolRegistrationPtr
 registered_tool(std::string name, scry::ContextualToolHandler handler) {
-  return registered_dispatched_tool(
-      std::move(name), scry::detail::to_dispatched_handler(std::move(handler)));
+  return registered_dispatched_tool(std::move(name),
+                                    scry::detail::adapt_handler(std::move(handler)));
 }
 
 [[nodiscard]] inline scry::detail::ToolRegistrationPtr
 registered_tool(std::string name, scry::ToolHandler handler) {
-  return registered_dispatched_tool(
-      std::move(name), scry::detail::to_dispatched_handler(std::move(handler)));
+  return registered_dispatched_tool(std::move(name),
+                                    scry::detail::adapt_handler(std::move(handler)));
 }
 
 [[nodiscard]] inline scry::detail::FrozenToolEntries
@@ -57,8 +57,8 @@ frozen_tools(scry::detail::ToolSnapshot tools) {
   return std::make_shared<const scry::detail::ToolSnapshot>(std::move(tools));
 }
 
-[[nodiscard]] inline scry::detail::ToolCallBlock
-tool_call(std::string name = "forecast", std::string id = "call-1") {
+[[nodiscard]] inline scry::ToolCallBlock tool_call(std::string name = "forecast",
+                                                   std::string id = "call-1") {
   return {
       .id = std::move(id),
       .name = std::move(name),
@@ -109,13 +109,13 @@ completion_event(const scry::TurnId turn_id, CompletionOptions options = {}) {
       .turn_id = turn_id,
       .transcript =
           {
-              scry::detail::Message{
-                  .role = scry::detail::Role::user,
-                  .content = {scry::detail::TextBlock{.text = "question"}},
+              scry::Message{
+                  .role = scry::Role::user,
+                  .content = {scry::TextBlock{.text = "question"}},
               },
-              scry::detail::Message{
-                  .role = scry::detail::Role::assistant,
-                  .content = {scry::detail::TextBlock{.text = std::move(options.text)}},
+              scry::Message{
+                  .role = scry::Role::assistant,
+                  .content = {scry::TextBlock{.text = std::move(options.text)}},
               },
           },
       .finish_reason = scry::FinishReason::completed,
@@ -124,13 +124,12 @@ completion_event(const scry::TurnId turn_id, CompletionOptions options = {}) {
   };
 }
 
-// Everything a test wants to vary about a route, shared by the tool-dispatch,
-// pump-delivery, and conversation-limit suites.
+// Everything a test wants to vary about a route, shared by the tool-dispatch and
+// pump-delivery suites.
 struct RouteOptions {
   // A real turn always freezes a snapshot, even of an empty registry.
   scry::detail::FrozenToolEntries tools{frozen_tools({})};
   std::size_t max_tool_result_bytes{1024};
-  std::size_t max_conversation_bytes{1024};
   std::optional<std::uint32_t> max_tool_calls{};
   scry::TurnCallbacks callbacks{};
   scry::AnswerValidator validate_answer{};
@@ -158,7 +157,6 @@ struct PumpFixture {
         scry::detail::TurnRouteOptions{
             .tools = std::move(options.tools),
             .max_tool_result_bytes = options.max_tool_result_bytes,
-            .max_conversation_bytes = options.max_conversation_bytes,
             .max_tool_calls = options.max_tool_calls,
             .callbacks = std::move(options.callbacks),
             .validate_answer = std::move(options.validate_answer),
@@ -169,7 +167,7 @@ struct PumpFixture {
 };
 
 // The next command the pump posted, which has to be a tool result.
-[[nodiscard]] inline scry::Result<scry::detail::ToolResultBlock>
+[[nodiscard]] inline scry::Result<scry::ToolResultBlock>
 pop_tool_result(PumpFixture& fixture) {
   auto command = fixture.commands->try_pop();
   REQUIRE(command);
