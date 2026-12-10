@@ -12,9 +12,6 @@
 namespace scry::detail {
 namespace {
 
-// Whitespace per RFC 8259, the only kind the parser skips.
-constexpr std::string_view json_whitespace = " \t\n\r";
-
 // The caller's failure, followed by why and where `input` stopped being JSON. This
 // reads the text again, which only a rejection pays for.
 [[nodiscard]] Error json_text_error(const std::string_view input,
@@ -47,7 +44,7 @@ Status validate_json_object(const std::string_view input, const ErrorCategory ca
 }
 
 bool json_root_is_object(const std::string_view text) noexcept {
-  const auto first = text.find_first_not_of(json_whitespace);
+  const auto first = text.find_first_not_of(" \t\n\r");
   return first != std::string_view::npos && text[first] == '{';
 }
 
@@ -55,8 +52,12 @@ Result<scrydantic::JsonView> parse_json_object(const std::string_view text,
                                                const ErrorCategory category,
                                                const std::string_view failure_message) {
   auto view = scrydantic::JsonView::parse(text);
-  if (!view || view->kind() != scrydantic::JsonKind::object) {
-    return std::unexpected(json_text_error(text, category, failure_message));
+  if (!view) {
+    return std::unexpected(make_error(category, std::string{failure_message} + ": " +
+                                                    view.error().message));
+  }
+  if (view->kind() != scrydantic::JsonKind::object) {
+    return std::unexpected(make_error(category, std::string{failure_message}));
   }
   return std::move(*view);
 }
@@ -66,7 +67,8 @@ Result<scrydantic::Json> canonicalize_json(const scrydantic::Json& json,
                                            const std::string_view failure_message) {
   const auto view = scrydantic::JsonView::parse(json);
   if (!view) {
-    return std::unexpected(json_text_error(json.text, category, failure_message));
+    return std::unexpected(make_error(category, std::string{failure_message} + ": " +
+                                                    view.error().message));
   }
   return view->to_json();
 }

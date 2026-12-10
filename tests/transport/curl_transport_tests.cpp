@@ -1,5 +1,5 @@
-#include "kernel/transport/curl_global.hpp"
 #include "kernel/transport/curl_transport.hpp"
+#include "kernel/transport/transport.hpp"
 #include "loopback_server.hpp"
 
 #include <algorithm>
@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdint>
 #include <curl/curl.h>
+#include <limits>
 #include <optional>
 #include <scry/error.hpp>
 #include <scry/testing/scripted_server.hpp>
@@ -671,4 +672,142 @@ TEST_CASE("curl transport falls back to the response request ID on sink failure"
   CHECK(result.error().turn_id == scry::TurnId{9});
   CHECK(result.error().attempt == 4);
   CHECK(result.error().provider_request_id == "header-request");
+}
+
+TEST_CASE("curl transport recognizes all request-id spellings in arrival order") {
+  const std::string max_identifier(256, 'r');
+  const auto anthropic_wins = serve({
+      .headers = {{.name = "request-id", .value = "req-first"},
+                  {.name = "X-ReQuEsT-Id", .value = "req-second"},
+                  {.name = "Anthropic-Request-Id", .value = max_identifier},
+                  {.name = "trace-id", .value = "ignored-trace"}},
+      .body_chunks = {"ok"},
+  });
+  const auto [first_result, first_body] = perform_once(request(anthropic_wins.url()));
+  REQUIRE(first_result);
+  CHECK(first_result->provider_request_id == max_identifier);
+  CHECK(first_body == "ok");
+
+  const auto x_request_wins = serve({
+      .headers = {{.name = "anthropic-request-id", .value = "req-anthropic"},
+                  {.name = "X-Request-Id", .value = "req-x"}},
+      .body_chunks = {"ok"},
+  });
+  const auto [second_result, second_body] = perform_once(request(x_request_wins.url()));
+  REQUIRE(second_result);
+  CHECK(second_result->provider_request_id == "req-x");
+  CHECK(second_body == "ok");
+}
+
+TEST_CASE("curl transport rejects oversized request-id before delivering body") {
+  const std::string oversized(257, 'x');
+  const auto server = serve({
+      .headers = {{.name = "anthropic-request-id", .value = oversized}},
+      .body_chunks = {"must-not-reach-sink"},
+  });
+  std::size_t sink_calls{};
+  BodyChunkSink sink{[&sink_calls](std::string_view) -> scry::Status {
+    ++sink_calls;
+    return {};
+  }};
+
+  const auto result = perform_with(request(server.url()), sink);
+
+  REQUIRE_FALSE(result);
+  CHECK(result.error().category == ErrorCategory::protocol);
+  CHECK(sink_calls == 0);
+
+  const auto empty_body_server = serve({
+      .status = 204,
+      .headers = {{.name = "Request-Id", .value = oversized}},
+  });
+  const auto empty_result = perform_with(request(empty_body_server.url()), sink);
+
+  REQUIRE_FALSE(empty_result);
+  CHECK(empty_result.error().category == ErrorCategory::protocol);
+  CHECK(empty_result.error().http_status == 204);
+  CHECK(sink_calls == 0);
+}
+
+TEST_CASE("curl transport counts headers and body against max_response_bytes") {
+  constexpr std::string_view headers = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n";
+  constexpr std::string_view body_payload = "123456";
+  const LoopbackServer server{std::string{headers} + std::string{body_payload}};
+  auto bounded_request = request(server.url());
+  // Headers fit within the budget, and the body is smaller than the limit on
+  // its own, so only header + body exceeds max_response_bytes.
+  bounded_request.limits.max_response_bytes = headers.size() + 3;
+
+  const auto [result, body] = perform_once(bounded_request);
+
+  REQUIRE_FALSE(result);
+  CHECK(result.error().category == ErrorCategory::resource_limit);
+  CHECK(body.size() <= 3);
+}
+
+TEST_CASE("curl transport uses the first valid Retry-After from the final response") {
+  using namespace std::chrono_literals;
+  using Millis = std::chrono::milliseconds;
+  constexpr auto max_seconds =
+      std::min<std::uintmax_t>(std::numeric_limits<std::size_t>::max(),
+                               std::numeric_limits<Millis::rep>::max() / 1000);
+  struct Case {
+    std::string headers;
+    std::optional<Millis> delay;
+  };
+  const Case cases[]{
+      {"", std::nullopt},
+      {"Retry-After: still-not-a-date\r\n", std::nullopt},
+      {"Retry-After: 12bad\r\n", std::nullopt},
+      {"Retry-After: 0\r\n", 0ms},
+      {"Retry-After: Thu, 01 Jan 1970 00:00:00 GMT\r\n", 0ms},
+      {"Retry-After: 86400\r\n", 24h},
+      {"Retry-After: invalid\r\nRetry-After: 7\r\n", 7s},
+      {"Retry-After: 7\r\nRetry-After: invalid\r\n", 7s},
+      {"Retry-After: 7\r\nRetry-After: 1\r\n", 7s},
+      {"Retry-After: " + std::to_string(std::numeric_limits<std::size_t>::max()) +
+           "\r\n",
+       Millis{static_cast<Millis::rep>(max_seconds) * 1000}},
+  };
+  for (const auto& test : cases) {
+    CAPTURE(test.headers);
+    const LoopbackServer server{"HTTP/1.1 503 Unavailable\r\n" + test.headers +
+                                "Content-Length: 0\r\n\r\n"};
+    const auto [result, body] = perform_once(request(server.url()));
+    REQUIRE_FALSE(result);
+    CHECK(result.error().http_status == 503);
+    CHECK(result.error().retry_after == test.delay);
+    CHECK(body.empty());
+  }
+}
+
+TEST_CASE("curl transport applies request-id and retry metadata from trailers") {
+  const LoopbackServer server{
+      "HTTP/1.1 429 Wait\r\nTransfer-Encoding: chunked\r\n"
+      "Trailer: Request-Id, Retry-After\r\n\r\n"
+      "1\r\nx\r\n0\r\nRequest-Id: trace-42\r\nRetry-After: 7\r\n\r\n"};
+  const auto [result, body] = perform_once(request(server.url()));
+  REQUIRE_FALSE(result);
+  CHECK(result.error().category == ErrorCategory::rate_limit);
+  CHECK(result.error().provider_request_id == "trace-42");
+  CHECK(result.error().retry_after == std::chrono::seconds{7});
+  CHECK(body.empty());
+}
+
+TEST_CASE("curl transport rejects malformed fields and oversized trailer ids") {
+  const std::string responses[]{
+      "HTTP/1.1 200 OK\r\n:foo\r\nContent-Length: 1\r\n\r\nx",
+      "HTTP/1.1 200 OK\r\nnot-a-header\r\nContent-Length: 1\r\n\r\nx",
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Request-Id\r\n\r\n"
+      "1\r\nx\r\n0\r\nRequest-Id: " +
+          std::string(257, 't') + "\r\n\r\n",
+  };
+  for (const auto& response : responses) {
+    CAPTURE(response);
+    const LoopbackServer server{response};
+    const auto outcome = perform_once(request(server.url()));
+    REQUIRE_FALSE(outcome.result);
+    CHECK(outcome.result.error().category == ErrorCategory::protocol);
+    CHECK_FALSE(outcome.result.error().retryable);
+  }
 }

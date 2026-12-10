@@ -3,31 +3,42 @@
 #include "kernel/transport/curl_transport.hpp"
 
 #include "kernel/error.hpp"
-#include "kernel/transport/curl_error.hpp"
-#include "kernel/transport/curl_global.hpp"
-#include "kernel/transport/transport_policy.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <curl/curl.h>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace scry::detail {
 namespace {
+
+constexpr auto minimum_curl_version = CURL_VERSION_BITS(7, 84, 0);
+constexpr std::size_t maximum_request_id_bytes = 256;
 
 struct EasyDeleter {
   void operator()(CURL* easy) const noexcept { curl_easy_cleanup(easy); }
 };
 
 using EasyHandle = std::unique_ptr<CURL, EasyDeleter>;
+
+struct HeaderListDeleter {
+  void operator()(curl_slist* list) const noexcept { curl_slist_free_all(list); }
+};
+
+using HeaderList = std::unique_ptr<curl_slist, HeaderListDeleter>;
 
 // Detaches an added easy handle at scope exit, which returns its connection to
 // the multi handle's cache for the next transfer. It must be destroyed before the
@@ -39,49 +50,121 @@ struct MultiDetach {
   ~MultiDetach() { static_cast<void>(curl_multi_remove_handle(multi, easy)); }
 };
 
-class HeaderList final {
-public:
-  HeaderList() = default;
-
-  ~HeaderList() {
-    if (headers_ != nullptr) {
-      curl_slist_free_all(headers_);
-    }
-  }
-
-  HeaderList(HeaderList&& other) noexcept
-      : headers_(std::exchange(other.headers_, nullptr)) {}
-
-  HeaderList(const HeaderList&) = delete;
-  HeaderList& operator=(const HeaderList&) = delete;
-  HeaderList& operator=(HeaderList&&) = delete;
-
-  [[nodiscard]] bool append(const std::string& header) noexcept {
-    auto* appended = curl_slist_append(headers_, header.c_str());
-    if (appended == nullptr) {
-      return false;
-    }
-    headers_ = appended;
-    return true;
-  }
-
-  [[nodiscard]] curl_slist* get() const noexcept { return headers_; }
-
-private:
-  curl_slist* headers_{};
-};
-
 struct TransferContext {
+  CURL* easy{};
   std::stop_token shutdown{};
   const std::atomic<bool>* cancelled{};
   BodyChunkSink* body_sink{};
-  transport_policy::ResponseState response{};
+  std::size_t limit{};
+  std::size_t received_bytes{};
+  std::int32_t status_code{};
+  std::string provider_request_id{};
+  std::vector<std::string> retry_after_values{};
   std::optional<Error> callback_error{};
   // Bounded prefix of a non-2xx body, retained only long enough to extract the
   // provider's sanitized error token. Never delivered to the sink.
   std::string error_body{};
   curl_error::AbortCause abort_cause{curl_error::AbortCause::none};
 };
+
+[[nodiscard]] bool valid_header_name(const std::string_view name) noexcept {
+  if (name.empty()) {
+    return false;
+  }
+  return std::ranges::all_of(name, [](const char character) {
+    const auto value = static_cast<unsigned char>(character);
+    constexpr std::string_view punctuation{"!#$%&'*+-.^_`|~"};
+    return std::isalnum(value) != 0 ||
+           punctuation.find(character) != std::string_view::npos;
+  });
+}
+
+// RFC 9110 field-value: printable ASCII, horizontal tab, and obs-text
+// (0x80-0xFF). Rejecting every other control byte matters beyond CR and LF
+// because the value reaches curl_slist_append as a C string, so an embedded NUL
+// would silently truncate the header rather than fail validation.
+[[nodiscard]] bool valid_header_value(const std::string_view value) noexcept {
+  return std::ranges::none_of(value, [](const char character) {
+    const auto byte = static_cast<unsigned char>(character);
+    return (byte < 0x20U && byte != '\t') || byte == 0x7FU;
+  });
+}
+
+[[nodiscard]] std::string_view trim(std::string_view value) noexcept {
+  while (!value.empty() &&
+         std::isspace(static_cast<unsigned char>(value.front())) != 0) {
+    value.remove_prefix(1);
+  }
+  while (!value.empty() &&
+         std::isspace(static_cast<unsigned char>(value.back())) != 0) {
+    value.remove_suffix(1);
+  }
+  return value;
+}
+
+// Returns the provider's own error identifier: the string at error.type, or
+// error.code when type is absent or not a string.
+[[nodiscard]] std::string_view
+error_token(const scrydantic::JsonView& document) noexcept {
+  const auto error = document.find("error");
+  if (!error) {
+    return {};
+  }
+  for (const auto name : {"type", "code"}) {
+    const auto field = error->find(name);
+    if (const auto token = field ? field->string() : std::nullopt) {
+      return *token;
+    }
+  }
+  return {};
+}
+
+// Header and body bytes count against the same budget.
+[[nodiscard]] Status account_bytes(TransferContext& context, const std::size_t bytes) {
+  if (context.received_bytes > context.limit ||
+      bytes > context.limit - context.received_bytes) {
+    return std::unexpected(
+        make_error(ErrorCategory::resource_limit, "response exceeds configured limit"));
+  }
+  context.received_bytes += bytes;
+  return {};
+}
+
+[[nodiscard]] std::optional<std::int32_t> read_response_code(CURL* easy) noexcept {
+  long response_code{};
+  if (curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &response_code) != CURLE_OK ||
+      response_code <= 0 || response_code > std::numeric_limits<std::int32_t>::max()) {
+    return std::nullopt;
+  }
+  return static_cast<std::int32_t>(response_code);
+}
+
+// Resolve dates at the end of the transfer. CURLINFO_RETRY_AFTER can retain
+// interim values, discard explicit zeroes and clamp delays before RetryPolicy
+// sees them. Only the first valid field of the final response applies.
+[[nodiscard]] std::optional<std::chrono::milliseconds>
+read_retry_after(const std::vector<std::string>& values) {
+  using Millis = std::chrono::milliseconds;
+  const auto delay = [](const std::uintmax_t seconds) {
+    constexpr auto max_seconds = std::numeric_limits<Millis::rep>::max() / 1000;
+    const auto bounded = std::min<std::uintmax_t>(seconds, max_seconds);
+    return Millis{static_cast<Millis::rep>(bounded) * 1000};
+  };
+  for (const auto& value : values) {
+    if (const auto seconds = transport_policy::parse_size(value)) {
+      return delay(*seconds);
+    }
+    const auto date = curl_getdate(value.c_str(), nullptr);
+    if (date >= 0) {
+      const auto now = std::time(nullptr);
+      if (now >= 0) {
+        return date > now ? delay(static_cast<std::uintmax_t>(date - now))
+                          : Millis::zero();
+      }
+    }
+  }
+  return std::nullopt;
+}
 
 // Runs one libcurl data callback. A failure, returned or thrown, is recorded on
 // the context and reported to libcurl as a short write, which aborts the
@@ -106,15 +189,66 @@ template <typename Accept>
 
 [[nodiscard]] Status accept_header(TransferContext& context,
                                    const std::string_view line) {
-  return context.response.accept_header(line);
+  if (auto status = account_bytes(context, line.size()); !status) {
+    return status;
+  }
+  const auto field = trim(line);
+  if (field.empty()) {
+    return {};
+  }
+  // Libcurl reports status lines, fields and trailers in wire order. Reset only
+  // response metadata, never the combined byte count, at each status line.
+  if (field.starts_with("HTTP/")) {
+    context.status_code = 0;
+    context.provider_request_id.clear();
+    context.retry_after_values.clear();
+    return {};
+  }
+  const auto colon = field.find(':');
+  const auto name = trim(field.substr(0, colon));
+  if (colon == std::string_view::npos || name.empty()) {
+    return std::unexpected(
+        make_error(ErrorCategory::protocol, "malformed response header"));
+  }
+  const auto value = trim(field.substr(colon + 1));
+  if (transport_policy::header_name_equal(name, "content-length")) {
+    const auto length = transport_policy::parse_size(value);
+    if (!length) {
+      return std::unexpected(
+          make_error(ErrorCategory::protocol, "invalid response length"));
+    }
+    if (*length > context.limit) {
+      return std::unexpected(make_error(ErrorCategory::resource_limit,
+                                        "response exceeds configured limit"));
+    }
+  } else if (transport_policy::header_name_equal(name, "retry-after")) {
+    context.retry_after_values.emplace_back(value);
+  } else if (transport_policy::header_name_equal(name, "request-id") ||
+             transport_policy::header_name_equal(name, "x-request-id") ||
+             transport_policy::header_name_equal(name, "anthropic-request-id")) {
+    if (value.size() > maximum_request_id_bytes) {
+      return std::unexpected(make_error(ErrorCategory::protocol,
+                                        "provider request identifier is too large"));
+    }
+    context.provider_request_id = value;
+  }
+  return {};
 }
 
 [[nodiscard]] Status accept_body(TransferContext& context,
                                  const std::string_view chunk) {
-  if (auto status = context.response.account_body(chunk.size()); !status) {
+  if (context.status_code == 0) {
+    const auto code = read_response_code(context.easy);
+    if (!code) {
+      return std::unexpected(
+          make_error(ErrorCategory::protocol, "missing HTTP response status"));
+    }
+    context.status_code = *code;
+  }
+  if (auto status = account_bytes(context, chunk.size()); !status) {
     return status;
   }
-  if (!context.response.deliver_body) {
+  if (context.status_code < 200 || context.status_code >= 300) {
     transport_policy::append_error_body(context.error_body, chunk);
     return {};
   }
@@ -168,9 +302,15 @@ int progress_callback(void* userdata, curl_off_t, curl_off_t, curl_off_t,
   }
   HeaderList list;
   for (const auto& header : headers) {
-    if (!list.append(header.name + ": " + header.value)) {
+    auto* raw = list.get();
+    auto* appended =
+        curl_slist_append(raw, (header.name + ": " + header.value).c_str());
+    if (appended == nullptr) {
       return std::unexpected(make_error(ErrorCategory::resource_limit,
                                         "request header allocation failed"));
+    }
+    if (raw == nullptr) {
+      list.reset(appended);
     }
   }
   return list;
@@ -196,73 +336,54 @@ idle_timeout_seconds(const std::chrono::milliseconds value) noexcept {
                       seconds, static_cast<Rep>(std::numeric_limits<long>::max()))));
 }
 
-// Applies a flat sequence of easy-handle options, stopping at the first
-// failure. Every one of these failures is effectively impossible, so they
-// share one diagnostic rather than one branch each.
-class EasyOptions final {
-public:
-  explicit EasyOptions(CURL* easy) noexcept : easy_(easy) {}
-
-  template <typename Value>
-  EasyOptions& set(const CURLoption option, Value value) noexcept {
-    if (code_ == CURLE_OK) {
-      code_ = curl_easy_setopt(easy_, option, value);
-    }
-    return *this;
-  }
-
-  [[nodiscard]] Status status() const {
-    if (code_ == CURLE_OK) {
-      return {};
-    }
-    return std::unexpected(
-        make_error(ErrorCategory::protocol, "libcurl request setup failed"));
-  }
-
-private:
-  CURL* easy_{};
-  CURLcode code_{CURLE_OK};
-};
-
 [[nodiscard]] Status configure_easy(CURL* easy, const TransportRequest& request,
-                                    HeaderList& headers, TransferContext& context) {
-  EasyOptions options{easy};
-  options.set(CURLOPT_URL, request.url.c_str())
-      .set(CURLOPT_POST, 1L)
-      .set(CURLOPT_POSTFIELDS, request.body.data())
-      .set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()))
-      .set(CURLOPT_HTTPHEADER, headers.get())
-      .set(CURLOPT_NOSIGNAL, 1L)
-      .set(CURLOPT_MAXFILESIZE_LARGE,
-           static_cast<curl_off_t>(request.limits.max_response_bytes))
-      .set(CURLOPT_WRITEFUNCTION, body_callback)
-      .set(CURLOPT_WRITEDATA, &context)
-      .set(CURLOPT_HEADERFUNCTION, header_callback)
-      .set(CURLOPT_HEADERDATA, &context)
-      .set(CURLOPT_XFERINFOFUNCTION, progress_callback)
-      .set(CURLOPT_XFERINFODATA, &context)
-      .set(CURLOPT_NOPROGRESS, 0L)
-      .set(CURLOPT_CONNECTTIMEOUT_MS,
-           saturated_milliseconds<long>(request.timeouts.connect))
-      .set(CURLOPT_LOW_SPEED_LIMIT, 1L)
-      .set(CURLOPT_LOW_SPEED_TIME, idle_timeout_seconds(request.timeouts.idle))
-      .set(CURLOPT_SSL_VERIFYPEER, request.tls_verify_peer ? 1L : 0L)
-      .set(CURLOPT_SSL_VERIFYHOST, request.tls_verify_peer ? 2L : 0L);
+                                    curl_slist* headers, TransferContext& context) {
+  CURLcode code{CURLE_OK};
+  auto set_opt = [&](const CURLoption option, const auto value) noexcept {
+    if (code == CURLE_OK) {
+      code = curl_easy_setopt(easy, option, value);
+    }
+  };
+  set_opt(CURLOPT_URL, request.url.c_str());
+  set_opt(CURLOPT_POST, 1L);
+  set_opt(CURLOPT_POSTFIELDS, request.body.data());
+  set_opt(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
+  set_opt(CURLOPT_HTTPHEADER, headers);
+  set_opt(CURLOPT_NOSIGNAL, 1L);
+  set_opt(CURLOPT_MAXFILESIZE_LARGE,
+          static_cast<curl_off_t>(request.limits.max_response_bytes));
+  set_opt(CURLOPT_WRITEFUNCTION, body_callback);
+  set_opt(CURLOPT_WRITEDATA, &context);
+  set_opt(CURLOPT_HEADERFUNCTION, header_callback);
+  set_opt(CURLOPT_HEADERDATA, &context);
+  set_opt(CURLOPT_XFERINFOFUNCTION, progress_callback);
+  set_opt(CURLOPT_XFERINFODATA, &context);
+  set_opt(CURLOPT_NOPROGRESS, 0L);
+  set_opt(CURLOPT_CONNECTTIMEOUT_MS,
+          saturated_milliseconds<long>(request.timeouts.connect));
+  set_opt(CURLOPT_LOW_SPEED_LIMIT, 1L);
+  set_opt(CURLOPT_LOW_SPEED_TIME, idle_timeout_seconds(request.timeouts.idle));
+  set_opt(CURLOPT_SSL_VERIFYPEER, request.tls_verify_peer ? 1L : 0L);
+  set_opt(CURLOPT_SSL_VERIFYHOST, request.tls_verify_peer ? 2L : 0L);
   // Leaving CURLOPT_TIMEOUT_MS unset keeps curl's default of no total bound,
   // which is what an unset transfer timeout means.
   if (request.timeouts.transfer) {
-    options.set(CURLOPT_TIMEOUT_MS,
-                saturated_milliseconds<long>(*request.timeouts.transfer));
+    set_opt(CURLOPT_TIMEOUT_MS,
+            saturated_milliseconds<long>(*request.timeouts.transfer));
   }
   // Same pattern for the optional network options: an empty value leaves
   // libcurl's default trust store and its proxy environment handling alone.
   if (!request.ca_bundle_path.empty()) {
-    options.set(CURLOPT_CAINFO, request.ca_bundle_path.c_str());
+    set_opt(CURLOPT_CAINFO, request.ca_bundle_path.c_str());
   }
   if (!request.proxy.empty()) {
-    options.set(CURLOPT_PROXY, request.proxy.c_str());
+    set_opt(CURLOPT_PROXY, request.proxy.c_str());
   }
-  return options.status();
+  if (code != CURLE_OK) {
+    return std::unexpected(
+        make_error(ErrorCategory::protocol, "libcurl request setup failed"));
+  }
+  return {};
 }
 
 [[nodiscard]] Status validate_execution(Status startup_status,
@@ -318,40 +439,254 @@ drive_transfer(CURLM* multi, TransferContext& context,
 [[nodiscard]] Result<TransportResult> finish_transfer(CURL* easy, const CURLcode code,
                                                       TransferContext& context,
                                                       const TransportRequest& request) {
+  // A response can have no body, or a header callback can fail before the
+  // first body chunk. Preserve its status on those paths too.
+  if (context.status_code == 0) {
+    context.status_code = read_response_code(easy).value_or(0);
+  }
   if (code != CURLE_OK) {
     auto error = curl_error::classify(static_cast<int>(code), context.callback_error,
                                       context.abort_cause);
     if (error.provider_request_id.empty()) {
-      error.provider_request_id = context.response.provider_request_id;
+      error.provider_request_id = context.provider_request_id;
     }
     // An in-stream provider error arrives on a 2xx response, so carry the
     // status it arrived on rather than reporting no HTTP response at all.
-    if (error.http_status == 0 && context.response.status_code != 0) {
-      error.http_status = static_cast<std::uint16_t>(context.response.status_code);
+    if (error.http_status == 0 && context.status_code != 0) {
+      error.http_status = static_cast<std::uint16_t>(context.status_code);
     }
     return std::unexpected(std::move(error));
   }
-  long response_code{};
-  if (curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &response_code) != CURLE_OK ||
-      response_code > std::numeric_limits<std::int32_t>::max()) {
+  if (context.status_code == 0) {
     return std::unexpected(
         make_error(ErrorCategory::protocol, "missing HTTP response status"));
   }
-  const auto status = static_cast<std::int32_t>(response_code);
-  if (status < 200 || status >= 300) {
+  if (context.status_code < 200 || context.status_code >= 300) {
     auto error =
-        transport_policy::http_error(status, context.response.provider_request_id,
+        transport_policy::http_error(context.status_code, context.provider_request_id,
                                      context.error_body, request.provider_namespace);
-    error.retry_after = curl_error::retry_after(context.response.retry_after_values);
+    error.retry_after = read_retry_after(context.retry_after_values);
     return std::unexpected(std::move(error));
   }
   return TransportResult{
-      .status_code = status,
-      .provider_request_id = std::move(context.response.provider_request_id),
+      .status_code = context.status_code,
+      .provider_request_id = std::move(context.provider_request_id),
   };
 }
 
 } // namespace
+
+namespace transport_policy {
+
+bool header_name_equal(const std::string_view left,
+                       const std::string_view right) noexcept {
+  if (left.size() != right.size()) {
+    return false;
+  }
+  return std::ranges::equal(left, right, [](const char lhs, const char rhs) {
+    return std::tolower(static_cast<unsigned char>(lhs)) ==
+           std::tolower(static_cast<unsigned char>(rhs));
+  });
+}
+
+std::optional<std::size_t> parse_size(const std::string_view value) noexcept {
+  std::size_t parsed{};
+  const auto result =
+      std::from_chars(value.data(), value.data() + value.size(), parsed);
+  if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) {
+    return std::nullopt;
+  }
+  return parsed;
+}
+
+Status validate_timeouts(const TransportTimeouts& timeouts) {
+  constexpr auto zero = std::chrono::milliseconds::zero();
+  if (timeouts.connect <= zero || timeouts.idle <= zero || timeouts.shutdown <= zero ||
+      (timeouts.transfer && *timeouts.transfer <= zero)) {
+    return std::unexpected(make_error(
+        ErrorCategory::invalid_config,
+        "transport timeouts must be greater than 0 (transfer may be unset)"));
+  }
+  return {};
+}
+
+Status validate_request(const TransportRequest& request,
+                        const BodyChunkSink& body_sink) {
+  if (request.url.empty()) {
+    return std::unexpected(
+        make_error(ErrorCategory::invalid_config, "transport URL is empty"));
+  }
+  if (!body_sink) {
+    return std::unexpected(
+        make_error(ErrorCategory::invalid_state, "response sink is missing"));
+  }
+  return validate_timeouts(request.timeouts);
+}
+
+Status validate_headers(const std::vector<HttpHeader>& headers) {
+  for (const auto& header : headers) {
+    if (!valid_header_name(header.name) || !valid_header_value(header.value)) {
+      return std::unexpected(
+          make_error(ErrorCategory::protocol, "invalid request header"));
+    }
+  }
+  return {};
+}
+
+void append_error_body(std::string& body, const std::string_view chunk) {
+  if (body.size() < maximum_error_body_bytes) {
+    body.append(chunk.substr(0, maximum_error_body_bytes - body.size()));
+  }
+}
+
+Error http_error(const std::int32_t status, const std::string& request_id) {
+  Error error;
+  if (status == 401 || status == 403) {
+    error = make_error(ErrorCategory::authentication, "provider authentication failed");
+  } else if (status == 429) {
+    error = make_error(ErrorCategory::rate_limit, "provider rate limit exceeded", true);
+  } else if (status >= 500 && status <= 599) {
+    error = make_error(ErrorCategory::network, "provider server error", true);
+  } else {
+    error = make_error(ErrorCategory::protocol, "provider rejected the request");
+  }
+  error.provider_request_id = request_id;
+  error.http_status = static_cast<std::uint16_t>(status);
+  return error;
+}
+
+Error http_error(const std::int32_t status, const std::string& request_id,
+                 const std::string_view body,
+                 const std::string_view provider_namespace) {
+  auto error = http_error(status, request_id);
+  error.provider_detail = http_error_detail(body, provider_namespace);
+  return error;
+}
+
+std::string http_error_detail(const std::string_view body,
+                              const std::string_view provider_namespace) {
+  if (provider_namespace.empty() || body.empty()) {
+    return {};
+  }
+  const auto document = scrydantic::JsonView::parse(body);
+  if (!document) {
+    return {};
+  }
+  const auto token = error_token(*document);
+  if (token.empty()) {
+    return {};
+  }
+  return sanitize_provider_detail(std::string{provider_namespace} + ":" +
+                                  std::string{token});
+}
+
+std::string sanitize_provider_detail(const std::string_view detail) {
+  constexpr std::size_t maximum_size = 128;
+  const auto separator = detail.find(':');
+  if (detail.empty() || detail.size() > maximum_size ||
+      separator == std::string_view::npos || separator == 0 ||
+      separator + 1 == detail.size() ||
+      detail.find(':', separator + 1) != std::string_view::npos) {
+    return {};
+  }
+  const auto safe = std::ranges::all_of(detail, [](const char value) {
+    const auto character = static_cast<unsigned char>(value);
+    return std::isalnum(character) != 0 || value == '_' || value == ':';
+  });
+  return safe ? std::string{detail} : std::string{};
+}
+
+} // namespace transport_policy
+
+namespace curl_error {
+
+Error cancelled(const AbortCause cause) {
+  const auto message = cause == AbortCause::harness_shutdown
+                           ? "transfer cancelled by harness shutdown"
+                           : "transfer cancelled";
+  return make_error(ErrorCategory::cancelled, message);
+}
+
+Error classify(const int code_value, const std::optional<Error>& callback_error,
+               const AbortCause abort_cause) {
+  if (callback_error) {
+    return *callback_error;
+  }
+  if (abort_cause != AbortCause::none) {
+    return cancelled(abort_cause);
+  }
+  const auto code = static_cast<CURLcode>(code_value);
+  if (code == CURLE_FILESIZE_EXCEEDED) {
+    return make_error(ErrorCategory::resource_limit,
+                      "response exceeds configured limit");
+  }
+  if (code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_SSL_CERTPROBLEM ||
+      code == CURLE_SSL_CACERT_BADFILE || code == CURLE_SSL_ISSUER_ERROR) {
+    return make_error(ErrorCategory::protocol, "TLS verification failed");
+  }
+  if (code == CURLE_WEIRD_SERVER_REPLY || code == CURLE_UNSUPPORTED_PROTOCOL ||
+      code == CURLE_URL_MALFORMAT || code == CURLE_BAD_FUNCTION_ARGUMENT) {
+    return make_error(ErrorCategory::protocol, "invalid server response");
+  }
+  // Curl reports the idle (low-speed) bound and the total bound with the same
+  // code, so the message must not claim which one fired.
+  if (code == CURLE_OPERATION_TIMEDOUT) {
+    return make_error(ErrorCategory::network, "transfer timed out", true);
+  }
+  return make_error(ErrorCategory::network, "network transfer failed", true);
+}
+
+} // namespace curl_error
+
+Status validate_curl_runtime_capabilities(const CurlRuntimeCapabilities capabilities) {
+  if (capabilities.version_number < minimum_curl_version) {
+    return std::unexpected(
+        make_error(ErrorCategory::invalid_config, "libcurl 7.84 or newer is required"));
+  }
+  if (!capabilities.thread_safe) {
+    return std::unexpected(
+        make_error(ErrorCategory::invalid_config,
+                   "libcurl must support thread-safe global initialization"));
+  }
+  if (!capabilities.asynchronous_dns) {
+    return std::unexpected(
+        make_error(ErrorCategory::invalid_config,
+                   "libcurl must provide asynchronous DNS resolution"));
+  }
+  return {};
+}
+
+Status curl_global_status() {
+  static char cleanup_tag{};
+  using GlobalCleanup =
+      std::unique_ptr<char, decltype([](char*) noexcept { curl_global_cleanup(); })>;
+  struct State {
+    Status status{};
+    GlobalCleanup cleanup{};
+  };
+  static const State state = [] {
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+      return State{
+          .status = std::unexpected(make_error(ErrorCategory::network,
+                                               "libcurl global initialization failed")),
+      };
+    }
+    GlobalCleanup cleanup{&cleanup_tag};
+    const auto* version = curl_version_info(CURLVERSION_NOW);
+    const auto features =
+        version == nullptr ? 0U : static_cast<unsigned int>(version->features);
+    auto status = validate_curl_runtime_capabilities({
+        .version_number = version == nullptr ? 0U : version->version_num,
+        .thread_safe = (features & CURL_VERSION_THREADSAFE) != 0,
+        .asynchronous_dns = (features & CURL_VERSION_ASYNCHDNS) != 0,
+    });
+    if (!status) {
+      cleanup.reset();
+    }
+    return State{.status = std::move(status), .cleanup = std::move(cleanup)};
+  }();
+  return state.status;
+}
 
 CurlTransport::CurlTransport() = default;
 
@@ -396,15 +731,14 @@ Result<TransportResult> CurlTransport::perform(const TransportRequest& request,
         make_error(ErrorCategory::network, "libcurl request initialization failed"));
   }
   TransferContext context{
+      .easy = easy.get(),
       .shutdown = shutdown,
       .cancelled = &cancelled,
       .body_sink = &body_sink,
-      .response =
-          {
-              .limit = request.limits.max_response_bytes,
-          },
+      .limit = request.limits.max_response_bytes,
   };
-  if (auto status = configure_easy(easy.get(), request, *headers, context); !status) {
+  if (auto status = configure_easy(easy.get(), request, headers->get(), context);
+      !status) {
     return std::unexpected(std::move(status.error()));
   }
   auto* multi = this->multi();
@@ -415,7 +749,7 @@ Result<TransportResult> CurlTransport::perform(const TransportRequest& request,
   const MultiDetach detach{.multi = multi, .easy = easy.get()};
   auto code = drive_transfer(multi, context, request.timeouts.shutdown);
   if (!code) {
-    code.error().provider_request_id = context.response.provider_request_id;
+    code.error().provider_request_id = context.provider_request_id;
     return std::unexpected(std::move(code.error()));
   }
   return finish_transfer(easy.get(), *code, context, request);
