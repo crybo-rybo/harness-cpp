@@ -20,18 +20,8 @@ namespace {
 const std::string successful_stream =
     anthropic_text_stream("Hello from curl.", "msg_curl", {}, 7, 4);
 
-constexpr auto openai_successful_stream = std::string_view{
-    R"(data: {"id":"chatcmpl-curl","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
-
-data: {"id":"chatcmpl-curl","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Hello from OpenAI-compatible curl."},"finish_reason":null}]}
-
-data: {"id":"chatcmpl-curl","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
-
-data: {"id":"chatcmpl-curl","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":8,"completion_tokens":5,"total_tokens":13}}
-
-data: [DONE]
-
-)"};
+const std::string openai_successful_stream =
+    openai_text_stream("Hello from OpenAI-compatible curl.", "chatcmpl-curl", 8, 5);
 
 [[nodiscard]] scry::Config curl_config() {
   auto config = test_config();
@@ -120,7 +110,7 @@ TEST_CASE("public Harness completes an OpenAI-compatible SSE turn through Curl")
       openai_curl_config(),
       {{
           .headers = {{.name = "x-request-id", .value = "req-openai-curl"}},
-          .body_chunks = {std::string{openai_successful_stream}},
+          .body_chunks = {openai_successful_stream},
       }});
   auto conversation =
       unwrap(scry::Conversation::create({.system_prompt = "Use the compatible API."}));
@@ -204,30 +194,16 @@ TEST_CASE("HTTP rejection surfaces status and sanitized provider detail through 
           .headers = {{.name = "request-id", .value = "req-missing-model"}},
           .body_chunks = {std::string{anthropic_error_body}},
       }});
-  std::optional<scry::Error> error;
-  bool completed = false;
-  auto turn = fixture.harness.send(
-      fixture.conversation, "Ask a model that does not exist",
-      {
-          .on_finished =
-              [&completed, &error](scry::Result<scry::Completion> finished) {
-                if (finished) {
-                  completed = true;
-                } else {
-                  error = std::move(finished.error());
-                }
-              },
-      });
-  REQUIRE(turn);
+  const auto completion = fixture.harness.send_and_wait(
+      fixture.conversation, "Ask a model that does not exist");
 
-  REQUIRE(pump_until(fixture.harness, [&] { return error.has_value() || completed; }));
-  REQUIRE(error);
-  CHECK(error->category == scry::ErrorCategory::protocol);
-  CHECK(error->http_status == 404);
-  CHECK(error->provider_detail == "anthropic:not_found_error");
-  CHECK(error->provider_request_id == "req-missing-model");
-  CHECK(error->message.find("private-provider-message") == std::string::npos);
-  CHECK_FALSE(completed);
+  REQUIRE_FALSE(completion);
+  const auto& error = completion.error();
+  CHECK(error.category == scry::ErrorCategory::protocol);
+  CHECK(error.http_status == 404);
+  CHECK(error.provider_detail == "anthropic:not_found_error");
+  CHECK(error.provider_request_id == "req-missing-model");
+  CHECK(error.message.find("private-provider-message") == std::string::npos);
   CHECK(fixture.conversation.empty());
 }
 

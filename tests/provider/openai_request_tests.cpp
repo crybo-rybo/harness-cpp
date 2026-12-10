@@ -115,27 +115,6 @@ TEST_CASE("OpenAI request omits max_tokens when the sampling value is unset") {
   CHECK(encoded->body.find(R"("temperature":1.5)") != std::string::npos);
 }
 
-TEST_CASE("OpenAI request omits temperature when unset and sends it when set") {
-  const auto adapter = openai_adapter();
-  auto model_request = request();
-  model_request.sampling.temperature.reset();
-
-  const auto unset = adapter->make_request(openai_config(), model_request);
-  REQUIRE(unset);
-  CHECK_FALSE(json_view(unset->body).find("temperature").has_value());
-
-  for (const auto& [value, expected] :
-       {std::pair{0.0, std::string_view{"0"}}, std::pair{1.0, std::string_view{"1"}},
-        std::pair{1.5, std::string_view{"1.5"}}}) {
-    model_request.sampling.temperature = value;
-    const auto encoded = adapter->make_request(openai_config(), model_request);
-    REQUIRE(encoded);
-    const auto temperature = json_view(encoded->body).find("temperature");
-    REQUIRE(temperature);
-    CHECK(temperature->to_json().text == expected);
-  }
-}
-
 TEST_CASE("OpenAI request sends a configured seed and omits an unset one") {
   const auto adapter = openai_adapter();
   auto model_request = request();

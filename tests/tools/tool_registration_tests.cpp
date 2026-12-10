@@ -610,18 +610,16 @@ TEST_CASE("explicit object parameters bind the toolbox, not an argument") {
 
 TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without changing "
           "schemas") {
-  constexpr std::string_view strict_json =
-      R"({"count":4,"enabled":true,"values":[1,2],"target":{"x":3,"y":5}})";
   constexpr std::string_view stringified_scalars_json =
       R"({"count":"4","enabled":"true","values":[1,2],"target":{"x":3,"y":5}})";
   constexpr std::string_view stringified_structures_json =
       R"({"count":4,"enabled":true,"values":"[1,2]","target":"{\"x\":3,\"y\":5}"})";
   constexpr std::string_view stringified_both_json =
       R"({"count":"4","enabled":"true","values":"[1,2]","target":"{\"x\":3,\"y\":5}"})";
-  constexpr std::string_view out_of_range_scalar_json =
-      R"({"count":"12","enabled":"true","values":[1,2],"target":{"x":3,"y":5}})";
-  constexpr std::string_view failed_check_scalar_json =
-      R"({"count":"3","enabled":"true","values":[1,2],"target":{"x":3,"y":5}})";
+  constexpr std::string_view out_of_range_coerced_json =
+      R"({"count":"11","enabled":"true","values":"[1,2]","target":"{\"x\":3,\"y\":5}"})";
+  constexpr std::string_view failed_check_coerced_json =
+      R"({"count":"3","enabled":"true","values":"[1,2]","target":"{\"x\":3,\"y\":5}"})";
 
   const auto verify_overload = [&](const std::string_view tool_name,
                                    const std::string_view expected_output,
@@ -630,70 +628,50 @@ TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without cha
     REQUIRE(register_with(strict_registry, std::optional<scrydantic::DecodeOptions>{}));
     const std::string strict_schema = schema_of(strict_registry, tool_name);
 
-    // Default options stay strict.
-    const auto strict_ok = call(strict_registry, tool_name, std::string{strict_json});
-    REQUIRE(strict_ok);
-    CHECK(strict_ok->text == expected_output);
-    const auto strict_scalar_err =
-        call(strict_registry, tool_name, std::string{stringified_scalars_json});
-    REQUIRE_FALSE(strict_scalar_err);
-    CHECK(strict_scalar_err.error().category == scry::ErrorCategory::tool);
-    const auto strict_struct_err =
-        call(strict_registry, tool_name, std::string{stringified_structures_json});
-    REQUIRE_FALSE(strict_struct_err);
-    CHECK(strict_struct_err.error().category == scry::ErrorCategory::tool);
+    const auto strict_rejected =
+        call(strict_registry, tool_name, std::string{stringified_both_json});
+    REQUIRE_FALSE(strict_rejected);
+    CHECK(strict_rejected.error().category == scry::ErrorCategory::tool);
 
-    // coerce_scalars accepts stringified scalars, keeps structures strict, and
-    // still runs constraints and validators on coerced values.
-    scry::ToolRegistry scalar_registry;
-    REQUIRE(register_with(scalar_registry,
-                          scrydantic::DecodeOptions{.coerce_scalars = true}));
-    CHECK(schema_of(scalar_registry, tool_name) == strict_schema);
-    const auto scalar_ok =
-        call(scalar_registry, tool_name, std::string{stringified_scalars_json});
-    REQUIRE(scalar_ok);
-    CHECK(scalar_ok->text == expected_output);
-    const auto scalar_rejects_struct =
-        call(scalar_registry, tool_name, std::string{stringified_structures_json});
-    REQUIRE_FALSE(scalar_rejects_struct);
-    CHECK(scalar_rejects_struct.error().category == scry::ErrorCategory::tool);
+    // Either option must work without implicitly enabling the other.
+    for (const bool scalars : {true, false}) {
+      CAPTURE(tool_name, scalars);
+      scry::ToolRegistry registry;
+      REQUIRE(register_with(registry,
+                            scrydantic::DecodeOptions{.coerce_scalars = scalars,
+                                                      .coerce_structures = !scalars}));
+      const auto allowed =
+          scalars ? stringified_scalars_json : stringified_structures_json;
+      const auto refused =
+          scalars ? stringified_structures_json : stringified_scalars_json;
+      const auto accepted = call(registry, tool_name, std::string{allowed});
+      REQUIRE(accepted);
+      CHECK(accepted->text == expected_output);
+      CHECK_FALSE(call(registry, tool_name, std::string{refused}));
+    }
 
+    scry::ToolRegistry coerced_registry;
+    REQUIRE(register_with(
+        coerced_registry,
+        scrydantic::DecodeOptions{.coerce_scalars = true, .coerce_structures = true}));
+    CHECK(schema_of(coerced_registry, tool_name) == strict_schema);
+    const auto coerced_ok =
+        call(coerced_registry, tool_name, std::string{stringified_both_json});
+    REQUIRE(coerced_ok);
+    CHECK(coerced_ok->text == expected_output);
+
+    // Constraints and check validators still run on coerced values.
     const auto range_err =
-        call(scalar_registry, tool_name, std::string{out_of_range_scalar_json});
+        call(coerced_registry, tool_name, std::string{out_of_range_coerced_json});
     REQUIRE_FALSE(range_err);
     CHECK(range_err.error().category == scry::ErrorCategory::tool);
     CHECK(range_err.error().model_message == "$.count must be at most 10");
 
     const auto check_err =
-        call(scalar_registry, tool_name, std::string{failed_check_scalar_json});
+        call(coerced_registry, tool_name, std::string{failed_check_coerced_json});
     REQUIRE_FALSE(check_err);
     CHECK(check_err.error().category == scry::ErrorCategory::tool);
     CHECK(check_err.error().model_message == "$.count must be even");
-
-    // coerce_structures accepts stringified arrays/objects and keeps scalars strict.
-    scry::ToolRegistry structure_registry;
-    REQUIRE(register_with(structure_registry,
-                          scrydantic::DecodeOptions{.coerce_structures = true}));
-    CHECK(schema_of(structure_registry, tool_name) == strict_schema);
-    const auto struct_ok =
-        call(structure_registry, tool_name, std::string{stringified_structures_json});
-    REQUIRE(struct_ok);
-    CHECK(struct_ok->text == expected_output);
-    const auto struct_rejects_scalar =
-        call(structure_registry, tool_name, std::string{stringified_scalars_json});
-    REQUIRE_FALSE(struct_rejects_scalar);
-    CHECK(struct_rejects_scalar.error().category == scry::ErrorCategory::tool);
-
-    // Both enabled accepts stringified scalars and structures together.
-    scry::ToolRegistry both_registry;
-    REQUIRE(register_with(
-        both_registry,
-        scrydantic::DecodeOptions{.coerce_scalars = true, .coerce_structures = true}));
-    CHECK(schema_of(both_registry, tool_name) == strict_schema);
-    const auto both_ok =
-        call(both_registry, tool_name, std::string{stringified_both_json});
-    REQUIRE(both_ok);
-    CHECK(both_ok->text == expected_output);
   };
 
   SECTION("add<Args>(metadata, handler, options)") {

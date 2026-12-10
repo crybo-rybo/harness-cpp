@@ -27,18 +27,8 @@ data: [DONE]
 
 )";
 
-constexpr std::string_view openai_final_stream =
-    R"(data: {"id":"chatcmpl-final","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
-
-data: {"id":"chatcmpl-final","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"sunny"},"finish_reason":null}]}
-
-data: {"id":"chatcmpl-final","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
-
-data: {"id":"chatcmpl-final","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11}}
-
-data: [DONE]
-
-)";
+const std::string openai_final_stream =
+    openai_text_stream("sunny", "chatcmpl-final", 9, 2);
 
 const std::string anthropic_final_stream =
     anthropic_text_stream("anthropic", "msg-final", {}, 2, 1);

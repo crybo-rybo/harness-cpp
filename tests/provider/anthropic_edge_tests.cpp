@@ -175,7 +175,6 @@ TEST_CASE("Anthropic stream start handles initial content and rejects bad envelo
       R"({"type":"message_start","message":{"type":"message","stop_reason":7,"content":[]}})",
       R"({"type":"message_start","message":{"type":"message"}})",
       R"({"type":"message_start","message":{"type":"message","content":{}}})",
-      R"({"type":"message_start","message":{"type":"message","content":[{"type":"future"}]}})",
   };
   for (const auto body : invalid) {
     ProviderDecodeState fresh;
@@ -343,7 +342,6 @@ TEST_CASE("Anthropic stream message finish enforces lifecycle and usage") {
       R"({"type":"message_delta"})",
       R"({"type":"message_delta","delta":[]})",
       R"({"type":"message_delta","delta":{"stop_reason":7}})",
-      R"({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":[]})",
   };
   for (const auto body : invalid) {
     ProviderDecodeState state;

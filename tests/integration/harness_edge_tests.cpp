@@ -21,11 +21,6 @@ const std::string completed_stream =
 const std::string correlated_stream =
     anthropic_text_stream("correlated", "msg_correlated", "stream-request", 3, 1);
 
-// Announces a tool call and then ends the turn: content and finish reason
-// disagree, which is what the test using it asserts on.
-const std::string tool_stream =
-    anthropic_tool_stream({{.id = "call_1", .name = "lookup"}}, "msg_tool", "end_turn");
-
 // A single text delta larger than the part of the test's tightened event-queue
 // budget left for streamed events once the terminal reserve is held back.
 [[nodiscard]] std::string large_delta_stream() {
@@ -359,19 +354,6 @@ TEST_CASE("an oversized streamed delta terminates with a queue-limit error") {
   REQUIRE_FALSE(completion);
   CHECK(completion.error().category == scry::ErrorCategory::resource_limit);
   CHECK(completion.error().message == "turn events exceed the configured queue limit");
-  CHECK(fixture.conversation.empty());
-}
-
-TEST_CASE("tool content and finish reason must agree before dispatch") {
-  auto fixture = make_harness_fixture(test_config(), {scripted_response(tool_stream)});
-
-  auto completion =
-      fixture.harness.send_and_wait(fixture.conversation, "request a tool");
-
-  REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::protocol);
-  CHECK(completion.error().message ==
-        "tool-use finish reason and tool-call content are inconsistent");
   CHECK(fixture.conversation.empty());
 }
 

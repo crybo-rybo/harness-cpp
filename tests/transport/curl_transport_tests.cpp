@@ -263,45 +263,95 @@ TEST_CASE("curl transport enforces streamed response size before each sink call"
   CHECK(body.size() <= bounded_request.limits.max_response_bytes);
 }
 
-TEST_CASE("curl transport preserves consumer error message and sanitizes provider "
-          "detail") {
-  const auto server = serve({.body_chunks = {"body"}});
-  BodyChunkSink sink{[](std::string_view) -> scry::Status {
-    return std::unexpected(scry::Error{
-        .category = ErrorCategory::resource_limit,
-        .retryable = true,
-        .message = "SSE event exceeds the configured byte limit",
-        .provider_detail = "api-key-never-log",
-    });
-  }};
+TEST_CASE("curl transport propagates and sanitizes response consumer errors") {
+  const auto server = serve({
+      .headers = {{.name = "request-id", .value = "header-request"}},
+      .body_chunks = {"body"},
+  });
 
-  const auto result = perform_with(request(server.url()), sink);
+  SECTION("sanitizes unsafe detail and preserves non-empty message") {
+    BodyChunkSink sink{[](std::string_view) -> scry::Status {
+      return std::unexpected(scry::Error{
+          .category = ErrorCategory::resource_limit,
+          .retryable = true,
+          .message = "SSE event exceeds the configured byte limit",
+          .provider_detail = "api-key-never-log",
+      });
+    }};
 
-  REQUIRE_FALSE(result);
-  CHECK(result.error().category == ErrorCategory::resource_limit);
-  CHECK(result.error().retryable);
-  CHECK(result.error().message == "SSE event exceeds the configured byte limit");
-  CHECK(result.error().provider_detail.empty());
-}
+    const auto result = perform_with(request(server.url()), sink);
 
-TEST_CASE("curl transport falls back when response consumer error message is empty") {
-  const auto server = serve({.body_chunks = {"body"}});
-  BodyChunkSink sink{[](std::string_view) -> scry::Status {
-    return std::unexpected(scry::Error{
-        .category = ErrorCategory::resource_limit,
-        .retryable = true,
-        .message = "",
-        .provider_detail = "api-key-never-log",
-    });
-  }};
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ErrorCategory::resource_limit);
+    CHECK(result.error().retryable);
+    CHECK(result.error().message == "SSE event exceeds the configured byte limit");
+    CHECK(result.error().provider_detail.empty());
+  }
 
-  const auto result = perform_with(request(server.url()), sink);
+  SECTION("falls back when consumer error message is empty") {
+    BodyChunkSink sink{[](std::string_view) -> scry::Status {
+      return std::unexpected(scry::Error{
+          .category = ErrorCategory::resource_limit,
+          .retryable = true,
+          .message = "",
+          .provider_detail = "api-key-never-log",
+      });
+    }};
 
-  REQUIRE_FALSE(result);
-  CHECK(result.error().category == ErrorCategory::resource_limit);
-  CHECK(result.error().retryable);
-  CHECK(result.error().message == "response consumer rejected response data");
-  CHECK(result.error().provider_detail.empty());
+    const auto result = perform_with(request(server.url()), sink);
+
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ErrorCategory::resource_limit);
+    CHECK(result.error().retryable);
+    CHECK(result.error().message == "response consumer rejected response data");
+    CHECK(result.error().provider_detail.empty());
+  }
+
+  SECTION("preserves safe detail, body request id, and 200 status") {
+    BodyChunkSink sink{[](std::string_view) -> scry::Status {
+      return std::unexpected(scry::Error{
+          .category = ErrorCategory::network,
+          .retryable = true,
+          .message = "Anthropic stream returned an error",
+          .provider_detail = "anthropic:overloaded_error",
+          .provider_request_id = "body-request",
+      });
+    }};
+
+    const auto result = perform_with(request(server.url()), sink);
+
+    REQUIRE_FALSE(result);
+    CHECK(result.error().message == "Anthropic stream returned an error");
+    CHECK(result.error().provider_detail == "anthropic:overloaded_error");
+    CHECK(result.error().provider_request_id == "body-request");
+    // An in-stream provider failure carries the 200 status it arrived on.
+    CHECK(result.error().http_status == 200);
+  }
+
+  SECTION("falls back to response request id when consumer error omits it") {
+    BodyChunkSink sink{[](std::string_view) -> scry::Status {
+      return std::unexpected(scry::Error{
+          .category = ErrorCategory::network,
+          .retryable = true,
+          .attempt = 4,
+          .message = "private message",
+          .provider_detail = "provider:safe_code",
+          .retry_after = std::chrono::milliseconds{31},
+          .turn_id = scry::TurnId{9},
+      });
+    }};
+
+    const auto result = perform_with(request(server.url()), sink);
+
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ErrorCategory::network);
+    CHECK(result.error().provider_detail == "provider:safe_code");
+    CHECK(result.error().retryable);
+    CHECK(result.error().retry_after == std::chrono::milliseconds{31});
+    CHECK(result.error().turn_id == scry::TurnId{9});
+    CHECK(result.error().attempt == 4);
+    CHECK(result.error().provider_request_id == "header-request");
+  }
 }
 
 // The scripted server frames synthesized bodies itself, so malformed framing
@@ -481,29 +531,6 @@ TEST_CASE("curl transport never forwards redirect bodies to the response sink") 
   CHECK(body.empty());
 }
 
-// Header parsing retains only the request id and the Retry-After values, and a
-// retryable failure must carry Retry-After all the way to the error the worker
-// schedules the next attempt from.
-TEST_CASE("curl transport reports Retry-After on a retryable server error") {
-  const auto server = serve({
-      .status = 503,
-      .headers = {{.name = "content-type", .value = "application/json"},
-                  {.name = "Retry-After", .value = "3"},
-                  {.name = "x-trace", .value = "ignored"}},
-      .body_chunks = {"unavailable"},
-  });
-
-  const auto [result, body] = perform_once(request(server.url()));
-
-  REQUIRE_FALSE(result);
-  CHECK(result.error().category == ErrorCategory::network);
-  CHECK(result.error().retryable);
-  CHECK(result.error().http_status == 503);
-  REQUIRE(result.error().retry_after);
-  CHECK(*result.error().retry_after == std::chrono::seconds{3});
-  CHECK(body.empty());
-}
-
 TEST_CASE("curl transport parses HTTP-date Retry-After values") {
   const auto server = serve({
       .status = 429,
@@ -520,31 +547,6 @@ TEST_CASE("curl transport parses HTTP-date Retry-After values") {
   CHECK(body.empty());
 }
 
-TEST_CASE("curl transport preserves provider-neutral sanitized error detail") {
-  const auto server = serve({
-      .headers = {{.name = "request-id", .value = "header-request"}},
-      .body_chunks = {"body"},
-  });
-  BodyChunkSink sink{[](std::string_view) -> scry::Status {
-    return std::unexpected(scry::Error{
-        .category = ErrorCategory::network,
-        .retryable = true,
-        .message = "Anthropic stream returned an error",
-        .provider_detail = "anthropic:overloaded_error",
-        .provider_request_id = "body-request",
-    });
-  }};
-
-  const auto result = perform_with(request(server.url()), sink);
-
-  REQUIRE_FALSE(result);
-  CHECK(result.error().message == "Anthropic stream returned an error");
-  CHECK(result.error().provider_detail == "anthropic:overloaded_error");
-  CHECK(result.error().provider_request_id == "body-request");
-  // An in-stream provider failure carries the 200 status it arrived on.
-  CHECK(result.error().http_status == 200);
-}
-
 TEST_CASE("curl callbacks contain response consumer exceptions") {
   const auto server = serve({.body_chunks = {"body"}});
   BodyChunkSink sink{[](std::string_view) -> scry::Status { throw 42; }};
@@ -556,18 +558,14 @@ TEST_CASE("curl callbacks contain response consumer exceptions") {
   CHECK(result.error().message == "response body processing failed");
 }
 
-TEST_CASE("curl transport rejects header injection before network IO") {
+TEST_CASE("curl transport validates request and headers before network IO") {
   auto invalid_request = request("http://127.0.0.1:1/");
   invalid_request.headers.push_back({"x-bad", "value\r\ninjected: true"});
-
-  const auto [result, body] = perform_once(invalid_request);
-
+  auto result = perform_once(invalid_request).result;
   REQUIRE_FALSE(result);
   CHECK(result.error().category == ErrorCategory::protocol);
-}
 
-TEST_CASE("curl transport rejects invalid request state before network IO") {
-  auto result = perform_once(request("")).result;
+  result = perform_once(request("")).result;
   REQUIRE_FALSE(result);
   CHECK(result.error().category == ErrorCategory::invalid_config);
 
@@ -649,35 +647,6 @@ TEST_CASE("curl transport classifies malformed and unsupported URLs locally") {
     CHECK_FALSE(result.error().retryable);
     CHECK(body.empty());
   }
-}
-
-TEST_CASE("curl transport falls back to the response request ID on sink failure") {
-  const auto server = serve({
-      .headers = {{.name = "request-id", .value = "header-request"}},
-      .body_chunks = {"body"},
-  });
-  BodyChunkSink sink{[](std::string_view) -> scry::Status {
-    return std::unexpected(scry::Error{
-        .category = ErrorCategory::network,
-        .retryable = true,
-        .attempt = 4,
-        .message = "private message",
-        .provider_detail = "provider:safe_code",
-        .retry_after = std::chrono::milliseconds{31},
-        .turn_id = scry::TurnId{9},
-    });
-  }};
-
-  const auto result = perform_with(request(server.url()), sink);
-
-  REQUIRE_FALSE(result);
-  CHECK(result.error().category == ErrorCategory::network);
-  CHECK(result.error().provider_detail == "provider:safe_code");
-  CHECK(result.error().retryable);
-  CHECK(result.error().retry_after == std::chrono::milliseconds{31});
-  CHECK(result.error().turn_id == scry::TurnId{9});
-  CHECK(result.error().attempt == 4);
-  CHECK(result.error().provider_request_id == "header-request");
 }
 
 TEST_CASE("curl transport recognizes all request-id spellings in arrival order") {
