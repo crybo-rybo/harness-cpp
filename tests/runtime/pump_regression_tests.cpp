@@ -1,5 +1,6 @@
 #include "runtime_test_support.hpp"
 
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstddef>
 #include <memory>
@@ -63,14 +64,11 @@ large_completion(const scry::TurnId turn_id) {
                           },
                   },
           });
-  REQUIRE(fixture.events->push(
-      scry::detail::CompletionEvent{
-          .turn_id = route->id(),
-          .transcript = std::move(transcript),
-          .finish_reason = scry::FinishReason::completed,
-      },
-      1024));
-  static_cast<void>(fixture.pump.update({}));
+  static_cast<void>(fixture.push_and_update(scry::detail::CompletionEvent{
+      .turn_id = route->id(),
+      .transcript = std::move(transcript),
+      .finish_reason = scry::FinishReason::completed,
+  }));
   REQUIRE(delivered);
   return observed;
 }
@@ -130,9 +128,7 @@ TEST_CASE("delivering a terminal error releases the originally accounted queue b
                    },
            });
 
-  REQUIRE(fixture.events->push(oversized_error(route->id()), 256));
-
-  const auto stats = fixture.pump.update({});
+  const auto stats = fixture.push_and_update(oversized_error(route->id()), 256);
   CHECK(stats.callbacks_delivered == 1);
   REQUIRE(delivered_error);
   CHECK(delivered_error->category == scry::ErrorCategory::resource_limit);
@@ -140,12 +136,7 @@ TEST_CASE("delivering a terminal error releases the originally accounted queue b
 
   // The 128 diagnostic bytes returned to the ledger, so a 256-byte delta fits
   // again under the same per-turn limit.
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{
-          .turn_id = route->id(),
-          .text = std::string(256, 'b'),
-      },
-      256));
+  REQUIRE(fixture.push_delta(route->id(), std::string(256, 'b'), 256));
 }
 
 TEST_CASE("a queued completion consumes only its correlation id bytes") {
@@ -166,34 +157,29 @@ TEST_CASE("events enqueued by a callback wait for the next pump update") {
   bool second_enqueue_succeeded = false;
   const auto turn_id = scry::TurnId{.value = 103};
   const auto route = fixture.add(
-      turn_id.value,
-      {
-          .callbacks =
-              {
-                  .on_text_delta =
-                      [&delivered, &second_enqueue_succeeded, events = fixture.events,
-                       turn_id](const std::string_view text) {
-                        delivered.append(text);
-                        if (text == "first") {
-                          second_enqueue_succeeded = events->push(
-                              scry::detail::TextDeltaEvent{.turn_id = turn_id,
-                                                           .text = "second"},
-                              1024);
-                        }
-                      },
-              },
-      });
+      turn_id.value, {
+                         .callbacks =
+                             {
+                                 .on_text_delta =
+                                     [&delivered, &second_enqueue_succeeded, &fixture,
+                                      turn_id](const std::string_view text) {
+                                       delivered.append(text);
+                                       if (text == "first") {
+                                         second_enqueue_succeeded =
+                                             fixture.push_delta(turn_id, "second");
+                                       }
+                                     },
+                             },
+                     });
 
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "first"}, 1024));
-
-  const auto first = fixture.pump.update({});
+  const auto first = fixture.push_and_update(
+      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "first"});
   CHECK(second_enqueue_succeeded);
   CHECK(first.callbacks_delivered == 1);
   CHECK(first.events_remaining == 1);
   CHECK(delivered == "first");
 
-  const auto second = fixture.pump.update({});
+  const auto second = fixture.update();
   CHECK(second.callbacks_delivered == 1);
   CHECK(second.events_remaining == 0);
   CHECK(delivered == "firstsecond");
@@ -205,30 +191,23 @@ TEST_CASE("a rejected reentrant pump update reports an exhausted budget") {
   bool queued_during_callback = false;
   const auto turn_id = scry::TurnId{.value = 104};
   const auto route = fixture.add(
-      turn_id.value,
-      {
-          .callbacks =
-              {
-                  .on_text_delta =
-                      [&fixture, &nested, &queued_during_callback,
-                       events = fixture.events, turn_id](const std::string_view text) {
-                        if (text == "delta") {
-                          queued_during_callback = events->push(
-                              scry::detail::TextDeltaEvent{
-                                  .turn_id = turn_id,
-                                  .text = "later",
-                              },
-                              1024);
-                          nested = fixture.pump.update({});
-                        }
-                      },
-              },
-      });
+      turn_id.value, {
+                         .callbacks =
+                             {
+                                 .on_text_delta =
+                                     [&fixture, &nested, &queued_during_callback,
+                                      turn_id](const std::string_view text) {
+                                       if (text == "delta") {
+                                         queued_during_callback =
+                                             fixture.push_delta(turn_id, "later");
+                                         nested = fixture.update();
+                                       }
+                                     },
+                             },
+                     });
 
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "delta"}, 1024));
-
-  const auto outer = fixture.pump.update({});
+  const auto outer = fixture.push_and_update(
+      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "delta"});
   CHECK(queued_during_callback);
   CHECK(outer.callbacks_delivered == 1);
   CHECK(outer.events_remaining == 1);
@@ -239,7 +218,7 @@ TEST_CASE("a rejected reentrant pump update reports an exhausted budget") {
   CHECK(nested->budget_exhausted);
   CHECK(nested->callbacks_delivered == 0);
   CHECK(nested->events_remaining == 1);
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(fixture.update().callbacks_delivered == 1);
 }
 
 TEST_CASE("completion callback text concatenates only the final message text blocks") {
@@ -275,13 +254,12 @@ TEST_CASE("a delivered terminal carries its whole payload to on_finished") {
                            },
                    },
            });
-  REQUIRE(fixture.events->push(
-      completion_event(completing->id(), {.text = "final answer",
-                                          .attempt_count = 3,
-                                          .provider_request_id = "req-4242"}),
-      1024));
-
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(fixture
+            .push_and_update(
+                completion_event(completing->id(), {.text = "final answer",
+                                                    .attempt_count = 3,
+                                                    .provider_request_id = "req-4242"}))
+            .callbacks_delivered == 1);
 
   REQUIRE(completed);
   CHECK(completed->turn_id == completing->id());
@@ -302,23 +280,21 @@ TEST_CASE("a delivered terminal carries its whole payload to on_finished") {
                            },
                    },
            });
-  REQUIRE(fixture.events->push(
-      scry::detail::ErrorEvent{
-          .turn_id = failing->id(),
-          .error =
-              {
-                  .category = scry::ErrorCategory::rate_limit,
-                  .attempt = 2,
-                  .message = "upstream refused",
-                  .provider_detail = "overloaded_error",
-                  .turn_id = failing->id(),
-                  .provider_request_id = "req-9",
-                  .model_message = "try again later",
-              },
-      },
-      1024));
-
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(fixture
+            .push_and_update(scry::detail::ErrorEvent{
+                .turn_id = failing->id(),
+                .error =
+                    {
+                        .category = scry::ErrorCategory::rate_limit,
+                        .attempt = 2,
+                        .message = "upstream refused",
+                        .provider_detail = "overloaded_error",
+                        .turn_id = failing->id(),
+                        .provider_request_id = "req-9",
+                        .model_message = "try again later",
+                    },
+            })
+            .callbacks_delivered == 1);
 
   REQUIRE(failed);
   CHECK(failed->category == scry::ErrorCategory::rate_limit);
@@ -341,10 +317,9 @@ TEST_CASE("a delivered terminal carries its whole payload to on_finished") {
                            },
                    },
            });
-  REQUIRE(fixture.events->push(
-      scry::detail::CancelledEvent{.turn_id = cancelling->id()}, 1024));
-
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(
+      fixture.push_and_update(scry::detail::CancelledEvent{.turn_id = cancelling->id()})
+          .callbacks_delivered == 1);
 
   // Cancellation surfaces as a terminal error carrying the cancelled turn.
   REQUIRE(cancelled);
@@ -373,14 +348,12 @@ TEST_CASE("a callback limit reports an exhausted budget only when work remains")
                            [&](const std::string_view delta) { second_text += delta; },
                    },
            });
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = first->id(), .text = "first"}, 1024));
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = second->id(), .text = "second"}, 1024));
+  REQUIRE(fixture.push_delta(first->id(), "first"));
+  REQUIRE(fixture.push_delta(second->id(), "second"));
 
   // One delivery of two: the second entry is still deliverable, so the limit
   // was what stopped the call.
-  const auto limited = fixture.pump.update({.max_callbacks = 1});
+  const auto limited = fixture.update({.max_callbacks = 1});
   CHECK(limited.callbacks_delivered == 1);
   CHECK(limited.events_remaining == 1);
   CHECK(limited.budget_exhausted);
@@ -388,7 +361,7 @@ TEST_CASE("a callback limit reports an exhausted budget only when work remains")
 
   // One delivery of one: nothing is left over, so the limit is not reported as
   // exhausted even though it was reached exactly.
-  const auto drained = fixture.pump.update({.max_callbacks = 1});
+  const auto drained = fixture.update({.max_callbacks = 1});
   CHECK(drained.callbacks_delivered == 1);
   CHECK(drained.events_remaining == 0);
   CHECK_FALSE(drained.budget_exhausted);
@@ -415,14 +388,12 @@ TEST_CASE("a callback limit ignores an entry no route can consume any more") {
                        .on_text_delta = [](std::string_view) { FAIL("delivered"); },
                    },
            });
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = first->id(), .text = "first"}, 1024));
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = second->id(), .text = "second"}, 1024));
+  REQUIRE(fixture.push_delta(first->id(), "first"));
+  REQUIRE(fixture.push_delta(second->id(), "second"));
 
   // The only delivery disconnects the other route, so the entry left pending is
   // dead rather than owed: reaching the limit exactly is not an exhausted budget.
-  const auto stats = fixture.pump.update({.max_callbacks = 1});
+  const auto stats = fixture.update({.max_callbacks = 1});
   CHECK(disconnected);
   CHECK(stats.callbacks_delivered == 1);
   CHECK(stats.events_remaining == 0);
@@ -438,9 +409,7 @@ TEST_CASE("commit reseats history while a retained snapshot stays immutable") {
   const auto snapshot = fixture.conversation->messages;
   const auto* original_block = snapshot.get();
   const auto route = fixture.add(406);
-  REQUIRE(fixture.events->push(completion_event(route->id()), 1024));
-
-  static_cast<void>(fixture.pump.update({}));
+  static_cast<void>(fixture.push_and_update(completion_event(route->id())));
 
   REQUIRE(snapshot->size() == 1);
   CHECK(snapshot.get() == original_block);
@@ -453,12 +422,11 @@ TEST_CASE("commit reseats history while a retained snapshot stays immutable") {
 TEST_CASE("pump releases events without routes and events after terminal state") {
   PumpFixture fixture;
   const auto missing = scry::TurnId{.value = 214};
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = missing, .text = "orphan"}, 16));
-  CHECK(fixture.pump.update({}).events_remaining == 0);
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = missing, .text = std::string(16, 'x')},
-      16));
+  CHECK(fixture
+            .push_and_update(
+                scry::detail::TextDeltaEvent{.turn_id = missing, .text = "orphan"}, 16)
+            .events_remaining == 0);
+  REQUIRE(fixture.push_delta(missing, std::string(16, 'x'), 16));
   bool completed = false;
   bool text_called = false;
   const auto route = fixture.add(
@@ -472,10 +440,9 @@ TEST_CASE("pump releases events without routes and events after terminal state")
                   },
           },
       });
-  REQUIRE(fixture.events->push(completion_event(route->id()), 1024));
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "late"}, 1024));
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  REQUIRE(fixture.push(completion_event(route->id())));
+  REQUIRE(fixture.push_delta(route->id(), "late"));
+  CHECK(fixture.update().callbacks_delivered == 1);
   CHECK(completed);
   CHECK_FALSE(text_called);
   CHECK(route->terminal());
@@ -488,15 +455,16 @@ TEST_CASE("pump discards detached unclaimed events and cleans terminal routes") 
   PumpFixture fixture;
   const auto live = fixture.add(216);
   live->detach();
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = live->id(), .text = "unclaimed"}, 1024));
-  CHECK(fixture.pump.update({}).events_remaining == 0);
+  CHECK(fixture
+            .push_and_update(scry::detail::TextDeltaEvent{.turn_id = live->id(),
+                                                          .text = "unclaimed"})
+            .events_remaining == 0);
   CHECK(fixture.pump.find_route(live->id()));
 
   const auto terminal = fixture.add(217);
   terminal->detach();
-  REQUIRE(fixture.events->push(completion_event(terminal->id()), 1024));
-  CHECK(fixture.pump.update({}).events_remaining == 0);
+  CHECK(fixture.push_and_update(completion_event(terminal->id())).events_remaining ==
+        0);
   CHECK_FALSE(fixture.pump.find_route(terminal->id()));
 }
 
@@ -514,14 +482,13 @@ TEST_CASE("detached callback routes remain until pending delivery completes") {
                    },
            });
   route->detach();
-  REQUIRE(fixture.events->push(completion_event(route->id()), 1024));
-
-  const auto deferred = fixture.pump.update({.max_callbacks = 0});
+  const auto deferred = fixture.push_and_update(completion_event(route->id()), 1024,
+                                                {.max_callbacks = 0});
   CHECK(deferred.events_remaining == 1);
   CHECK(deferred.budget_exhausted);
   CHECK(fixture.pump.find_route(route->id()));
 
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(fixture.update().callbacks_delivered == 1);
   CHECK(completed);
   CHECK_FALSE(fixture.pump.find_route(route->id()));
 }
@@ -530,28 +497,20 @@ TEST_CASE("events no callback can consume are released on arrival") {
   PumpFixture fixture;
   constexpr std::size_t limit = 32;
   const auto route = fixture.add(219);
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "buffered"}, limit));
-  REQUIRE(fixture.events->push(
+  REQUIRE(fixture.push_delta(route->id(), "buffered", limit));
+  const auto stats = fixture.push_and_update(
       scry::detail::ErrorEvent{
           .turn_id = route->id(),
           .error = {.category = scry::ErrorCategory::protocol, .message = "failed"},
       },
-      limit));
-
-  const auto stats = fixture.pump.update({});
+      limit);
   CHECK(stats.callbacks_delivered == 0);
   CHECK(stats.events_remaining == 0);
   // The terminal still lands even with nothing observing it.
   CHECK(route->terminal());
   CHECK_FALSE(fixture.conversation->busy);
   // Both events returned their bytes, so the whole per-turn budget is free again.
-  CHECK(fixture.events->push(
-      scry::detail::TextDeltaEvent{
-          .turn_id = route->id(),
-          .text = std::string(limit, 'x'),
-      },
-      limit));
+  CHECK(fixture.push_delta(route->id(), std::string(limit, 'x'), limit));
 }
 
 TEST_CASE("a disconnected route keeps its turn but delivers nothing") {
@@ -568,17 +527,17 @@ TEST_CASE("a disconnected route keeps its turn but delivers nothing") {
                        [&finished](scry::Result<scry::Completion>) { finished = true; },
                },
            });
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "streamed"}, limit));
-  REQUIRE(fixture.events->push(completion_event(route->id()), limit));
+  REQUIRE(fixture.push_delta(route->id(), "streamed", limit));
   // Ingest both without delivering either, so the disconnect below lands on a
   // turn whose terminal outcome is queued but not yet reported.
-  CHECK(fixture.pump.update({.max_callbacks = 0}).events_remaining == 2);
+  CHECK(fixture
+            .push_and_update(completion_event(route->id()), limit, {.max_callbacks = 0})
+            .events_remaining == 2);
 
   CHECK(route->disconnect());
   CHECK_FALSE(route->disconnect());
 
-  const auto stats = fixture.pump.update({});
+  const auto stats = fixture.update();
   CHECK(stats.callbacks_delivered == 0);
   // Both queued events were released rather than delivered, so the whole
   // per-turn budget is free again.
@@ -594,12 +553,7 @@ TEST_CASE("a disconnected route keeps its turn but delivers nothing") {
   // With no delivery left to wait for, the turn is finished as soon as the
   // terminal event is processed.
   CHECK(route->finished());
-  CHECK(fixture.events->push(
-      scry::detail::TextDeltaEvent{
-          .turn_id = route->id(),
-          .text = std::string(limit, 'x'),
-      },
-      limit));
+  CHECK(fixture.push_delta(route->id(), std::string(limit, 'x'), limit));
 }
 
 TEST_CASE("a route that already reported its outcome cannot be disconnected") {
@@ -614,9 +568,8 @@ TEST_CASE("a route that already reported its outcome cannot be disconnected") {
                       [&finished](scry::Result<scry::Completion>) { finished = true; },
               },
       });
-  REQUIRE(fixture.events->push(completion_event(route->id()), 1024));
-
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(fixture.push_and_update(completion_event(route->id())).callbacks_delivered ==
+        1);
 
   REQUIRE(finished);
   CHECK_FALSE(route->disconnect());
@@ -632,104 +585,96 @@ TEST_CASE("pump shutdown releases pending and queued event ownership") {
                                },
                        });
   fixture.conversation->busy = true;
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "pending"}, 1024));
-  CHECK(fixture.pump.update({.max_callbacks = 0}).events_remaining == 1);
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "queued"}, 1024));
+  CHECK(fixture
+            .push_and_update(
+                scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "pending"},
+                1024, {.max_callbacks = 0})
+            .events_remaining == 1);
+  REQUIRE(fixture.push_delta(route->id(), "queued"));
 
   fixture.pump.shutdown();
 
   CHECK_FALSE(fixture.conversation->busy);
   CHECK_FALSE(fixture.pump.find_route(route->id()));
   CHECK(fixture.events->size() == 0);
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{
-          .turn_id = route->id(),
-          .text = std::string(1024, 'x'),
-      },
-      1024));
+  REQUIRE(fixture.push_delta(route->id(), std::string(1024, 'x')));
 }
 
-TEST_CASE("disconnecting from inside on_text_delta does not destroy the running "
-          "callback") {
+enum class DisconnectSite { text_delta, tool_call, finished };
+
+TEST_CASE("disconnecting from inside a running callback preserves its frame") {
+  const auto site = GENERATE(DisconnectSite::text_delta, DisconnectSite::tool_call,
+                             DisconnectSite::finished);
   PumpFixture fixture;
   std::shared_ptr<scry::detail::TurnRoute> route;
   std::size_t observed_size = 0;
-  std::size_t delta_calls = 0;
-  bool disconnect_reported = false;
+  std::size_t callback_calls = 0;
+  bool disconnect_reported = site == DisconnectSite::finished;
   bool finished = false;
-  route = fixture.add(
-      223, {
-               .callbacks = {
-                   .on_text_delta =
-                       [&route, &observed_size, &delta_calls, &disconnect_reported,
-                        captured = std::string(64, 'x')](std::string_view) {
-                         ++delta_calls;
-                         disconnect_reported = route->disconnect();
-                         // Reading a capture after the disconnect is the point:
-                         // clearing the callbacks eagerly would delete the closure
-                         // this frame is running out of.
-                         observed_size = captured.size();
-                       },
-                   .on_finished =
-                       [&finished](scry::Result<scry::Completion>) { finished = true; },
-               },
-           });
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "streamed"}, 1024));
-  REQUIRE(fixture.events->push(completion_event(route->id()), 1024));
+  auto disconnect_self = [&route, &observed_size, &callback_calls,
+                          &disconnect_reported](const std::string& captured) {
+    ++callback_calls;
+    disconnect_reported = route->disconnect();
+    // Reading a capture after the disconnect is the point: clearing the callbacks
+    // eagerly would delete the closure this frame is running out of.
+    observed_size = captured.size();
+  };
 
-  static_cast<void>(fixture.pump.update({}));
+  RouteOptions options{
+      .tools = one_tool("forecast",
+                        [](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                          return scrydantic::Json{.text = R"({"ok":true})"};
+                        }),
+  };
+  if (site == DisconnectSite::text_delta) {
+    options.callbacks.on_text_delta =
+        [disconnect_self, captured = std::string(64, 'x')](std::string_view) {
+          disconnect_self(captured);
+        };
+    options.callbacks.on_finished = [&finished](scry::Result<scry::Completion>) {
+      finished = true;
+    };
+  } else if (site == DisconnectSite::tool_call) {
+    options.callbacks.on_tool_call =
+        [disconnect_self, captured = std::string(64, 'y')](const scry::ToolCall&) {
+          disconnect_self(captured);
+        };
+  } else {
+    options.callbacks.on_finished =
+        [disconnect_self, &finished,
+         captured = std::string(64, 'z')](scry::Result<scry::Completion>) {
+          finished = true;
+          disconnect_self(captured);
+        };
+  }
 
-  CHECK(delta_calls == 1);
-  CHECK(disconnect_reported);
+  route = fixture.add(223, std::move(options));
+  if (site == DisconnectSite::text_delta) {
+    REQUIRE(fixture.push_delta(route->id(), "streamed"));
+    static_cast<void>(fixture.push_and_update(completion_event(route->id())));
+    CHECK(disconnect_reported);
+    // The deferred clear still stops delivery at the very next event.
+    CHECK_FALSE(finished);
+    // The turn itself ran to completion: history committed and busy cleared.
+    REQUIRE(fixture.conversation->messages->size() == 2);
+    CHECK(std::get<scry::TextBlock>(
+              fixture.conversation->messages->back().content.front())
+              .text == "done");
+    CHECK_FALSE(fixture.conversation->busy);
+  } else if (site == DisconnectSite::tool_call) {
+    CHECK(fixture.push_and_update(tool_event(route->id())).callbacks_delivered == 1);
+    CHECK(disconnect_reported);
+    // Tool dispatch belongs to the registry, so the result still reached the queue.
+    REQUIRE(fixture.commands->try_pop());
+  } else {
+    CHECK(fixture.push_and_update(completion_event(route->id())).callbacks_delivered ==
+          1);
+    CHECK(finished);
+    // The route is already finished here, so disconnect is a no-op.
+    CHECK_FALSE(disconnect_reported);
+  }
+  CHECK(callback_calls == 1);
   CHECK(observed_size == 64);
-  // The deferred clear still stops delivery at the very next event.
-  CHECK_FALSE(finished);
-  // The turn itself ran to completion: history committed and busy cleared.
-  REQUIRE(fixture.conversation->messages->size() == 2);
-  CHECK(
-      std::get<scry::TextBlock>(fixture.conversation->messages->back().content.front())
-          .text == "done");
-  CHECK_FALSE(fixture.conversation->busy);
-}
-
-TEST_CASE("disconnecting from inside on_tool_call does not destroy the running "
-          "callback") {
-  PumpFixture fixture;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast", [](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        return scrydantic::Json{.text = R"({"ok":true})"};
-      })};
-  std::shared_ptr<scry::detail::TurnRoute> route;
-  std::size_t observed_size = 0;
-  std::size_t observer_calls = 0;
-  bool disconnect_reported = false;
-  route = fixture.add(
-      224,
-      {
-          .tools = frozen_tools(tools),
-          .callbacks =
-              {
-                  .on_tool_call =
-                      [&route, &observed_size, &observer_calls, &disconnect_reported,
-                       captured = std::string(64, 'y')](const scry::ToolCall&) {
-                        ++observer_calls;
-                        disconnect_reported = route->disconnect();
-                        observed_size = captured.size();
-                      },
-              },
-      });
-  REQUIRE(fixture.events->push(tool_event(route->id()), 1024));
-
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
-
-  CHECK(observer_calls == 1);
-  CHECK(disconnect_reported);
-  CHECK(observed_size == 64);
-  // Tool dispatch belongs to the registry, so the result still reached the queue.
-  REQUIRE(fixture.commands->try_pop());
 }
 
 TEST_CASE("disconnecting from inside a tool handler suppresses that call's observer") {
@@ -737,25 +682,22 @@ TEST_CASE("disconnecting from inside a tool handler suppresses that call's obser
   std::shared_ptr<scry::detail::TurnRoute> route;
   std::size_t observer_calls = 0;
   bool disconnect_reported = false;
-  const scry::detail::ToolSnapshot tools{
-      registered_tool("forecast",
-                      [&route, &disconnect_reported](
-                          scrydantic::Json) -> scry::Result<scrydantic::Json> {
-                        disconnect_reported = route->disconnect();
-                        return scrydantic::Json{.text = R"({"ok":true})"};
-                      })};
   route = fixture.add(
-      226, {
-               .tools = frozen_tools(tools),
-               .callbacks =
-                   {
-                       .on_tool_call = [&observer_calls](
-                                           const scry::ToolCall&) { ++observer_calls; },
-                   },
-           });
-  REQUIRE(fixture.events->push(tool_event(route->id()), 1024));
-
-  static_cast<void>(fixture.pump.update({}));
+      226,
+      {
+          .tools = one_tool("forecast",
+                            [&route, &disconnect_reported](
+                                scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                              disconnect_reported = route->disconnect();
+                              return scrydantic::Json{.text = R"({"ok":true})"};
+                            }),
+          .callbacks =
+              {
+                  .on_tool_call =
+                      [&observer_calls](const scry::ToolCall&) { ++observer_calls; },
+              },
+      });
+  static_cast<void>(fixture.push_and_update(tool_event(route->id())));
 
   CHECK(disconnect_reported);
   // The handler ran inside this dispatch, so the deferred clear had not happened
@@ -763,38 +705,6 @@ TEST_CASE("disconnecting from inside a tool handler suppresses that call's obser
   CHECK(observer_calls == 0);
   // Tool dispatch belongs to the registry, so the result still reached the queue.
   REQUIRE(fixture.commands->try_pop());
-}
-
-TEST_CASE("disconnecting from inside on_finished reports false") {
-  PumpFixture fixture;
-  std::shared_ptr<scry::detail::TurnRoute> route;
-  std::size_t observed_size = 0;
-  bool disconnect_reported = true;
-  bool finished = false;
-  route =
-      fixture.add(225, {
-                           .callbacks =
-                               {
-                                   .on_finished =
-                                       [&route, &observed_size, &disconnect_reported,
-                                        &finished, captured = std::string(64, 'z')](
-                                           scry::Result<scry::Completion>) {
-                                         finished = true;
-                                         // The route is already finished here, so the
-                                         // disconnect is a no-op rather than a
-                                         // deferred clear.
-                                         disconnect_reported = route->disconnect();
-                                         observed_size = captured.size();
-                                       },
-                               },
-                       });
-  REQUIRE(fixture.events->push(completion_event(route->id()), 1024));
-
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
-
-  CHECK(finished);
-  CHECK_FALSE(disconnect_reported);
-  CHECK(observed_size == 64);
 }
 
 TEST_CASE("a finished route releases its callback captures while its handle stays "
@@ -813,9 +723,8 @@ TEST_CASE("a finished route releases its callback captures while its handle stay
                           scry::Result<scry::Completion>) { finished = *held == 7; },
               },
       });
-  REQUIRE(fixture.events->push(completion_event(route->id()), 1024));
-
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(fixture.push_and_update(completion_event(route->id())).callbacks_delivered ==
+        1);
   CHECK(finished);
 
   // The handle is still attached, so the route keeps its identity and status,
@@ -843,19 +752,18 @@ TEST_CASE("a route with no on_finished still delivers a text delta queued before
                                        },
                                },
                        });
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "streamed"}, 1024));
-  REQUIRE(fixture.events->push(completion_event(route->id()), 1024));
+  REQUIRE(fixture.push_delta(route->id(), "streamed"));
 
   // The terminal lands with nothing observing it, so the route is finished
   // while the delta it queued earlier is still owed to the host.
-  const auto terminal = fixture.pump.update({.max_callbacks = 0});
+  const auto terminal = fixture.push_and_update(completion_event(route->id()), 1024,
+                                                {.max_callbacks = 0});
   CHECK(terminal.callbacks_delivered == 0);
   CHECK(route->finished());
   CHECK(streamed.empty());
   CHECK_FALSE(observed.expired());
 
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(fixture.update().callbacks_delivered == 1);
   CHECK(streamed == "streamed");
   CHECK(observed.expired());
 }
@@ -874,15 +782,12 @@ TEST_CASE("terminal routes are cleaned even when every update is out of time") {
               },
       });
   route->detach();
-  REQUIRE(fixture.events->push(completion_event(route->id()), 1024));
+  REQUIRE(fixture.push(completion_event(route->id())));
   // A second queued event keeps ingestion from draining the queue, so the
   // deadline check after the first pop reports an exhausted budget.
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = scry::TurnId{.value = 999},
-                                   .text = "orphan"},
-      1024));
+  REQUIRE(fixture.push_delta(scry::TurnId{.value = 999}, "orphan"));
 
-  const auto stats = fixture.pump.update({.time_budget = std::chrono::microseconds{0}});
+  const auto stats = fixture.update({.time_budget = std::chrono::microseconds{0}});
 
   CHECK(stats.budget_exhausted);
   CHECK(stats.callbacks_delivered == 1);

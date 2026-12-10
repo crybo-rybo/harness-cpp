@@ -1,11 +1,13 @@
 #include "runtime/config.hpp"
 
-#include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <new>
+#include <optional>
 #include <scry/config.hpp>
 #include <scry/error.hpp>
 #include <scry/harness.hpp>
@@ -95,56 +97,115 @@ TEST_CASE("configuration accepts every valid shape") {
         c.ca_bundle_path = "/etc/ssl/certs/corporate.pem";
       }),
       with_header("x-scry-example", "before\tafter"),
-      // Unset is the default and means unlimited.
       with([](Config& c) { c.max_tool_calls_per_turn.reset(); }),
       with([](Config& c) { c.max_tool_calls_per_turn = 1; }),
-      // An unset total transfer bound is the default.
       with([](Config& c) { c.timeouts.transfer = {}; }),
-      // Unset temperature is the default for both dialects; valid bounds are accepted.
-      with([](Config& c) { c.sampling.temperature.reset(); }),
-      with([](Config& c) { c.sampling.temperature = 0.0; }),
-      with([](Config& c) { c.sampling.temperature = 1.0; }),
-      with([](Config& c) { c.sampling.temperature.reset(); }, openai_config()),
-      with([](Config& c) { c.sampling.temperature = 0.0; }, openai_config()),
-      // OpenAI-compatible local servers need no auth and take wider sampling bounds.
-      with(
-          [](Config& c) {
-            c.api_key.clear();
-            c.sampling.temperature = 2.0;
-            c.sampling.top_p = 0.0;
-          },
-          openai_config()),
-      with([](Config& c) { c.sampling.temperature = 1.5; }, openai_config()),
       with([](Config& c) { c.reasoning_mode = scry::ReasoningMode::disabled; },
            openai_config()),
       // An unset max_tokens is omitted from the request; the server default applies.
       with([](Config& c) { c.sampling.max_tokens.reset(); }, openai_config()),
-      // Every seed value is the server's to interpret, including both extremes.
-      with([](Config& c) { c.sampling.seed = 0; }, openai_config()),
-      with(
-          [](Config& c) {
-            c.sampling.seed = std::numeric_limits<std::uint32_t>::max();
-          },
-          openai_config()),
   };
   for (const auto& config : accepted) {
     CHECK(scry::detail::validate_config(config));
   }
+
+  for (const std::optional<double> temp :
+       {std::optional<double>{}, std::optional{0.0}, std::optional{1.0}}) {
+    CHECK(scry::detail::validate_config(
+        with([temp](Config& c) { c.sampling.temperature = temp; })));
+  }
+
+  // OpenAI-compatible local servers need no auth and take wider sampling bounds.
+  for (const std::optional<double> temp :
+       {std::optional<double>{}, std::optional{0.0}, std::optional{1.5}}) {
+    CHECK(scry::detail::validate_config(
+        with([temp](Config& c) { c.sampling.temperature = temp; }, openai_config())));
+  }
+  CHECK(scry::detail::validate_config(with(
+      [](Config& c) {
+        c.api_key.clear();
+        c.sampling.temperature = 2.0;
+        c.sampling.top_p = 0.0;
+      },
+      openai_config())));
+
+  // Every seed value is the server's to interpret, including both extremes.
+  for (const auto seed :
+       {std::uint32_t{0}, std::numeric_limits<std::uint32_t>::max()}) {
+    CHECK(scry::detail::validate_config(
+        with([seed](Config& c) { c.sampling.seed = seed; }, openai_config())));
+  }
+}
+
+TEST_CASE("configuration rejects invalid URLs") {
+  const auto url = GENERATE(std::string_view{""}, "https://", "https:///",
+                            "ftp://example.test", "https://example.test?version=1",
+                            "https://example.test#fragment", "https://example .test");
+  CAPTURE(url);
+  require_rejected(with([url](Config& c) { c.base_url = std::string{url}; }), bad_url);
+}
+
+TEST_CASE("configuration rejects invalid or colliding headers") {
+  struct HeaderCase {
+    std::string_view name{};
+    std::string_view value{};
+    std::string_view message{};
+  };
+  const auto [name, value, message] = GENERATE(
+      HeaderCase{"", "1", bad_header}, HeaderCase{"x scry", "1", bad_header},
+      HeaderCase{"x-scry-example", "1\r\nx-evil: 2", bad_header},
+      // Every control byte but tab is rejected: curl takes a C string, so NUL
+      // truncates.
+      HeaderCase{"x-scry-example", std::string_view{"before\0after", 12}, bad_header},
+      HeaderCase{"x-scry-example",
+                 "before\x01"
+                 "after",
+                 bad_header},
+      HeaderCase{"x-scry-example",
+                 "before\x7f"
+                 "after",
+                 bad_header},
+      HeaderCase{"Content-Type", "text/plain", header_collision},
+      HeaderCase{"X-Api-Key", "other", header_collision});
+  CAPTURE(name, value);
+  require_rejected(with_header(std::string{name}, std::string{value}), message);
+}
+
+TEST_CASE("configuration rejects invalid sampling parameters") {
+  struct SamplingCase {
+    bool openai{};
+    bool is_temp{};
+    double value{};
+    std::string_view message{};
+  };
+  const auto [openai, is_temp, value, message] =
+      GENERATE(SamplingCase{false, true, not_a_number, anthropic_temperature},
+               SamplingCase{false, true, infinite, anthropic_temperature},
+               SamplingCase{false, true, -0.1, anthropic_temperature},
+               SamplingCase{false, true, 1.01, anthropic_temperature},
+               SamplingCase{false, false, not_a_number, anthropic_top_p},
+               SamplingCase{false, false, 0.0, anthropic_top_p},
+               SamplingCase{false, false, -0.1, anthropic_top_p},
+               SamplingCase{false, false, 1.1, anthropic_top_p},
+               SamplingCase{true, true, not_a_number, openai_temperature},
+               SamplingCase{true, true, infinite, openai_temperature},
+               SamplingCase{true, true, -0.01, openai_temperature},
+               SamplingCase{true, true, 2.01, openai_temperature},
+               SamplingCase{true, false, not_a_number, openai_top_p},
+               SamplingCase{true, false, -0.01, openai_top_p},
+               SamplingCase{true, false, 1.01, openai_top_p});
+  CAPTURE(openai, is_temp, value);
+  auto config = openai ? openai_config() : valid_config();
+  if (is_temp) {
+    config.sampling.temperature = value;
+  } else {
+    config.sampling.top_p = value;
+  }
+  require_rejected(config, message);
 }
 
 TEST_CASE("configuration rejects each invalid field with its own message") {
   const Rejection rejections[] = {
-      // Endpoint and model.
-      {"empty base_url", with([](Config& c) { c.base_url.clear(); }), bad_url},
-      {"scheme only", with([](Config& c) { c.base_url = "https://"; }), bad_url},
-      {"empty authority", with([](Config& c) { c.base_url = "https:///"; }), bad_url},
-      {"non-HTTP scheme", with([](Config& c) { c.base_url = "ftp://example.test"; }),
-       bad_url},
-      {"query", with([](Config& c) { c.base_url = "https://example.test?version=1"; }),
-       bad_url},
-      {"fragment",
-       with([](Config& c) { c.base_url = "https://example.test#fragment"; }), bad_url},
-      {"space", with([](Config& c) { c.base_url = "https://example .test"; }), bad_url},
       {"empty model", with([](Config& c) { c.model.clear(); }),
        "model must not be empty"},
       // Auth.
@@ -169,52 +230,13 @@ TEST_CASE("configuration rejects each invalid field with its own message") {
              std::numeric_limits<std::uint8_t>::max());
        }),
        "the configured provider dialect is not available"},
-      // Anthropic sampling.
-      {"Anthropic temperature NaN",
-       with([](Config& c) { c.sampling.temperature = not_a_number; }),
-       anthropic_temperature},
-      {"Anthropic temperature infinite",
-       with([](Config& c) { c.sampling.temperature = infinite; }),
-       anthropic_temperature},
-      {"Anthropic temperature negative",
-       with([](Config& c) { c.sampling.temperature = -0.1; }), anthropic_temperature},
-      {"Anthropic temperature above 1",
-       with([](Config& c) { c.sampling.temperature = 1.01; }), anthropic_temperature},
-      {"Anthropic top_p NaN", with([](Config& c) { c.sampling.top_p = not_a_number; }),
-       anthropic_top_p},
-      {"Anthropic top_p zero", with([](Config& c) { c.sampling.top_p = 0.0; }),
-       anthropic_top_p},
-      {"Anthropic top_p negative", with([](Config& c) { c.sampling.top_p = -0.1; }),
-       anthropic_top_p},
-      {"Anthropic top_p above 1", with([](Config& c) { c.sampling.top_p = 1.1; }),
-       anthropic_top_p},
+      // Sampling integer & dialect fields.
       {"Anthropic max_tokens unset",
        with([](Config& c) { c.sampling.max_tokens.reset(); }), anthropic_max_tokens},
       {"Anthropic max_tokens zero", with([](Config& c) { c.sampling.max_tokens = 0; }),
        anthropic_max_tokens},
       {"Anthropic seed", with([](Config& c) { c.sampling.seed = 42; }),
        "seed requires the OpenAI-compatible provider dialect"},
-      // OpenAI-compatible sampling.
-      {"OpenAI temperature NaN",
-       with([](Config& c) { c.sampling.temperature = not_a_number; }, openai_config()),
-       openai_temperature},
-      {"OpenAI temperature infinite",
-       with([](Config& c) { c.sampling.temperature = infinite; }, openai_config()),
-       openai_temperature},
-      {"OpenAI temperature negative",
-       with([](Config& c) { c.sampling.temperature = -0.01; }, openai_config()),
-       openai_temperature},
-      {"OpenAI temperature above 2",
-       with([](Config& c) { c.sampling.temperature = 2.01; }, openai_config()),
-       openai_temperature},
-      {"OpenAI top_p NaN",
-       with([](Config& c) { c.sampling.top_p = not_a_number; }, openai_config()),
-       openai_top_p},
-      {"OpenAI top_p negative",
-       with([](Config& c) { c.sampling.top_p = -0.01; }, openai_config()),
-       openai_top_p},
-      {"OpenAI top_p above 1",
-       with([](Config& c) { c.sampling.top_p = 1.01; }, openai_config()), openai_top_p},
       {"OpenAI max_tokens zero",
        with([](Config& c) { c.sampling.max_tokens = 0; }, openai_config()),
        "OpenAI max_tokens must be greater than 0 when set"},
@@ -253,26 +275,7 @@ TEST_CASE("configuration rejects each invalid field with its own message") {
        "max_tool_rounds must be greater than 0"},
       {"zero tool calls", with([](Config& c) { c.max_tool_calls_per_turn = 0; }),
        "max_tool_calls_per_turn must be greater than 0 when set"},
-      // Network options.
-      {"empty header name", with_header("", "1"), bad_header},
-      {"header name with a space", with_header("x scry", "1"), bad_header},
-      {"header value injection", with_header("x-scry-example", "1\r\nx-evil: 2"),
-       bad_header},
-      // Every control byte but tab is rejected, not only CR and LF: curl takes the
-      // value as a C string, so an embedded NUL would otherwise be sent as a
-      // silently truncated header.
-      {"header value with NUL",
-       with_header("x-scry-example", std::string{"before\0after", 12}), bad_header},
-      {"header value with SOH",
-       with_header("x-scry-example", "before\x01"
-                                     "after"),
-       bad_header},
-      {"header value with DEL",
-       with_header("x-scry-example", "before\x7f"
-                                     "after"),
-       bad_header},
-      {"managed header", with_header("Content-Type", "text/plain"), header_collision},
-      {"managed key header", with_header("X-Api-Key", "other"), header_collision},
+      // Network paths.
       {"proxy with a space", with([](Config& c) { c.proxy = "http://a b"; }), bad_path},
       {"CA bundle with a line break",
        with([](Config& c) { c.ca_bundle_path = "/etc/ssl/ca\n.pem"; }), bad_path},
@@ -284,20 +287,25 @@ TEST_CASE("configuration rejects each invalid field with its own message") {
 }
 
 TEST_CASE("configuration rejects a zero value for every resource limit") {
-  constexpr std::array limits{
-      &scry::ResourceLimits::max_pending_turns,
-      &scry::ResourceLimits::max_sse_event_bytes,
-      &scry::ResourceLimits::max_response_bytes,
-      &scry::ResourceLimits::max_tool_arguments_bytes,
-      &scry::ResourceLimits::max_tool_result_bytes,
-      &scry::ResourceLimits::max_queued_event_bytes_per_turn,
-      &scry::ResourceLimits::max_conversation_bytes,
+  struct LimitCase {
+    std::string_view name{};
+    std::size_t scry::ResourceLimits::* member{};
   };
-  for (const auto member : limits) {
-    auto config = valid_config();
-    config.limits.*member = 0;
-    require_rejected(config, "resource limits must be greater than 0");
-  }
+  const auto [name, member] = GENERATE(
+      LimitCase{"max_pending_turns", &scry::ResourceLimits::max_pending_turns},
+      LimitCase{"max_sse_event_bytes", &scry::ResourceLimits::max_sse_event_bytes},
+      LimitCase{"max_response_bytes", &scry::ResourceLimits::max_response_bytes},
+      LimitCase{"max_tool_arguments_bytes",
+                &scry::ResourceLimits::max_tool_arguments_bytes},
+      LimitCase{"max_tool_result_bytes", &scry::ResourceLimits::max_tool_result_bytes},
+      LimitCase{"max_queued_event_bytes_per_turn",
+                &scry::ResourceLimits::max_queued_event_bytes_per_turn},
+      LimitCase{"max_conversation_bytes",
+                &scry::ResourceLimits::max_conversation_bytes});
+  CAPTURE(name);
+  auto config = valid_config();
+  config.limits.*member = 0;
+  require_rejected(config, "resource limits must be greater than 0");
 }
 
 TEST_CASE("Harness::validate runs the create-time configuration checks") {

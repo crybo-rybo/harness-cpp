@@ -57,6 +57,16 @@ frozen_tools(scry::detail::ToolSnapshot tools) {
   return std::make_shared<const scry::detail::ToolSnapshot>(std::move(tools));
 }
 
+[[nodiscard]] inline scry::detail::FrozenToolEntries
+one_tool(std::string name, scry::ToolHandler handler) {
+  return frozen_tools({registered_tool(std::move(name), std::move(handler))});
+}
+
+[[nodiscard]] inline scry::detail::FrozenToolEntries
+one_tool(std::string name, scry::ContextualToolHandler handler) {
+  return frozen_tools({registered_tool(std::move(name), std::move(handler))});
+}
+
 [[nodiscard]] inline scry::ToolCallBlock tool_call(std::string name = "forecast",
                                                    std::string id = "call-1") {
   return {
@@ -163,6 +173,29 @@ struct PumpFixture {
         });
     pump.add_route(added);
     return added;
+  }
+
+  [[nodiscard]] bool push(scry::detail::WorkerEvent event,
+                          const std::size_t max_bytes = 1024) {
+    return events->push(std::move(event), max_bytes);
+  }
+
+  [[nodiscard]] bool push_delta(const scry::TurnId turn_id, std::string text,
+                                const std::size_t max_bytes = 1024) {
+    return push(
+        scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = std::move(text)},
+        max_bytes);
+  }
+
+  scry::UpdateStats update(const scry::UpdateOptions options = {}) {
+    return pump.update(options);
+  }
+
+  scry::UpdateStats push_and_update(scry::detail::WorkerEvent event,
+                                    const std::size_t max_bytes = 1024,
+                                    const scry::UpdateOptions options = {}) {
+    REQUIRE(push(std::move(event), max_bytes));
+    return update(options);
   }
 };
 

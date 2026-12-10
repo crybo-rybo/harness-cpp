@@ -2,6 +2,7 @@
 #include <array>
 #include <chrono>
 #include <concepts>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <scry/scry.hpp>
@@ -24,6 +25,48 @@ constexpr scry::TurnId unset_turn{};
 constexpr scry::TurnId set_turn{42};
 static_assert(!unset_turn);
 static_assert(bool{set_turn});
+
+static_assert(scry::version == "0.11.0");
+
+constexpr std::size_t kibibyte = 1024;
+constexpr scry::Config default_config{};
+static_assert(default_config.dialect == scry::ProviderDialect::anthropic);
+static_assert(default_config.limits.max_pending_turns == 64);
+static_assert(default_config.limits.max_sse_event_bytes == 256 * kibibyte);
+static_assert(default_config.limits.max_response_bytes == 8 * kibibyte * kibibyte);
+static_assert(default_config.limits.max_tool_arguments_bytes == kibibyte * kibibyte);
+static_assert(default_config.limits.max_tool_result_bytes == 4 * kibibyte * kibibyte);
+static_assert(default_config.limits.max_queued_event_bytes_per_turn ==
+              2 * kibibyte * kibibyte);
+static_assert(default_config.limits.max_conversation_bytes == 16 * kibibyte * kibibyte);
+static_assert(default_config.max_tool_rounds == 8);
+static_assert(default_config.tool_round_limit == scry::ToolRoundLimitPolicy::fail);
+static_assert(!default_config.max_tool_calls_per_turn.has_value());
+static_assert(!default_config.sampling.temperature.has_value());
+static_assert(default_config.sampling.max_tokens == 1024);
+static_assert(!default_config.sampling.seed.has_value());
+static_assert(default_config.reasoning_mode == scry::ReasoningMode::provider_default);
+static_assert(default_config.retry.max_attempts == 3);
+static_assert(default_config.retry.initial_backoff == std::chrono::milliseconds{250});
+static_assert(default_config.retry.max_backoff == std::chrono::seconds{10});
+static_assert(default_config.retry.max_elapsed == std::chrono::seconds{30});
+static_assert(default_config.timeouts.connect == std::chrono::seconds{10});
+static_assert(default_config.timeouts.idle == std::chrono::seconds{120});
+static_assert(!default_config.timeouts.transfer.has_value());
+static_assert(default_config.timeouts.shutdown == std::chrono::seconds{2});
+static_assert(default_config.tls_verify_peer);
+static_assert(default_config.ca_bundle_path.empty());
+static_assert(default_config.proxy.empty());
+static_assert(default_config.extra_headers.empty());
+static_assert([] {
+  scry::Config config{
+      .base_url = "http://localhost:8080",
+      .model = "local-model",
+      .dialect = scry::ProviderDialect::openai_compatible,
+  };
+  return config.base_url == "http://localhost:8080" && config.model == "local-model" &&
+         config.dialect == scry::ProviderDialect::openai_compatible;
+}());
 
 static_assert(std::is_move_constructible_v<scry::Conversation>);
 static_assert(!std::is_copy_constructible_v<scry::Conversation>);
@@ -346,45 +389,6 @@ bool moved_from_turn_handle_is_inert() {
 } // namespace
 
 int main() {
-  constexpr auto kibibyte = std::size_t{1024};
-  const scry::Config config{
-      .base_url = "http://localhost:8080",
-      .model = "local-model",
-      .dialect = scry::ProviderDialect::openai_compatible,
-  };
-  const auto default_checks = std::to_array<bool>({
-      config.limits.max_pending_turns == 64,
-      config.limits.max_sse_event_bytes == 256 * kibibyte,
-      config.limits.max_response_bytes == 8 * kibibyte * kibibyte,
-      config.limits.max_tool_arguments_bytes == kibibyte * kibibyte,
-      config.limits.max_tool_result_bytes == 4 * kibibyte * kibibyte,
-      config.limits.max_queued_event_bytes_per_turn == 2 * kibibyte * kibibyte,
-      config.limits.max_conversation_bytes == 16 * kibibyte * kibibyte,
-      config.max_tool_rounds == 8,
-      config.tool_round_limit == scry::ToolRoundLimitPolicy::fail,
-      !config.max_tool_calls_per_turn.has_value(),
-      !config.sampling.temperature.has_value(),
-      config.sampling.max_tokens == 1024,
-      !config.sampling.seed.has_value(),
-      config.reasoning_mode == scry::ReasoningMode::provider_default,
-      config.retry.max_attempts == 3,
-      config.retry.initial_backoff == std::chrono::milliseconds{250},
-      config.retry.max_backoff == std::chrono::seconds{10},
-      config.retry.max_elapsed == std::chrono::seconds{30},
-      config.timeouts.connect == std::chrono::seconds{10},
-      config.timeouts.idle == std::chrono::seconds{120},
-      !config.timeouts.transfer.has_value(),
-      config.timeouts.shutdown == std::chrono::seconds{2},
-      config.tls_verify_peer,
-      config.ca_bundle_path.empty(),
-      config.proxy.empty(),
-      config.extra_headers.empty(),
-  });
-  if (std::find(default_checks.begin(), default_checks.end(), false) !=
-      default_checks.end()) {
-    return 1;
-  }
-
   const auto refusal = scry::tool_error("north or south only");
   if (refusal.category != scry::ErrorCategory::tool ||
       refusal.model_message != "north or south only" ||
@@ -418,9 +422,7 @@ int main() {
       &null_pointer_callables_are_empty,
       &moved_from_turn_handle_is_inert,
   };
-  if (!std::ranges::all_of(runtime_checks, [](const auto check) { return check(); })) {
-    return 1;
-  }
-
-  return scry::version == "0.11.0" ? 0 : 1;
+  return std::ranges::all_of(runtime_checks, [](const auto check) { return check(); })
+             ? 0
+             : 1;
 }

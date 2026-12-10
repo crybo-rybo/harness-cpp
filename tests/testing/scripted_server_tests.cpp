@@ -2,6 +2,8 @@
 // nothing here includes a private Scry header, and each Harness comes from the
 // public Harness::create, so a change that breaks a consumer's test breaks this
 // suite first.
+#include "support/harness_test_support.hpp"
+
 #include <arpa/inet.h>
 #include <catch2/catch_test_macros.hpp>
 #include <charconv>
@@ -24,6 +26,10 @@
 #include <vector>
 
 using namespace std::chrono_literals;
+using scry::test_support::pump_until;
+using scry::test_support::scripted_response;
+using scry::test_support::start_server;
+using scry::test_support::test_config;
 using scry::testing::ScriptedResponse;
 using scry::testing::ScriptedServer;
 
@@ -32,40 +38,18 @@ static_assert(!std::is_copy_constructible_v<ScriptedServer>);
 
 namespace {
 
-[[nodiscard]] ScriptedServer start_server() {
-  auto server = ScriptedServer::create();
-  REQUIRE(server);
-  return std::move(*server);
-}
-
-// Millisecond backoffs without jitter keep a scripted retry fast, and a short
-// shutdown bound lets a cancelled transfer end promptly.
-[[nodiscard]] scry::Config anthropic_config(const ScriptedServer& server) {
-  auto config = scry::Config{
-      .base_url = server.url(),
-      .api_key = "sanitized-test-key",
-      .model = "test-model",
-  };
-  config.retry.max_attempts = 1;
-  config.retry.initial_backoff = 1ms;
-  config.retry.max_backoff = 5ms;
-  config.retry.jitter_ratio = 0.0;
-  config.timeouts.shutdown = 25ms;
-  return config;
-}
-
-[[nodiscard]] scry::Config openai_config(const ScriptedServer& server) {
-  auto config = anthropic_config(server);
-  config.dialect = scry::ProviderDialect::openai_compatible;
+[[nodiscard]] scry::Config
+server_config(const ScriptedServer& server,
+              const scry::ProviderDialect dialect = scry::ProviderDialect::anthropic) {
+  auto config = test_config();
+  config.base_url = server.url();
+  config.dialect = dialect;
   return config;
 }
 
 [[nodiscard]] ScriptedResponse answer(std::string body,
                                       std::string request_id = "scripted-request") {
-  return {
-      .headers = {{.name = "request-id", .value = std::move(request_id)}},
-      .body_chunks = {std::move(body)},
-  };
+  return scripted_response(body, std::move(request_id));
 }
 
 // Splits a body in front of `marker`, so the first chunk is everything before it.
@@ -74,20 +58,6 @@ namespace {
   const auto at = body.find(marker);
   REQUIRE(at != std::string::npos);
   return {body.substr(0, at), body.substr(at)};
-}
-
-template <typename Predicate>
-[[nodiscard]] bool pump_until(scry::Harness& harness, Predicate&& predicate) {
-  constexpr auto deadline = 10s;
-  const auto start = std::chrono::steady_clock::now();
-  while (std::chrono::steady_clock::now() - start < deadline) {
-    static_cast<void>(harness.update());
-    if (predicate()) {
-      return true;
-    }
-    std::this_thread::sleep_for(1ms);
-  }
-  return false;
 }
 
 struct CityArguments {
@@ -117,8 +87,7 @@ struct RoundTrip {
   auto server = start_server();
   server.enqueue(answer(std::move(tool_body)));
   server.enqueue(answer(std::move(text_body)));
-  auto config = anthropic_config(server);
-  config.dialect = dialect;
+  auto config = server_config(server, dialect);
   auto harness = scry::Harness::create(std::move(config));
   REQUIRE(harness);
   auto conversation = scry::Conversation::create();
@@ -151,7 +120,7 @@ TEST_CASE(
       .hold = true,
   });
   server.enqueue(answer(scry::testing::anthropic_text_stream("second turn")));
-  auto harness = scry::Harness::create(anthropic_config(server));
+  auto harness = scry::Harness::create(server_config(server));
   REQUIRE(harness);
   auto conversation = scry::Conversation::create();
   REQUIRE(conversation);
@@ -189,7 +158,7 @@ TEST_CASE("a connection closed before any output is retried and the next answer 
   auto server = start_server();
   server.enqueue({.close_after_chunks = 0});
   server.enqueue(answer(scry::testing::anthropic_text_stream("second try")));
-  auto config = anthropic_config(server);
+  auto config = server_config(server);
   config.retry.max_attempts = 2;
   auto harness = scry::Harness::create(config);
   REQUIRE(harness);
@@ -211,7 +180,7 @@ TEST_CASE("a connection closed after partial output fails the turn without a ret
       .close_after_chunks = 1,
   });
   server.enqueue(answer(scry::testing::anthropic_text_stream("never requested")));
-  auto config = anthropic_config(server);
+  auto config = server_config(server);
   config.retry.max_attempts = 3;
   auto harness = scry::Harness::create(config);
   REQUIRE(harness);
@@ -254,7 +223,7 @@ TEST_CASE("a pause after a chunk lets the host cancel after a text delta arrived
       .pause_after_chunks = 1,
   });
   server.enqueue(answer(scry::testing::anthropic_text_stream("next turn")));
-  auto harness = scry::Harness::create(anthropic_config(server));
+  auto harness = scry::Harness::create(server_config(server));
   REQUIRE(harness);
   auto conversation = scry::Conversation::create();
   REQUIRE(conversation);
@@ -292,7 +261,7 @@ TEST_CASE("a pause after a chunk lets the host cancel after a text delta arrived
 TEST_CASE("a request with no scripted response left fails the turn visibly") {
   auto server = start_server();
   CHECK_FALSE(server.wait_for_request(1, 1ms));
-  auto config = anthropic_config(server);
+  auto config = server_config(server);
   config.retry.max_attempts = 3;
   auto harness = scry::Harness::create(config);
   REQUIRE(harness);
@@ -313,7 +282,8 @@ TEST_CASE("a scripted OpenAI error body supplies the sanitized provider token") 
       .status = 429,
       .body_chunks = {scry::testing::openai_error_body(429, "rate_limit_exceeded")},
   });
-  auto harness = scry::Harness::create(openai_config(server));
+  auto harness = scry::Harness::create(
+      server_config(server, scry::ProviderDialect::openai_compatible));
   REQUIRE(harness);
   auto conversation = scry::Conversation::create();
   REQUIRE(conversation);
@@ -337,7 +307,7 @@ TEST_CASE("a scripted 401 is an authentication failure that is not retried") {
       .status = 401,
       .body_chunks = {scry::testing::anthropic_error_body("authentication_error")},
   });
-  auto config = openai_config(server);
+  auto config = server_config(server, scry::ProviderDialect::openai_compatible);
   config.retry.max_attempts = 3;
   auto harness = scry::Harness::create(config);
   REQUIRE(harness);
@@ -352,7 +322,7 @@ TEST_CASE("a scripted 401 is an authentication failure that is not retried") {
   CHECK(completion.error().provider_detail == "openai:invalid_api_key");
   CHECK(server.requests().size() == 1);
 
-  auto anthropic = scry::Harness::create(anthropic_config(server));
+  auto anthropic = scry::Harness::create(server_config(server));
   REQUIRE(anthropic);
   auto other = scry::Conversation::create();
   REQUIRE(other);
@@ -463,7 +433,7 @@ TEST_CASE("raw_response sends verbatim wire bytes and honors hold") {
           std::to_string(scry::testing::anthropic_text_stream("raw answer").size()) +
           "\r\n\r\n" + scry::testing::anthropic_text_stream("raw answer"),
   });
-  auto harness = scry::Harness::create(anthropic_config(server));
+  auto harness = scry::Harness::create(server_config(server));
   REQUIRE(harness);
   auto conversation = scry::Conversation::create();
   REQUIRE(conversation);
@@ -502,7 +472,7 @@ TEST_CASE("keep_alive reuses one accepted connection across sequential requests"
   });
   server.enqueue(answer(scry::testing::anthropic_text_stream("third")));
 
-  auto harness = scry::Harness::create(anthropic_config(server));
+  auto harness = scry::Harness::create(server_config(server));
   REQUIRE(harness);
   auto first_conversation = scry::Conversation::create();
   auto second_conversation = scry::Conversation::create();
@@ -538,7 +508,7 @@ TEST_CASE("an idle keep_alive connection lets a second harness use the server") 
   });
   server.enqueue(answer(scry::testing::anthropic_text_stream("second")));
 
-  auto config = anthropic_config(server);
+  auto config = server_config(server);
   config.timeouts.transfer = 2s;
   auto first = scry::Harness::create(config);
   auto second = scry::Harness::create(config);
