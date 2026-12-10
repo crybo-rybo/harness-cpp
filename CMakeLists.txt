@@ -243,11 +243,66 @@ set(
   "${PROJECT_SOURCE_DIR}/include/scry/testing/streams.hpp"
 )
 if(SCRY_BUILD_TESTING_SUPPORT)
-  add_subdirectory(testing)
+  # scry::testing is a scripted HTTP server on loopback. A test drives the public
+  # Harness against it, so the library uses only the public headers of scry::scry.
+  add_library(scry_testing STATIC testing/src/scripted_server.cpp)
+  add_library(scry::testing ALIAS scry_testing)
+  set_target_properties(
+    scry_testing
+    PROPERTIES
+      EXPORT_NAME testing
+      POSITION_INDEPENDENT_CODE ON
+  )
+  target_link_libraries(
+    scry_testing
+    PUBLIC scry::scry
+    PRIVATE
+      Threads::Threads
+      "$<BUILD_INTERFACE:scry_project_options>"
+  )
+  target_sources(
+    scry_testing
+    PUBLIC
+      FILE_SET scry_testing_headers
+      TYPE HEADERS
+      BASE_DIRS "${PROJECT_SOURCE_DIR}/include"
+      FILES ${SCRY_TESTING_PUBLIC_HEADERS}
+  )
+
+  # The component ships in the same export set as scry::scry: the config file
+  # reports it as found when the installed targets file defines it, which is the
+  # only way an install configured with SCRY_BUILD_TESTING_SUPPORT=OFF can be told
+  # apart from one that carries it.
+  install(
+    TARGETS scry_testing
+    EXPORT scryTargets
+    FILE_SET scry_testing_headers
+      DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+  )
 endif()
 
 if(SCRY_BUILD_EXAMPLES)
-  add_subdirectory(examples)
+  block()
+    if(NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+      set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/examples")
+    endif()
+    foreach(SCRY_EXAMPLE IN ITEMS quickstart main_loop tools typed_answer)
+      add_executable(scry_${SCRY_EXAMPLE}_example examples/${SCRY_EXAMPLE}.cpp)
+      target_link_libraries(
+        scry_${SCRY_EXAMPLE}_example
+        PRIVATE scry::scry scry_project_options
+      )
+    endforeach()
+
+    # Needs no model, so tests/CMakeLists.txt runs it under ctest.
+    if(SCRY_BUILD_TESTING_SUPPORT)
+      add_executable(scry_scripted_testing_example examples/testing_scripted.cpp)
+      target_link_libraries(
+        scry_scripted_testing_example
+        PRIVATE scry::testing scry_project_options
+      )
+    endif()
+  endblock()
 endif()
 
 if(SCRY_BUILD_TESTS)
