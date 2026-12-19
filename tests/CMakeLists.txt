@@ -117,42 +117,198 @@ if(PROJECT_IS_TOP_LEVEL)
   set_tests_properties(package-smoke PROPERTIES TIMEOUT 180)
 endif()
 
-add_executable(
+function(scry_add_catch_suite TARGET)
+  cmake_parse_arguments(
+    ARG
+    ""
+    "PREFIX;CXX_STANDARD;TIMEOUT"
+    "SOURCES;LIBS;INCLUDES;DEFINITIONS"
+    ${ARGN}
+  )
+  if(ARG_UNPARSED_ARGUMENTS)
+    message(
+      FATAL_ERROR
+      "Unexpected arguments to scry_add_catch_suite: ${ARG_UNPARSED_ARGUMENTS}"
+    )
+  endif()
+  if(NOT DEFINED ARG_LIBS)
+    set(ARG_LIBS scry::scry)
+  endif()
+  add_executable("${TARGET}" ${ARG_SOURCES})
+  if(ARG_CXX_STANDARD)
+    target_compile_features("${TARGET}" PRIVATE "cxx_std_${ARG_CXX_STANDARD}")
+  endif()
+  if(ARG_INCLUDES)
+    target_include_directories("${TARGET}" PRIVATE ${ARG_INCLUDES})
+  endif()
+  if(ARG_DEFINITIONS)
+    target_compile_definitions("${TARGET}" PRIVATE ${ARG_DEFINITIONS})
+  endif()
+  target_link_libraries(
+    "${TARGET}"
+    PRIVATE Catch2::Catch2WithMain ${ARG_LIBS} scry_project_options
+  )
+  set(SCRY_DISCOVER_ARGS)
+  if(ARG_PREFIX)
+    list(APPEND SCRY_DISCOVER_ARGS TEST_PREFIX "${ARG_PREFIX}")
+  endif()
+  if(ARG_TIMEOUT)
+    list(APPEND SCRY_DISCOVER_ARGS PROPERTIES TIMEOUT "${ARG_TIMEOUT}")
+  endif()
+  catch_discover_tests("${TARGET}" ${SCRY_DISCOVER_ARGS})
+endfunction()
+
+scry_add_catch_suite(
   scry_runtime_tests
-  runtime/answer_pump_tests.cpp
-  runtime/config_tests.cpp
-  runtime/conversation_persistence_tests.cpp
-  runtime/json_text_tests.cpp
-  runtime/message_reflection_tests.cpp
-  runtime/pump_regression_tests.cpp
-  runtime/queue_tests.cpp
-  runtime/runtime_tests.cpp
-  runtime/tool_dispatch_tests.cpp
-  runtime/tool_pump_tests.cpp
-  runtime/tool_registry_tests.cpp
+  PREFIX "runtime."
+  INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
+  SOURCES
+    runtime/answer_pump_tests.cpp
+    runtime/config_tests.cpp
+    runtime/conversation_persistence_tests.cpp
+    runtime/json_text_tests.cpp
+    runtime/message_reflection_tests.cpp
+    runtime/pump_regression_tests.cpp
+    runtime/queue_tests.cpp
+    runtime/runtime_tests.cpp
+    runtime/tool_dispatch_tests.cpp
+    runtime/tool_pump_tests.cpp
+    runtime/tool_registry_tests.cpp
 )
-target_include_directories(
-  scry_runtime_tests PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
-)
-target_link_libraries(
-  scry_runtime_tests
-  PRIVATE
-    Catch2::Catch2WithMain
-    scry::scry
-    scry_project_options
-)
-catch_discover_tests(scry_runtime_tests TEST_PREFIX "runtime.")
 
 # These suites run against scry::testing's scripted server.
 if(SCRY_BUILD_TESTING_SUPPORT)
-  add_subdirectory(testing)
-  add_subdirectory(transport)
-  add_subdirectory(integration)
+  # This suite is a consumer of scry::testing: it reaches the runtime only through
+  # the installed public surface, so it links no private include directory.
+  scry_add_catch_suite(
+    scry_testing_tests
+    PREFIX "testing."
+    LIBS scry::testing
+    INCLUDES "${PROJECT_SOURCE_DIR}/tests"
+    TIMEOUT 15
+    SOURCES
+      testing/scripted_server_tests.cpp
+      testing/typed_answer_tests.cpp
+  )
+
+  # Examples are configured before tests, so the consumer-shaped example is
+  # already a target here when examples are enabled; its exit code is the result.
+  if(TARGET scry_scripted_testing_example)
+    add_test(
+      NAME "testing.scripted consumer example"
+      COMMAND scry_scripted_testing_example
+    )
+    set_tests_properties(
+      "testing.scripted consumer example"
+      PROPERTIES TIMEOUT 15
+    )
+  endif()
+
+  scry_add_catch_suite(
+    scry_transport_tests
+    PREFIX "transport."
+    LIBS scry::testing
+    INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
+    TIMEOUT 15
+    SOURCES
+      transport/curl_transport_tests.cpp
+      transport/transport_policy_tests.cpp
+  )
+
+  # The suite drives the public API against scry::testing's scripted server, so
+  # it has no private include directory.
+  scry_add_catch_suite(
+    scry_harness_integration_tests
+    PREFIX "integration."
+    LIBS scry::testing
+    INCLUDES "${PROJECT_SOURCE_DIR}/tests"
+    TIMEOUT 15
+    SOURCES
+      integration/curl_harness_tests.cpp
+      integration/harness_edge_tests.cpp
+      integration/harness_tests.cpp
+      integration/openai_integration_tests.cpp
+      integration/persistence_during_turn_tests.cpp
+      integration/retry_timing_tests.cpp
+      integration/runtime_edge_tests.cpp
+      integration/tool_loop_tests.cpp
+  )
+
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_executable(scry_tls_probe integration/tls_probe.cpp)
+  target_link_libraries(
+    scry_tls_probe
+    PRIVATE scry::scry scry_project_options
+  )
+  # The self-signed key is a disposable test key that protects nothing.
+  add_test(
+    NAME "integration.self-signed TLS is rejected unless explicitly disabled"
+    COMMAND
+      "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_server_test.py"
+      --probe "$<TARGET_FILE:scry_tls_probe>"
+      --cert "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-cert.pem"
+      --key "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-key.pem"
+  )
+  set_tests_properties(
+    "integration.self-signed TLS is rejected unless explicitly disabled"
+    PROPERTIES TIMEOUT 15
+  )
 endif()
-add_subdirectory(machine)
-add_subdirectory(e2e)
-add_subdirectory(protocol)
-add_subdirectory(provider)
+
+# The turn machine includes the public message model, whose blocks carry P3394
+# annotations, so its tests are C++26 and take the machine from scry itself.
+scry_add_catch_suite(
+  scry_turn_machine_tests
+  PREFIX "machine."
+  INCLUDES "${PROJECT_SOURCE_DIR}/src"
+  SOURCES
+    machine/retry_tests.cpp
+    machine/tool_budget_tests.cpp
+    machine/tool_loop_tests.cpp
+    machine/turn_machine_tests.cpp
+    machine/typed_answer_tests.cpp
+)
+
+# The end-to-end smoke drives a live Anthropic or OpenAI-compatible server
+# through the public API. It is a plain executable with no ctest registration on
+# purpose: scripts/test-e2e.sh builds and runs it on demand.
+# No per-commit gate depends on a live model.
+add_executable(scry_e2e_smoke EXCLUDE_FROM_ALL e2e/live_smoke.cpp)
+set_target_properties(
+  scry_e2e_smoke
+  PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/e2e"
+)
+target_link_libraries(
+  scry_e2e_smoke
+  PRIVATE scry::scry scry_project_options
+)
+
+scry_add_catch_suite(
+  scry_sse_tests
+  PREFIX "protocol."
+  CXX_STANDARD 23
+  LIBS scry_kernel
+  INCLUDES "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/src"
+  SOURCES protocol/sse_tests.cpp
+)
+
+scry_add_catch_suite(
+  scry_provider_tests
+  PREFIX "provider."
+  INCLUDES "${PROJECT_SOURCE_DIR}/src"
+  DEFINITIONS
+    "SCRY_ANTHROPIC_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/anthropic\""
+    "SCRY_OPENAI_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/openai\""
+  SOURCES
+    provider/anthropic_edge_tests.cpp
+    provider/openai_request_tests.cpp
+    provider/openai_stream_tests.cpp
+    provider/provider_tests.cpp
+    provider/request_encoding_tests.cpp
+    provider/stream_tests.cpp
+    provider/tool_boundary_tests.cpp
+)
 
 file(
   GLOB
@@ -161,21 +317,12 @@ file(
   "${CMAKE_CURRENT_SOURCE_DIR}/tools/*.cpp"
 )
 if(SCRY_TOOL_TEST_SOURCES)
-  add_executable(
+  scry_add_catch_suite(
     scry_tool_tests
-    ${SCRY_TOOL_TEST_SOURCES}
+    PREFIX "tools."
+    INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
+    SOURCES ${SCRY_TOOL_TEST_SOURCES}
   )
-  target_link_libraries(
-    scry_tool_tests
-    PRIVATE
-      Catch2::Catch2WithMain
-      scry::scry
-      scry_project_options
-  )
-  target_include_directories(
-    scry_tool_tests PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
-  )
-  catch_discover_tests(scry_tool_tests TEST_PREFIX "tools.")
 endif()
 
 # A registration must generate code from the declarations its own translation
