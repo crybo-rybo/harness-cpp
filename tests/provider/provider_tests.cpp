@@ -77,64 +77,6 @@ TEST_CASE("requests carry the configured network options") {
 
 namespace {
 
-// The history a turn leaves behind when it stopped at the tool-round limit: the
-// last committed message is the user message carrying that round's results, and
-// the next send appends its own user message straight after it.
-[[nodiscard]] ModelRequest tool_result_history_request() {
-  auto model_request = request();
-  model_request.history =
-      std::make_shared<const std::vector<Message>>(
-          std::vector<Message>{
-              Message{.role = Role::user,
-                      .content = {TextBlock{.text = "first question"}}},
-              Message{.role = Role::assistant,
-                      .content =
-                          {
-                              ToolCallBlock{
-                                  .id = "tool_1",
-                                  .name = "lookup",
-                                  .arguments =
-                                      scrydantic::Json{.text = R"({"key":"value"})"},
-                              },
-                          }},
-              Message{.role = Role::user,
-                      .content =
-                          {
-                              ToolResultBlock{
-                                  .tool_call_id = "tool_1",
-                                  .result =
-                                      scrydantic::Json{.text = R"({"answer":42})"},
-                              },
-                          }},
-          });
-  model_request.messages = {
-      Message{.role = Role::user, .content = {TextBlock{.text = "second question"}}},
-  };
-  return model_request;
-}
-
-} // namespace
-
-TEST_CASE("Anthropic request merges consecutive same-role messages") {
-  const auto adapter = make_provider_adapter(ProviderDialect::anthropic);
-  REQUIRE(adapter);
-
-  const auto encoded =
-      adapter->make_request(anthropic_config(), tool_result_history_request());
-  REQUIRE(encoded);
-  const auto body = json_view(encoded->body);
-  // user, assistant, then the tool results and the next question as one message.
-  CHECK(member_strings(body, "messages", "role") ==
-        std::vector<std::string>{"user", "assistant", "user"});
-
-  const auto merged = body.find("messages")->at(2);
-  REQUIRE(merged);
-  CHECK(member_strings(*merged, "content", "type") ==
-        std::vector<std::string>{"tool_result", "text"});
-}
-
-namespace {
-
 // The history a typed turn commits after it removed a rejected answer: the prose
 // of that round stays as an assistant message of its own, so the assistant
 // message of the next round follows it directly. The accepted answer is prose

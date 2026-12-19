@@ -1,6 +1,7 @@
 #include "support/harness_test_support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -422,21 +423,10 @@ TEST_CASE("tool call batches fail atomically at the event queue boundary") {
   };
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition(first_name), handler));
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition(second_name), handler));
-  std::optional<scry::Error> failure;
-  auto turn = harness.send(conversation, "run an oversized batch",
-                           {
-                               .on_finished =
-                                   [&failure](scry::Result<scry::Completion> finished) {
-                                     if (!finished) {
-                                       failure = std::move(finished.error());
-                                     }
-                                   },
-                           });
-  REQUIRE(turn);
+  const auto completion = harness.send_and_wait(conversation, "run an oversized batch");
 
-  REQUIRE(pump_until(harness, [&failure] { return failure.has_value(); }));
-
-  CHECK(failure->category == scry::ErrorCategory::resource_limit);
+  REQUIRE_FALSE(completion);
+  CHECK(completion.error().category == scry::ErrorCategory::resource_limit);
   CHECK(handler_calls == 0);
   CHECK(conversation.empty());
   CHECK(server.requests().size() == 1);
@@ -639,74 +629,52 @@ TEST_CASE("the per-turn call limit counts across rounds and admits exactly its b
 
 TEST_CASE("follow-up requests disable tools on the wire once max_tool_calls_per_turn "
           "is reached") {
-  SECTION("Anthropic sends tool_choice none after the budget is exhausted") {
-    auto config = test_config();
-    config.max_tool_calls_per_turn = 2;
-    const auto first_round = anthropic_tool_stream(
-        {{.id = "call-a", .name = "first_tool", .arguments = R"({"ordinal":1})"}},
-        "msg_first");
-    const auto second_round = anthropic_tool_stream(
-        {{.id = "call-b", .name = "first_tool", .arguments = R"({"ordinal":2})"}},
-        "msg_second");
-    auto fixture = make_harness_fixture(
-        std::move(config), {scripted_response(first_round, "first-round-request"),
-                            scripted_response(second_round, "second-round-request"),
-                            scripted_response(final_stream, "final-request")});
-    REQUIRE(fixture.harness.tools().add_dynamic(ordinal_tool_definition("first_tool"),
-                                                static_handler(R"({"ok":true})")));
+  const auto dialect = GENERATE(scry::ProviderDialect::anthropic,
+                                scry::ProviderDialect::openai_compatible);
+  const auto is_anthropic = dialect == scry::ProviderDialect::anthropic;
+  auto config = test_config();
+  config.dialect = dialect;
+  config.max_tool_calls_per_turn = 2;
 
-    const auto completion =
-        fixture.harness.send_and_wait(fixture.conversation, "Use the tool twice");
-    REQUIRE(completion);
-    CHECK(completion->text == "all done");
-    CHECK(completion->tool_call_count == 2);
-    CHECK(completion->rejected_tool_call_count == 0);
+  const auto tool_stream = [is_anthropic](const std::string_view call_id,
+                                          const std::string_view args,
+                                          const std::string_view msg_id) {
+    const scry::testing::ToolUseBlock block{
+        .id = call_id, .name = "first_tool", .arguments = args};
+    return is_anthropic ? anthropic_tool_stream({block}, msg_id)
+                        : openai_tool_stream({block}, msg_id);
+  };
+  const auto text_stream =
+      is_anthropic ? anthropic_text_stream("all done", "msg_final", {}, 7, 5)
+                   : openai_text_stream("all done", "chatcmpl-final");
 
-    const auto recorded = fixture.server.requests();
-    REQUIRE(recorded.size() == 3);
-    CHECK(recorded[0].body.find("tool_choice") == std::string::npos);
-    // Still under budget (1 of 2) after round 1.
-    CHECK(recorded[1].body.find("tool_choice") == std::string::npos);
-    // Budget exhausted (2 of 2) after round 2.
-    CHECK(recorded[2].body.find(R"("tool_choice":{"type":"none"})") !=
-          std::string::npos);
-    CHECK(recorded[2].body.find(R"("tools":[)") != std::string::npos);
-  }
+  auto fixture = make_harness_fixture(
+      std::move(config),
+      {scripted_response(tool_stream("call-a", R"({"ordinal":1})", "msg_first"),
+                         "first-round-request"),
+       scripted_response(tool_stream("call-b", R"({"ordinal":2})", "msg_second"),
+                         "second-round-request"),
+       scripted_response(text_stream, "final-request")});
+  REQUIRE(fixture.harness.tools().add_dynamic(ordinal_tool_definition("first_tool"),
+                                              static_handler(R"({"ok":true})")));
 
-  SECTION("OpenAI-compatible sends tool_choice none after the budget is exhausted") {
-    auto config = test_config();
-    config.dialect = scry::ProviderDialect::openai_compatible;
-    config.max_tool_calls_per_turn = 2;
-    const auto first_round = openai_tool_stream(
-        {{.id = "call-a", .name = "first_tool", .arguments = R"({"ordinal":1})"}},
-        "chatcmpl-first");
-    const auto second_round = openai_tool_stream(
-        {{.id = "call-b", .name = "first_tool", .arguments = R"({"ordinal":2})"}},
-        "chatcmpl-second");
-    const auto openai_final = openai_text_stream("all done", "chatcmpl-final");
-    auto fixture = make_harness_fixture(
-        std::move(config), {scripted_response(first_round, "first-round-request"),
-                            scripted_response(second_round, "second-round-request"),
-                            scripted_response(openai_final, "final-request")});
-    REQUIRE(fixture.harness.tools().add_dynamic(ordinal_tool_definition("first_tool"),
-                                                static_handler(R"({"ok":true})")));
+  const auto completion =
+      fixture.harness.send_and_wait(fixture.conversation, "Use the tool twice");
+  REQUIRE(completion);
+  CHECK(completion->text == "all done");
+  CHECK(completion->tool_call_count == 2);
+  CHECK(completion->rejected_tool_call_count == 0);
 
-    const auto completion =
-        fixture.harness.send_and_wait(fixture.conversation, "Use the tool twice");
-    REQUIRE(completion);
-    CHECK(completion->text == "all done");
-    CHECK(completion->tool_call_count == 2);
-    CHECK(completion->rejected_tool_call_count == 0);
-
-    const auto recorded = fixture.server.requests();
-    REQUIRE(recorded.size() == 3);
-    CHECK(recorded[0].body.find("tool_choice") == std::string::npos);
-    // Still under budget (1 of 2) after round 1.
-    CHECK(recorded[1].body.find("tool_choice") == std::string::npos);
-    // Budget exhausted (2 of 2) after round 2.
-    CHECK(recorded[2].body.find(R"("tool_choice":"none")") != std::string::npos);
-    CHECK(recorded[2].body.find(R"("tools":[)") != std::string::npos);
-  }
+  const auto recorded = fixture.server.requests();
+  REQUIRE(recorded.size() == 3);
+  CHECK(recorded[0].body.find("tool_choice") == std::string::npos);
+  // Still under budget (1 of 2) after round 1.
+  CHECK(recorded[1].body.find("tool_choice") == std::string::npos);
+  // Budget exhausted (2 of 2) after round 2.
+  const std::string_view expected_choice =
+      is_anthropic ? R"("tool_choice":{"type":"none"})" : R"("tool_choice":"none")";
+  CHECK(recorded[2].body.find(expected_choice) != std::string::npos);
+  CHECK(recorded[2].body.find(R"("tools":[)") != std::string::npos);
 }
 
 TEST_CASE("an admission hook's refusal text reaches the model on the wire") {
@@ -860,17 +828,7 @@ TEST_CASE("the soft round limit commits one round and keeps the history sendable
         return scrydantic::Json{.text = R"({"handled":"second"})"};
       }));
 
-  std::optional<scry::Completion> completion;
-  REQUIRE(harness.send(conversation, "Run the tool",
-                       {
-                           .on_finished =
-                               [&completion](scry::Result<scry::Completion> finished) {
-                                 REQUIRE(finished);
-                                 completion = std::move(*finished);
-                               },
-                       }));
-  REQUIRE(pump_until(harness, [&] { return completion.has_value(); }));
-
+  const auto completion = harness.send_and_wait(conversation, "Run the tool");
   REQUIRE(completion);
   CHECK(completion->finish_reason == scry::FinishReason::tool_round_limit);
   CHECK(completion->tool_round_count == 1);
@@ -887,16 +845,7 @@ TEST_CASE("the soft round limit commits one round and keeps the history sendable
   CHECK(conversation.messages().back().role == scry::Role::user);
   CHECK_FALSE(conversation.busy());
 
-  std::optional<scry::Completion> second;
-  REQUIRE(harness.send(conversation, "Anything else?",
-                       {
-                           .on_finished =
-                               [&second](scry::Result<scry::Completion> finished) {
-                                 REQUIRE(finished);
-                                 second = std::move(*finished);
-                               },
-                       }));
-  REQUIRE(pump_until(harness, [&] { return second.has_value(); }));
+  const auto second = harness.send_and_wait(conversation, "Anything else?");
   REQUIRE(second);
   CHECK(second->text == "second answer");
 
@@ -945,16 +894,7 @@ TEST_CASE("large dropped calls reach the host intact") {
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition("first_tool"),
                                       static_handler(R"({"handled":"first"})")));
 
-  std::optional<scry::Completion> completion;
-  REQUIRE(harness.send(conversation, "Run the tool",
-                       {
-                           .on_finished =
-                               [&completion](scry::Result<scry::Completion> finished) {
-                                 REQUIRE(finished);
-                                 completion = std::move(*finished);
-                               },
-                       }));
-  REQUIRE(pump_until(harness, [&] { return completion.has_value(); }));
+  const auto completion = harness.send_and_wait(conversation, "Run the tool");
 
   REQUIRE(completion);
   CHECK(completion->finish_reason == scry::FinishReason::tool_round_limit);

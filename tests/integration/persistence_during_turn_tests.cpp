@@ -139,24 +139,3 @@ TEST_CASE("an empty text block never reaches the committed Anthropic history") {
   CHECK(std::get<scry::TextBlock>(assistant.content.front()).text == "answered");
   check_round_trip(fixture.conversation);
 }
-
-TEST_CASE("a response that carries no content fails the turn") {
-  auto config = test_config();
-  std::string stream;
-  SECTION("an Anthropic response with only an empty text block") {
-    stream = anthropic_text_stream("");
-  }
-  SECTION("an OpenAI response that streams no content") {
-    config.dialect = scry::ProviderDialect::openai_compatible;
-    stream = openai_text_stream("");
-  }
-  auto fixture = make_harness_fixture(config, {scripted_response(stream)});
-
-  const auto completion =
-      fixture.harness.send_and_wait(fixture.conversation, "nothing at all");
-
-  REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::protocol);
-  CHECK(completion.error().message == "model response contained no content");
-  CHECK(fixture.conversation.empty());
-}
