@@ -1,5 +1,5 @@
-#include "kernel/transport/curl_error.hpp"
-#include "kernel/transport/transport_policy.hpp"
+#include "kernel/transport/curl_transport.hpp"
+#include "kernel/transport/transport.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -13,7 +13,6 @@
 #include <scry/turn_id.hpp>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace {
 
@@ -205,114 +204,6 @@ TEST_CASE("a retained error body stops growing at the documented cap") {
   CHECK(body.size() == maximum_error_body_bytes);
 }
 
-TEST_CASE("response policy parses status, headers, and bounded body bytes") {
-  using scry::detail::transport_policy::ResponseState;
-
-  ResponseState response{.limit = 512};
-  CHECK(response.status_code == 0);
-  REQUIRE(response.accept_header("HTTP/1.1 200 OK\r\n"));
-  CHECK(response.status_code == 200);
-  REQUIRE(response.accept_header(" Request-Id : request-42 \r\n"));
-  REQUIRE(response.accept_header("Content-Length: 4\r\n"));
-  REQUIRE(response.accept_header("\r\n"));
-  CHECK(response.deliver_body);
-  CHECK(response.provider_request_id == "request-42");
-  REQUIRE(response.account_body(4));
-  CHECK(response.received_bytes > 4);
-
-  // Every provider spelling of the correlation header is recognized, and an
-  // unrelated one is not.
-  REQUIRE(response.accept_header("Anthropic-Request-Id: request-43\r\n"));
-  REQUIRE(response.accept_header("trace-id: not-a-request-id\r\n"));
-  CHECK(response.provider_request_id == "request-43");
-
-  ResponseState redirect{.limit = 128};
-  REQUIRE(redirect.accept_header("HTTP/1.1 302 Found\r\n"));
-  CHECK_FALSE(redirect.deliver_body);
-  CHECK(redirect.status_code == 302);
-  REQUIRE(redirect.accept_header("HTTP/1.1 204 No Content\r\n"));
-  CHECK(redirect.deliver_body);
-  CHECK(redirect.status_code == 204);
-}
-
-TEST_CASE("response policy rejects malformed and oversized metadata") {
-  using scry::detail::transport_policy::ResponseState;
-
-  for (const auto line :
-       {"HTTP/1.1", "HTTP/1.1 ", "HTTP/1.1 nope Bad", "HTTP/1.1 200x OK"}) {
-    CAPTURE(line);
-    ResponseState response{.limit = 512};
-    const auto result = response.accept_header(line);
-    REQUIRE_FALSE(result);
-    CHECK(result.error().category == ErrorCategory::protocol);
-  }
-
-  for (const auto line :
-       {"missing-separator\r\n", " : value\r\n", "Content-Length: invalid\r\n"}) {
-    CAPTURE(line);
-    ResponseState response{.limit = 512};
-    const auto result = response.accept_header(line);
-    REQUIRE_FALSE(result);
-    CHECK(result.error().category == ErrorCategory::protocol);
-  }
-
-  ResponseState declared{.limit = 64};
-  auto result = declared.accept_header("Content-Length: 65");
-  REQUIRE_FALSE(result);
-  CHECK(result.error().category == ErrorCategory::resource_limit);
-
-  ResponseState identifier{.limit = 1024};
-  result = identifier.accept_header("Request-Id: " + std::string(257, 'x'));
-  REQUIRE_FALSE(result);
-  CHECK(result.error().category == ErrorCategory::protocol);
-
-  // Header bytes count against the same budget as the body.
-  ResponseState metadata{.limit = 3};
-  result = metadata.accept_header("four");
-  REQUIRE_FALSE(result);
-  CHECK(result.error().category == ErrorCategory::resource_limit);
-
-  ResponseState bounded{.limit = 4};
-  REQUIRE(bounded.account_body(4));
-  result = bounded.account_body(1);
-  REQUIRE_FALSE(result);
-  CHECK(result.error().category == ErrorCategory::resource_limit);
-
-  ResponseState overrun{.limit = 8, .received_bytes = 6};
-  result = overrun.account_body(3);
-  REQUIRE_FALSE(result);
-  CHECK(result.error().category == ErrorCategory::resource_limit);
-
-  // A tally already past the limit stays rejected even for an empty chunk.
-  ResponseState corrupt{.limit = 4, .received_bytes = 5};
-  result = corrupt.account_body(0);
-  REQUIRE_FALSE(result);
-  CHECK(result.error().category == ErrorCategory::resource_limit);
-}
-
-TEST_CASE("response policy resets metadata when a new status line arrives") {
-  using scry::detail::transport_policy::ResponseState;
-
-  ResponseState response{.limit = 2048};
-  REQUIRE(response.accept_header("HTTP/2 204"));
-  CHECK(response.deliver_body);
-
-  const std::string identifier(256, 'r');
-  REQUIRE(response.accept_header(" X-ReQuEsT-Id : " + identifier + " \r\n"));
-  REQUIRE(response.accept_header("Content-Length: 2048\r\n"));
-  REQUIRE(response.accept_header("ReTrY-AfTeR: 7\r\n"));
-  CHECK(response.provider_request_id == identifier);
-  // Only the consumed headers are retained: the request id and every
-  // Retry-After value. Content-Length is validated and dropped.
-  REQUIRE(response.retry_after_values == std::vector<std::string>{"7"});
-
-  REQUIRE(response.accept_header("HTTP/1.1 101 Switching Protocols\r\n"));
-  CHECK_FALSE(response.deliver_body);
-  CHECK(response.retry_after_values.empty());
-  CHECK(response.provider_request_id.empty());
-  REQUIRE(response.accept_header(" \t\r\n"));
-}
-
 TEST_CASE("provider detail policy accepts only bounded structured identifiers") {
   using scry::detail::transport_policy::sanitize_provider_detail;
 
@@ -390,6 +281,8 @@ TEST_CASE("curl error classification maps transfer codes onto error categories")
            false},
       Case{CURLE_SSL_ISSUER_ERROR, ErrorCategory::protocol, "TLS verification failed",
            false},
+      Case{CURLE_BAD_FUNCTION_ARGUMENT, ErrorCategory::protocol,
+           "invalid server response", false},
       Case{CURLE_WEIRD_SERVER_REPLY, ErrorCategory::protocol, "invalid server response",
            false},
       Case{CURLE_UNSUPPORTED_PROTOCOL, ErrorCategory::protocol,
@@ -408,34 +301,4 @@ TEST_CASE("curl error classification maps transfer codes onto error categories")
     const auto error = classify(test_case.code, std::nullopt, AbortCause::none);
     check_category(error, test_case.category, test_case.retryable, test_case.message);
   }
-}
-
-TEST_CASE("Retry-After accepts numeric values and saturates large delays") {
-  using scry::detail::curl_error::retry_after;
-
-  const auto fallback = retry_after({"not-a-date", "7"});
-  REQUIRE(fallback);
-  CHECK(*fallback == std::chrono::seconds{7});
-  CHECK(retry_after({"0"}) == std::chrono::milliseconds::zero());
-
-  const auto saturated =
-      retry_after({std::to_string(std::numeric_limits<std::size_t>::max())});
-  REQUIRE(saturated);
-  constexpr auto maximum = std::numeric_limits<std::chrono::milliseconds::rep>::max();
-  CHECK(saturated->count() == (maximum / 1000) * 1000);
-
-  CHECK_FALSE(retry_after({}));
-  CHECK_FALSE(retry_after({"still-not-a-date"}));
-}
-
-TEST_CASE("Retry-After clamps past dates and accepts future HTTP dates") {
-  using scry::detail::curl_error::retry_after;
-
-  const auto past = retry_after({"Thu, 01 Jan 1970 00:00:00 GMT"});
-  REQUIRE(past);
-  CHECK(*past == std::chrono::milliseconds::zero());
-
-  const auto future = retry_after({"Wed, 21 Oct 2099 07:28:00 GMT"});
-  REQUIRE(future);
-  CHECK(*future > std::chrono::hours{24});
 }

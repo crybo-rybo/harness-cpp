@@ -129,10 +129,7 @@ add_library(
     src/kernel/json_text.cpp
     src/kernel/retry.cpp
     src/kernel/sse.cpp
-    src/kernel/transport/curl_error.cpp
-    src/kernel/transport/curl_global.cpp
     src/kernel/transport/curl_transport.cpp
-    src/kernel/transport/transport_policy.cpp
 )
 target_compile_features(scry_kernel PRIVATE cxx_std_23)
 # In C++23 mode GCC rejects a reflection operator outright but accepts a P3394

@@ -12,18 +12,12 @@ namespace {
 
 using MillisecondsRep = std::chrono::milliseconds::rep;
 
-// A negative max_backoff is meaningless, and clamping it here keeps the two
-// places that cap a delay from disagreeing.
 [[nodiscard]] std::chrono::milliseconds
-bounded_backoff(const RetryPolicy& policy) noexcept {
-  return std::max(policy.max_backoff, std::chrono::milliseconds{0});
-}
-
-[[nodiscard]] std::chrono::milliseconds
-exponential_delay(const RetryPolicy& policy, std::uint32_t failed_attempt) noexcept {
+exponential_delay(const RetryPolicy& policy,
+                  const std::chrono::milliseconds max_backoff,
+                  const std::uint32_t failed_attempt) noexcept {
   constexpr auto rep_max = std::numeric_limits<MillisecondsRep>::max();
-  const auto initial = std::max(policy.initial_backoff.count(), MillisecondsRep{0});
-  auto value = initial;
+  auto value = std::max(policy.initial_backoff.count(), MillisecondsRep{0});
   for (std::uint32_t attempt = 1; attempt < failed_attempt; ++attempt) {
     if (value > rep_max / 2) {
       value = rep_max;
@@ -31,15 +25,14 @@ exponential_delay(const RetryPolicy& policy, std::uint32_t failed_attempt) noexc
     }
     value *= 2;
   }
-  return std::min(std::chrono::milliseconds{value}, bounded_backoff(policy));
+  return std::min(std::chrono::milliseconds{value}, max_backoff);
 }
 
 [[nodiscard]] MillisecondsRep saturating_round(const std::chrono::milliseconds base,
                                                const double factor) noexcept {
   constexpr auto rep_max = std::numeric_limits<MillisecondsRep>::max();
   const auto scaled = static_cast<double>(base.count()) * factor;
-  const auto upper_bound = static_cast<double>(rep_max);
-  if (!std::isfinite(scaled) || scaled >= upper_bound) {
+  if (!std::isfinite(scaled) || scaled >= static_cast<double>(rep_max)) {
     return rep_max;
   }
   return static_cast<MillisecondsRep>(std::llround(scaled));
@@ -72,18 +65,17 @@ std::chrono::milliseconds
 retry_delay(const RetryPolicy& policy, const std::uint32_t failed_attempt,
             const std::optional<std::chrono::milliseconds> retry_after,
             const double jitter_sample) noexcept {
-  const auto base =
-      exponential_delay(policy, std::max(failed_attempt, std::uint32_t{1}));
-  const auto bounded_sample = std::clamp(jitter_sample, -1.0, 1.0);
-  const auto bounded_ratio = std::clamp(policy.jitter_ratio, 0.0, 1.0);
-  const auto factor = 1.0 + (bounded_ratio * bounded_sample);
-  const auto jittered_count = saturating_round(base, factor);
+  const auto max_backoff = std::max(policy.max_backoff, std::chrono::milliseconds{0});
+  const auto base = exponential_delay(policy, max_backoff,
+                                      std::max(failed_attempt, std::uint32_t{1}));
+  const auto factor = 1.0 + (std::clamp(policy.jitter_ratio, 0.0, 1.0) *
+                             std::clamp(jitter_sample, -1.0, 1.0));
   auto delay = std::chrono::milliseconds{
-      std::max(jittered_count, std::chrono::milliseconds::rep{0})};
+      std::max(saturating_round(base, factor), MillisecondsRep{0})};
   if (retry_after) {
     delay = std::max(delay, std::max(*retry_after, std::chrono::milliseconds{0}));
   }
-  return std::min(delay, bounded_backoff(policy));
+  return std::min(delay, max_backoff);
 }
 
 } // namespace scry::detail
