@@ -1,8 +1,11 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <scry/config.hpp>
 #include <scry/error.hpp>
+#include <system_error>
+#include <utility>
 
 namespace scry::detail {
 
@@ -18,5 +21,20 @@ static_assert(minimum_queued_event_bytes_per_turn > terminal_event_reserve,
               "the per-turn queued-event minimum must exceed the terminal reserve");
 
 [[nodiscard]] Status validate_config(const Config& config);
+
+template <typename Value, typename Operation>
+[[nodiscard]] Result<Value> translate_worker_start_failure(Operation&& operation) {
+  try {
+    return Result<Value>{
+        std::in_place,
+        std::invoke(std::forward<Operation>(operation)),
+    };
+  } catch (const std::system_error&) {
+    return std::unexpected(Error{
+        .category = ErrorCategory::resource_limit,
+        .message = "Harness worker thread could not be started",
+    });
+  }
+}
 
 } // namespace scry::detail

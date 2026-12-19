@@ -2,36 +2,64 @@
 
 #include "core/model.hpp"
 
+#include <concepts>
+#include <functional>
 #include <memory>
 #include <scry/tool_registry.hpp>
+#include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace scry::detail {
 
+// Internal handler shape stored by ToolRegistry and invoked at dispatch time.
+// Borrowing the argument JSON lets reflected tools decode directly from the
+// call block's text without copying it, while dynamic handlers receive a copy
+// only when invoked.
+using DispatchedToolHandler = std::move_only_function<Result<scrydantic::Json>(
+    const ToolCallContext&, const scrydantic::Json&)>;
+
 struct RegisteredTool final {
   ToolDefinition definition{};
-  // Snapshots share registrations as const, and calling a UniqueFunction is
-  // non-const. Handlers only ever run on the host thread, inside update().
+  // Snapshots share registrations as const, and calling a
+  // move_only_function is non-const. Handlers only ever run on the host thread,
+  // inside update().
   mutable DispatchedToolHandler handler{};
 };
 
 // Registrations store one handler shape so dispatch has one call path. Dynamic
-// handlers are adapted here rather than at every call site, copying the
-// argument JSON only when invoked; an empty handler stays empty so registration
-// still rejects it.
-[[nodiscard]] DispatchedToolHandler to_dispatched_handler(ToolHandler handler);
-[[nodiscard]] DispatchedToolHandler
-to_dispatched_handler(ContextualToolHandler handler);
-
-// A reflected or pre-bound tool's handler in the registry's shape. Scrydantic
-// reports a failure without a category, and every reflected failure, whether
-// the handler's own or the codec's, is a tool failure here, so it becomes
-// ErrorCategory::tool with its host and model texts unchanged.
-[[nodiscard]] DispatchedToolHandler
-reflected_handler(scrydantic::ToolFunction<> handler);
-[[nodiscard]] DispatchedToolHandler
-reflected_handler(scrydantic::ToolFunction<ToolCallContext> handler);
+// handlers copy the argument JSON only when invoked; reflected failures (whether
+// the handler's own or the codec's) carry no category from Scrydantic and become
+// ErrorCategory::tool with host and model texts unchanged. Empty handlers stay
+// empty so registration rejects them.
+template <typename Handler>
+[[nodiscard]] DispatchedToolHandler adapt_handler(Handler handler) {
+  if (!handler) {
+    return {};
+  }
+  return DispatchedToolHandler{
+      [inner = std::move(handler)](
+          const ToolCallContext& context,
+          const scrydantic::Json& input) mutable -> Result<scrydantic::Json> {
+        if constexpr (std::same_as<Handler, ToolHandler>) {
+          return inner(input);
+        } else if constexpr (std::same_as<Handler, ContextualToolHandler>) {
+          return inner(context, input);
+        } else if constexpr (std::same_as<Handler, scrydantic::ToolFunction<>>) {
+          return inner(std::string_view{input.text})
+              .transform_error(
+                  [](scrydantic::Error error) { return tool_error(std::move(error)); });
+        } else if constexpr (std::same_as<Handler,
+                                          scrydantic::ToolFunction<ToolCallContext>>) {
+          return inner(context, std::string_view{input.text})
+              .transform_error(
+                  [](scrydantic::Error error) { return tool_error(std::move(error)); });
+        } else {
+          static_assert(false, "unsupported handler type for adapt_handler");
+        }
+      }};
+}
 
 using ToolRegistrationPtr = std::shared_ptr<const RegisteredTool>;
 using ToolSnapshot = std::vector<ToolRegistrationPtr>;
@@ -57,7 +85,7 @@ class ToolRegistry::Impl final {
 public:
   // Validates every entry, then inserts all of them or none: names must be
   // distinct from each other and from every registration already present.
-  [[nodiscard]] Status add(std::vector<detail::ToolEntry> entries);
+  [[nodiscard]] Status add(std::span<detail::RegisteredTool> entries);
   [[nodiscard]] detail::FrozenToolSnapshot snapshot();
   [[nodiscard]] const detail::ToolSnapshot& entries() const noexcept {
     return entries_;

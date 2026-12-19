@@ -61,26 +61,24 @@ dispatch_tool_handler(DispatchedToolHandler& handler, const ToolCallBlock& call,
                       const ToolCallContext& context,
                       const std::size_t max_result_bytes,
                       std::optional<Error>* const handler_error) {
-  Result<scrydantic::Json> invoked{};
-  try {
-    invoked = handler(context, call.arguments);
-  } catch (...) {
+  auto invoked = invoke_host_callable([&] { return handler(context, call.arguments); });
+  if (!invoked) {
     return error_result(call, handler_failed_message, max_result_bytes);
   }
-  if (!invoked) {
+  if (!*invoked) {
     // Only text the handler deliberately published travels on; `message` and any
     // exception text stay on the host side of the boundary.
     auto result = error_result(call,
-                               invoked.error().model_message.empty()
+                               invoked->error().model_message.empty()
                                    ? handler_failed_message
-                                   : std::string_view{invoked.error().model_message},
+                                   : std::string_view{invoked->error().model_message},
                                max_result_bytes);
     if (handler_error != nullptr) {
-      *handler_error = std::move(invoked.error());
+      *handler_error = std::move(invoked->error());
     }
     return result;
   }
-  return successful_result(call, *invoked, max_result_bytes);
+  return successful_result(call, **invoked, max_result_bytes);
 }
 
 } // namespace

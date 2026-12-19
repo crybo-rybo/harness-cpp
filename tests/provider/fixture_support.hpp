@@ -134,7 +134,7 @@ inline void start_anthropic_message(const detail::ProviderAdapter& adapter,
 // Decodes one Anthropic content block through the ProviderAdapter stream seam,
 // matching either an initial message_start block (`streaming_start = false`) or
 // a content_block_start block (`streaming_start = true`).
-[[nodiscard]] inline Result<std::optional<detail::ContentBlock>>
+[[nodiscard]] inline Result<std::optional<ContentBlock>>
 anthropic_content_via_stream(const detail::ProviderAdapter& adapter,
                              const std::string_view block_json,
                              const bool streaming_start) {
@@ -159,9 +159,9 @@ anthropic_content_via_stream(const detail::ProviderAdapter& adapter,
     return std::unexpected(std::move(decoded.error()));
   }
   if (state.response.content.empty()) {
-    return std::optional<detail::ContentBlock>{};
+    return std::optional<ContentBlock>{};
   }
-  return std::optional<detail::ContentBlock>{std::move(state.response.content.front())};
+  return std::optional<ContentBlock>{std::move(state.response.content.front())};
 }
 
 } // namespace scry::test_fixtures

@@ -5,7 +5,6 @@
 #include "kernel/transport/curl_transport.hpp"
 #include "runtime/config.hpp"
 #include "runtime/pump.hpp"
-#include "runtime/startup.hpp"
 #include "runtime/test_access.hpp"
 #include "runtime/tool_registry_impl.hpp"
 #include "runtime/turn_impl.hpp"
@@ -185,10 +184,10 @@ public:
                                     conversation->payload_bytes - text.size();
     auto tools = detail::ToolRegistryAccess::snapshot(tools_);
     auto cancelled = std::make_shared<std::atomic<bool>>(false);
-    auto messages = std::vector<detail::Message>{};
-    messages.push_back(detail::Message{
-        .role = detail::Role::user,
-        .content = {detail::TextBlock{.text = std::move(text)}},
+    auto messages = std::vector<Message>{};
+    messages.push_back(Message{
+        .role = Role::user,
+        .content = {TextBlock{.text = std::move(text)}},
     });
     auto route = std::make_shared<detail::TurnRoute>(
         turn_id, cancelled, commands_, conversation,
@@ -221,25 +220,6 @@ public:
     return route;
   }
 
-  [[nodiscard]] bool cancel(const TurnId turn_id) noexcept {
-    auto* const route = pump_.find_route(turn_id);
-    return route != nullptr && route->cancel();
-  }
-  [[nodiscard]] bool disconnect(const TurnId turn_id) noexcept {
-    auto* const route = pump_.find_route(turn_id);
-    return route != nullptr && route->disconnect();
-  }
-  [[nodiscard]] ToolRegistry& tools() noexcept { return tools_; }
-  [[nodiscard]] const ToolRegistry& tools() const noexcept { return tools_; }
-  [[nodiscard]] UpdateStats update(const UpdateOptions options) {
-    return pump_.update(options);
-  }
-  [[nodiscard]] bool updating() const noexcept { return pump_.updating(); }
-  [[nodiscard]] bool wait_for_event() {
-    return events_->wait_for_data(std::chrono::milliseconds{10});
-  }
-
-private:
   Config config_{};
   std::shared_ptr<detail::CommandQueue> commands_{};
   std::shared_ptr<detail::EventQueue> events_{};
@@ -293,24 +273,26 @@ bool Harness::cancel(const TurnId turn_id) noexcept {
   if (impl_ == nullptr) {
     return false;
   }
-  return impl_->cancel(turn_id);
+  auto* const route = impl_->pump_.find_route(turn_id);
+  return route != nullptr && route->cancel();
 }
 
 bool Harness::disconnect(const TurnId turn_id) noexcept {
   if (impl_ == nullptr) {
     return false;
   }
-  return impl_->disconnect(turn_id);
+  auto* const route = impl_->pump_.find_route(turn_id);
+  return route != nullptr && route->disconnect();
 }
 
 ToolRegistry& Harness::tools() noexcept {
   assert(impl_ != nullptr);
-  return impl_->tools();
+  return impl_->tools_;
 }
 
 const ToolRegistry& Harness::tools() const noexcept {
   assert(impl_ != nullptr);
-  return impl_->tools();
+  return impl_->tools_;
 }
 
 Result<Turn> Harness::send(Conversation& conversation, std::string user_message_text,
@@ -355,7 +337,7 @@ Result<Completion> Harness::send_and_wait_structured(Conversation& conversation,
 Result<Completion> Harness::wait_for_turn(Conversation& conversation,
                                           std::string user_message_text,
                                           std::optional<ResponseFormat> format) {
-  if (impl_ != nullptr && impl_->updating()) {
+  if (impl_ != nullptr && impl_->pump_.updating()) {
     return std::unexpected(
         detail::make_error(ErrorCategory::invalid_state,
                            "send_and_wait cannot run from inside an update callback"));
@@ -383,7 +365,7 @@ Result<Completion> Harness::wait_for_turn(Conversation& conversation,
     while (!outcome) {
       static_cast<void>(update());
       if (!outcome) {
-        static_cast<void>(impl_->wait_for_event());
+        static_cast<void>(impl_->events_->wait_for_data(std::chrono::milliseconds{10}));
       }
     }
   } catch (...) {
@@ -394,7 +376,7 @@ Result<Completion> Harness::wait_for_turn(Conversation& conversation,
 }
 
 UpdateStats Harness::update(const UpdateOptions options) {
-  return impl_ == nullptr ? UpdateStats{} : impl_->update(options);
+  return impl_ == nullptr ? UpdateStats{} : impl_->pump_.update(options);
 }
 
 namespace detail {

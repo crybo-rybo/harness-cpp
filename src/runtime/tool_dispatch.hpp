@@ -4,9 +4,12 @@
 #include "runtime/tool_registry_impl.hpp"
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <scry/error.hpp>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 namespace scry::detail {
 
@@ -15,6 +18,19 @@ namespace scry::detail {
 // model cannot tell the two apart.
 inline constexpr std::string_view handler_failed_message =
     "tool handler returned an error";
+
+// Invokes a host-supplied callable and swallows any escaping exception,
+// returning std::nullopt when it throws so exception details never cross back
+// to the model.
+template <typename Fn>
+[[nodiscard]] auto invoke_host_callable(Fn&& fn) noexcept
+    -> std::optional<std::invoke_result_t<Fn>> {
+  try {
+    return std::invoke(std::forward<Fn>(fn));
+  } catch (...) {
+    return std::nullopt;
+  }
+}
 
 // The model-visible error result for a call that produced no usable handler
 // value: a refusal, a failed handler, invalid handler JSON, or an unknown tool.

@@ -68,7 +68,7 @@ struct ConstExpectedHandler {
 // it.
 template <typename Args, typename Handler>
 [[nodiscard]] scry::detail::DispatchedToolHandler make_tool_handler(Handler&& handler) {
-  return scry::detail::reflected_handler(
+  return scry::detail::adapt_handler(
       scrydantic::bind_handler<Args, scry::ToolCallContext>(
           std::forward<Handler>(handler)));
 }
@@ -111,7 +111,7 @@ TEST_CASE("reflected result-encoding failures reach the model as the fixed text"
 
   const auto result = scry::detail::dispatch_tool(
       tools,
-      scry::detail::ToolCallBlock{
+      scry::ToolCallBlock{
           .id = "call-1",
           .name = "private_calculation",
           .arguments = {.text = R"({"nullable":null,"required":"value"})"},
@@ -218,8 +218,7 @@ TEST_CASE("reflected handlers may take the call context as a leading parameter")
 
   const auto contextual = scry::detail::dispatch_tool(
       *snapshot,
-      scry::detail::ToolCallBlock{
-          .id = "call-9", .name = "contextual", .arguments = arguments},
+      scry::ToolCallBlock{.id = "call-9", .name = "contextual", .arguments = arguments},
       scry::ToolCallContext{
           .turn_id = scry::TurnId{.value = 3},
           .call_id = "call-9",
@@ -235,9 +234,8 @@ TEST_CASE("reflected handlers may take the call context as a leading parameter")
 
   const auto plain = scry::detail::dispatch_tool(
       *snapshot,
-      scry::detail::ToolCallBlock{
-          .id = "call-10", .name = "plain", .arguments = arguments},
-      {}, 1024);
+      scry::ToolCallBlock{.id = "call-10", .name = "plain", .arguments = arguments}, {},
+      1024);
   REQUIRE(plain);
   CHECK(plain->result.text == R"({"label":""})");
 }
@@ -260,7 +258,7 @@ TEST_CASE("a dynamic tool forwards a Scrydantic decode failure with tool_error")
   std::optional<scry::Error> handler_error;
   const auto result =
       scry::detail::dispatch_tool(tools,
-                                  scry::detail::ToolCallBlock{
+                                  scry::ToolCallBlock{
                                       .id = "call-1",
                                       .name = "presence",
                                       .arguments = {.text = R"({"required":7})"},

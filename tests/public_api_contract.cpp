@@ -35,11 +35,19 @@ static_assert(std::is_move_assignable_v<scry::ToolRegistry>);
 static_assert(!std::is_copy_constructible_v<scry::ToolRegistry>);
 static_assert(!std::is_copy_assignable_v<scry::ToolRegistry>);
 static_assert(std::is_move_constructible_v<scry::Turn>);
+static_assert(std::is_move_assignable_v<scry::Turn>);
+static_assert(std::is_nothrow_move_constructible_v<scry::Turn>);
+static_assert(std::is_nothrow_move_assignable_v<scry::Turn>);
 static_assert(!std::is_copy_constructible_v<scry::Turn>);
+static_assert(!std::is_copy_assignable_v<scry::Turn>);
 static_assert(std::is_move_constructible_v<scry::Harness>);
 static_assert(!std::is_copy_constructible_v<scry::Harness>);
 static_assert(std::is_move_constructible_v<scry::UniqueFunction<void()>>);
 static_assert(!std::is_copy_constructible_v<scry::UniqueFunction<void()>>);
+static_assert(std::is_move_constructible_v<scry::ToolHandler>);
+static_assert(!std::is_copy_constructible_v<scry::ToolHandler>);
+static_assert(std::is_move_constructible_v<scry::ContextualToolHandler>);
+static_assert(!std::is_copy_constructible_v<scry::ContextualToolHandler>);
 
 // Callbacks are move-only and every member is optional, so a default-constructed
 // TurnCallbacks is a valid "observe nothing" turn.
@@ -181,6 +189,14 @@ static_assert(requires(scry::Harness& harness, scry::Conversation& conversation)
 
 namespace {
 
+struct LvalueSink {
+  void operator()(std::string_view) & {}
+};
+static_assert(std::is_constructible_v<scry::TextDeltaCallback, LvalueSink>);
+static_assert(requires(scry::TurnCallbacks& callbacks) {
+  callbacks.on_finished.reset();
+});
+
 bool move_only_callback_works() {
   bool callback_ran = false;
   scry::UniqueFunction<void()> source{[owned = std::make_unique<int>(7),
@@ -273,6 +289,60 @@ bool null_pointer_callables_are_empty() {
   return static_cast<bool>(live_function) && live_function() == 7;
 }
 
+bool moved_from_turn_handle_is_inert() {
+  auto harness = scry::Harness::create(scry::Config{
+      .base_url = "http://127.0.0.1:1",
+      .api_key = "test-key",
+      .model = "test-model",
+  });
+  auto conversation = scry::Conversation::create();
+  if (!harness || !conversation) {
+    return false;
+  }
+  auto turn = harness->send(*conversation, "hello");
+  if (!turn) {
+    return false;
+  }
+  const auto original_id = turn->id();
+  if (!original_id) {
+    return false;
+  }
+
+  scry::Turn moved{std::move(*turn)};
+  // NOLINTNEXTLINE(bugprone-use-after-move)
+  if (turn->id() || !turn->finished() || turn->cancel() || turn->disconnect()) {
+    return false;
+  }
+  if (moved.id() != original_id) {
+    return false;
+  }
+
+  // Self-move assignment leaves the live handle intact; move-assigning into a
+  // second handle transfers ownership and leaves the source inert.
+  auto& self = moved;
+  moved = std::move(self);
+  if (moved.id() != original_id) {
+    return false;
+  }
+
+  auto other_conversation = scry::Conversation::create();
+  if (!other_conversation) {
+    return false;
+  }
+  auto second = harness->send(*other_conversation, "world");
+  if (!second) {
+    return false;
+  }
+  const auto second_id = second->id();
+  moved = std::move(*second);
+  // NOLINTNEXTLINE(bugprone-use-after-move)
+  if (second->id() || !second->finished() || second->cancel() || second->disconnect()) {
+    return false;
+  }
+  return moved.id() == second_id && moved.disconnect() && !moved.disconnect() &&
+         moved.cancel();
+}
+
 } // namespace
 
 int main() {
@@ -346,6 +416,7 @@ int main() {
       &move_only_callback_works,
       &nonvoid_callable_in_void_signature_works,
       &null_pointer_callables_are_empty,
+      &moved_from_turn_handle_is_inert,
   };
   if (!std::ranges::all_of(runtime_checks, [](const auto check) { return check(); })) {
     return 1;

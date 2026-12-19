@@ -409,10 +409,6 @@ public:
 private:
   class Impl;
 
-  // Validates every entry, against each other and against the registry, then
-  // inserts them all; a failure inserts none.
-  [[nodiscard]] Status add_all(std::vector<detail::ToolEntry> entries);
-
   std::unique_ptr<Impl> impl_;
 
   friend class detail::ToolRegistryAccess;

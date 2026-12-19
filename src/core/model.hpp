@@ -14,16 +14,6 @@
 
 namespace scry::detail {
 
-// The neutral message model is the public scry::Message family, aliased here so
-// adapters, persistence, and the pump can spell it in the detail namespace while
-// hosts see exactly the types the runtime commits.
-using Role = ::scry::Role;
-using TextBlock = ::scry::TextBlock;
-using ToolCallBlock = ::scry::ToolCallBlock;
-using ToolResultBlock = ::scry::ToolResultBlock;
-using ContentBlock = ::scry::ContentBlock;
-using Message = ::scry::Message;
-
 // Immutable collections shared across threads and turns. One shared pointer
 // covers the whole vector rather than each element, so handing a snapshot to
 // another turn costs a refcount bump instead of copying every message.
@@ -56,9 +46,6 @@ struct ModelRequest {
     return (history ? history->size() : 0U) + messages.size();
   }
 };
-
-using ::scry::FinishReason;
-using ::scry::Usage;
 
 struct ModelResponse {
   std::vector<ContentBlock> content{};

@@ -8,10 +8,10 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <scry/config.hpp>
-#include <scry/unique_function.hpp>
 #include <stop_token>
 #include <string_view>
 #include <vector>
@@ -25,9 +25,9 @@ namespace scry::detail {
 // wait_until without stop or cancellation re-checks now() and keeps waiting
 // until now() >= deadline, so a fake wait_until must advance the clock.
 struct WorkerTimeSource {
-  UniqueFunction<MachineTimePoint()> now{};
-  UniqueFunction<std::optional<WorkerCommand>(CommandQueue&, const std::stop_token&,
-                                              MachineTimePoint)>
+  std::move_only_function<MachineTimePoint()> now{};
+  std::move_only_function<std::optional<WorkerCommand>(
+      CommandQueue&, const std::stop_token&, MachineTimePoint)>
       wait_until{};
 };
 
