@@ -259,7 +259,12 @@ void PumpState::apply_terminal(TurnRoute& route, WorkerEvent& event) {
               },
       };
     } else {
-      commit_completion(route, *completion);
+      // The callback needs only the final assistant text and answer, so capture
+      // them before the transcript moves into the Conversation rather than
+      // retaining a second copy of it.
+      completion->text = completion_text(*completion);
+      completion->structured = completion_answer(*completion);
+      append_history(*route.conversation_, std::move(completion->transcript));
     }
   }
   if (std::holds_alternative<CompletionEvent>(event) ||
@@ -286,15 +291,6 @@ bool PumpState::conversation_limit_exceeded(
     remaining -= bytes;
   }
   return false;
-}
-
-void PumpState::commit_completion(TurnRoute& route, CompletionEvent& event) {
-  // The callback needs only the final assistant text and answer, so capture them
-  // before the transcript moves into the Conversation rather than retaining a
-  // second copy of it.
-  event.text = completion_text(event);
-  event.structured = completion_answer(event);
-  append_history(*route.conversation_, std::move(event.transcript));
 }
 
 bool PumpState::deliver_one(std::size_t& callbacks_delivered) {

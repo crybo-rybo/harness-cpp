@@ -1,6 +1,7 @@
 #include "machine_test_support.hpp"
 
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <type_traits>
@@ -9,23 +10,92 @@
 using namespace std::chrono_literals;
 using namespace scry::detail::machine_test;
 
-static_assert(std::is_move_constructible_v<MachineEvent>);
-static_assert(std::is_move_constructible_v<MachineCommand>);
+static_assert(std::is_move_constructible_v<MachineAction>);
+static_assert(std::is_move_constructible_v<WorkerEvent>);
 
 namespace {
 
-// Applies each event to a fresh machine that setup puts in the phase under test.
+enum class TransitionOp : std::uint8_t {
+  begin,
+  text_delta,
+  semantic_output,
+  model_completed,
+  attempt_failed,
+  retry_wake,
+  tool_result,
+  tool_failure,
+  answer_accepted,
+  cancel,
+};
+
+constexpr std::array all_ops{
+    TransitionOp::begin,           TransitionOp::text_delta,
+    TransitionOp::semantic_output, TransitionOp::model_completed,
+    TransitionOp::attempt_failed,  TransitionOp::retry_wake,
+    TransitionOp::tool_result,     TransitionOp::tool_failure,
+    TransitionOp::answer_accepted, TransitionOp::cancel,
+};
+
+[[nodiscard]] bool invoke_op(TurnMachine& machine, const TransitionOp op) {
+  switch (op) {
+  case TransitionOp::begin:
+    return machine.begin(at(0ms)).has_value();
+  case TransitionOp::text_delta:
+    return machine.on_text_delta("delta").has_value();
+  case TransitionOp::semantic_output:
+    machine.on_semantic_output();
+    return false;
+  case TransitionOp::model_completed:
+    return machine.on_model_completed(text_response()).has_value();
+  case TransitionOp::attempt_failed:
+    return machine.on_attempt_failed(error(scry::ErrorCategory::protocol), at(0ms))
+        .has_value();
+  case TransitionOp::retry_wake:
+    return machine.on_retry_wake(at(100ms)).has_value();
+  case TransitionOp::tool_result:
+    return machine.on_tool_result(tool_result("call-1", "{}"), at(0ms)).has_value();
+  case TransitionOp::tool_failure:
+    return machine.on_tool_failure(error(scry::ErrorCategory::resource_limit))
+        .has_value();
+  case TransitionOp::answer_accepted:
+    return machine.on_answer_accepted("call-1").has_value();
+  case TransitionOp::cancel:
+    return machine.cancel().has_value();
+  }
+  return false;
+}
+
+template <std::size_t N>
+[[nodiscard]] std::vector<TransitionOp>
+ops_except(const std::array<TransitionOp, N>& allowed) {
+  std::vector<TransitionOp> disallowed;
+  for (const auto op : all_ops) {
+    bool is_allowed = false;
+    for (const auto candidate : allowed) {
+      if (op == candidate) {
+        is_allowed = true;
+        break;
+      }
+    }
+    if (!is_allowed) {
+      disallowed.push_back(op);
+    }
+  }
+  return disallowed;
+}
+
+// Applies each disallowed operation to a fresh machine that setup puts in the
+// phase under test.
 template <typename Setup>
-void check_illegal_transitions(std::vector<MachineEvent> events, const Setup setup) {
-  for (auto& event : events) {
-    INFO("event index " << event.index());
+void check_illegal_transitions(const std::vector<TransitionOp>& ops,
+                               const Setup setup) {
+  for (const auto op : ops) {
+    INFO("operation " << static_cast<int>(op));
     auto machine = make_machine();
     setup(machine);
     const auto original_phase = machine.phase();
     const auto original_attempts = machine.attempt_count();
-    const auto result = machine.apply(std::move(event));
-    CHECK(result.status == TransitionStatus::event_not_allowed);
-    CHECK(result.commands.empty());
+    CHECK_FALSE(invoke_op(machine, op));
     CHECK(machine.phase() == original_phase);
     CHECK(machine.attempt_count() == original_attempts);
   }
@@ -39,8 +109,8 @@ TEST_CASE("queued turn issues its first model attempt") {
   CHECK(machine.phase() == MachinePhase::queued);
   CHECK(machine.attempt_count() == 0);
 
-  const auto result = machine.apply(BeginTurn{.observed_at = at(250ms)});
-  const auto& command = only_command<IssueModelRequest>(result);
+  const auto action = machine.begin(at(250ms));
+  const auto& command = expect_action<IssueModelRequest>(action);
 
   CHECK(command.turn_id == turn_id);
   CHECK(command.request->system_prompt == "Be concise.");
@@ -58,8 +128,8 @@ TEST_CASE("non-streaming completion emits one transactional commit intent") {
       .usage = {.input_tokens = 4, .output_tokens = 2},
       .provider_request_id = "provider-id",
   };
-  const auto result = machine.apply(ModelCompleted{.response = std::move(response)});
-  const auto& command = only_command<CommitCompletion>(result);
+  const auto action = machine.on_model_completed(std::move(response));
+  const auto& command = expect_action<CompletionEvent>(action);
 
   CHECK(command.turn_id == turn_id);
   CHECK(command.attempt_count == 1);
@@ -87,8 +157,8 @@ TEST_CASE("empty text blocks are dropped before the exchange is committed") {
       .content = {TextBlock{.text = ""}, TextBlock{.text = "hi"}},
       .finish_reason = FinishReason::completed,
   };
-  const auto result = machine.apply(ModelCompleted{.response = std::move(response)});
-  const auto& command = only_command<CommitCompletion>(result);
+  const auto action = machine.on_model_completed(std::move(response));
+  const auto& command = expect_action<CompletionEvent>(action);
 
   // The transcript opens with the turn's user message.
   REQUIRE(command.transcript.size() == 2);
@@ -111,8 +181,8 @@ TEST_CASE("a response carrying no content fails the turn instead of committing")
       .content = std::move(content),
       .finish_reason = FinishReason::completed,
   };
-  const auto result = machine.apply(ModelCompleted{.response = std::move(response)});
-  const auto& error = only_command<PublishError>(result).error;
+  const auto action = machine.on_model_completed(std::move(response));
+  const auto& error = expect_action<ErrorEvent>(action).error;
 
   CHECK(error.category == scry::ErrorCategory::protocol);
   CHECK(error.message == "model response contained no content");
@@ -123,29 +193,23 @@ TEST_CASE("a tool round starts without the response's empty text block") {
   auto machine = make_machine();
   begin(machine);
 
-  const auto published = machine.apply(ModelCompleted{
-      .response = tool_response({TextBlock{.text = ""}, tool_call("call-1", "lookup")}),
-  });
-  CHECK(only_command<PublishToolCall>(published).call.id == "call-1");
+  const auto published = machine.on_model_completed(
+      tool_response({TextBlock{.text = ""}, tool_call("call-1", "lookup")}));
+  CHECK(only_tool_call(published).call.id == "call-1");
 
-  const auto issued = machine.apply(ToolResultReady{
-      .result =
-          {
-              .tool_call_id = "call-1",
-              .result = scrydantic::Json{.text = R"({"ok":true})"},
-          },
-      .observed_at = at(1ms),
-  });
-  only_command<IssueModelRequest>(issued);
+  const auto issued = machine.on_tool_result(
+      {
+          .tool_call_id = "call-1",
+          .result = scrydantic::Json{.text = R"({"ok":true})"},
+      },
+      at(1ms));
+  static_cast<void>(expect_action<IssueModelRequest>(issued));
 
-  const auto completed = machine.apply(ModelCompleted{
-      .response =
-          {
-              .content = {TextBlock{.text = "done"}},
-              .finish_reason = FinishReason::completed,
-          },
+  const auto completed = machine.on_model_completed({
+      .content = {TextBlock{.text = "done"}},
+      .finish_reason = FinishReason::completed,
   });
-  const auto& commit = only_command<CommitCompletion>(completed);
+  const auto& commit = expect_action<CompletionEvent>(completed);
 
   // user, assistant tool round, tool results, final assistant.
   REQUIRE(commit.transcript.size() == 4);
@@ -160,27 +224,26 @@ TEST_CASE("terminal transitions release the model request snapshot") {
   auto model_request = request();
   model_request.history = history;
   TurnMachine machine{turn_id, std::move(model_request), retry_policy(), tool_policy()};
-  auto issued = machine.apply(BeginTurn{});
-  issued.commands.clear();
+  auto issued = machine.begin(at(0ms));
+  issued.reset();
   REQUIRE(history.use_count() == 2);
 
   SECTION("completion") {
-    const auto completed = machine.apply(ModelCompleted{.response = text_response()});
-    only_command<CommitCompletion>(completed);
+    const auto completed = machine.on_model_completed(text_response());
+    static_cast<void>(expect_action<CompletionEvent>(completed));
     CHECK(history.use_count() == 1);
   }
 
   SECTION("failure") {
-    const auto failed = machine.apply(AttemptFailed{
-        .error = error(scry::ErrorCategory::protocol),
-    });
-    only_command<PublishError>(failed);
+    const auto failed =
+        machine.on_attempt_failed(error(scry::ErrorCategory::protocol), at(0ms));
+    static_cast<void>(expect_action<ErrorEvent>(failed));
     CHECK(history.use_count() == 1);
   }
 
   SECTION("cancellation") {
-    const auto cancelled = machine.apply(CancelTurn{});
-    only_command<PublishCancelled>(cancelled);
+    const auto cancelled = machine.cancel();
+    static_cast<void>(expect_action<CancelledEvent>(cancelled));
     CHECK(history.use_count() == 1);
   }
 }
@@ -189,39 +252,37 @@ TEST_CASE("text deltas enter streaming and preserve attempt correlation") {
   auto machine = make_machine();
   begin(machine);
 
-  const auto first = machine.apply(ModelTextDelta{.text = "hel"});
-  const auto& first_command = only_command<PublishTextDelta>(first);
-  CHECK(first_command.text == "hel");
-  CHECK(first_command.attempt == 1);
+  const auto first = machine.on_text_delta("hel");
+  REQUIRE(first);
+  CHECK(first->turn_id == turn_id);
+  CHECK(first->text == "hel");
+  CHECK(machine.attempt_count() == 1);
   CHECK(machine.phase() == MachinePhase::streaming);
 
-  const auto second = machine.apply(ModelTextDelta{.text = "lo"});
-  const auto& second_command = only_command<PublishTextDelta>(second);
-  CHECK(second_command.text == "lo");
-  CHECK(second_command.attempt == 1);
+  const auto second = machine.on_text_delta("lo");
+  REQUIRE(second);
+  CHECK(second->turn_id == turn_id);
+  CHECK(second->text == "lo");
+  CHECK(machine.attempt_count() == 1);
 
-  const auto completed = machine.apply(ModelCompleted{.response = text_response()});
-  only_command<CommitCompletion>(completed);
+  const auto completed = machine.on_model_completed(text_response());
+  static_cast<void>(expect_action<CompletionEvent>(completed));
 }
 
 TEST_CASE("transient pre-output failure schedules a deterministic retry") {
   auto machine = make_machine();
   begin(machine, 1s);
 
-  const auto failed = machine.apply(AttemptFailed{
-      .error = error(scry::ErrorCategory::rate_limit),
-      .observed_at = at(1100ms),
-      .retry_after = 400ms,
-      .jitter_sample = 1.0,
-  });
-  const auto& schedule = only_command<ScheduleRetryWake>(failed);
+  const auto failed = machine.on_attempt_failed(error(scry::ErrorCategory::rate_limit),
+                                                at(1100ms), 400ms, 1.0);
+  const auto& schedule = expect_action<ScheduleRetryWake>(failed);
 
   CHECK(schedule.deadline == at(1500ms));
   CHECK(machine.phase() == MachinePhase::retry_wait);
   CHECK(machine.attempt_count() == 1);
 
-  const auto wake = machine.apply(RetryWake{.observed_at = at(1500ms)});
-  only_command<IssueModelRequest>(wake);
+  const auto wake = machine.on_retry_wake(at(1500ms));
+  static_cast<void>(expect_action<IssueModelRequest>(wake));
   CHECK(machine.attempt_count() == 2);
   CHECK(machine.phase() == MachinePhase::awaiting_model);
 }
@@ -233,18 +294,16 @@ TEST_CASE("retry deadlines saturate at the steady clock maximum") {
   policy.max_elapsed = 100ms;
   auto machine = make_machine(policy);
   const auto started = MachineTimePoint::max() - 5ms;
-  const auto begun = machine.apply(BeginTurn{.observed_at = started});
-  only_command<IssueModelRequest>(begun);
+  const auto begun = machine.begin(started);
+  static_cast<void>(expect_action<IssueModelRequest>(begun));
 
-  const auto failed = machine.apply(AttemptFailed{
-      .error = error(scry::ErrorCategory::network),
-      .observed_at = started,
-  });
-  const auto& schedule = only_command<ScheduleRetryWake>(failed);
+  const auto failed =
+      machine.on_attempt_failed(error(scry::ErrorCategory::network), started);
+  const auto& schedule = expect_action<ScheduleRetryWake>(failed);
   CHECK(schedule.deadline == MachineTimePoint::max());
 
-  const auto wake = machine.apply(RetryWake{.observed_at = schedule.deadline});
-  only_command<IssueModelRequest>(wake);
+  const auto wake = machine.on_retry_wake(schedule.deadline);
+  static_cast<void>(expect_action<IssueModelRequest>(wake));
   CHECK(machine.attempt_count() == 2);
 }
 
@@ -258,15 +317,13 @@ TEST_CASE("retry durations larger than the steady clock range saturate") {
   auto machine = make_machine(policy);
   begin(machine);
 
-  const auto failed = machine.apply(AttemptFailed{
-      .error = error(scry::ErrorCategory::network),
-      .observed_at = MachineTimePoint{},
-  });
-  const auto& schedule = only_command<ScheduleRetryWake>(failed);
+  const auto failed = machine.on_attempt_failed(error(scry::ErrorCategory::network),
+                                                MachineTimePoint{});
+  const auto& schedule = expect_action<ScheduleRetryWake>(failed);
   CHECK(schedule.deadline == MachineTimePoint::max());
 
-  const auto wake = machine.apply(RetryWake{.observed_at = schedule.deadline});
-  only_command<IssueModelRequest>(wake);
+  const auto wake = machine.on_retry_wake(schedule.deadline);
+  static_cast<void>(expect_action<IssueModelRequest>(wake));
   CHECK(machine.attempt_count() == 2);
 }
 
@@ -276,22 +333,16 @@ TEST_CASE("machine integrates exponential backoff and injected jitter") {
   auto machine = make_machine(policy);
   begin(machine);
 
-  const auto first_failure = machine.apply(AttemptFailed{
-      .error = error(scry::ErrorCategory::network),
-      .observed_at = at(0ms),
-      .jitter_sample = 1.0,
-  });
-  const auto& first_schedule = only_command<ScheduleRetryWake>(first_failure);
+  const auto first_failure = machine.on_attempt_failed(
+      error(scry::ErrorCategory::network), at(0ms), std::nullopt, 1.0);
+  const auto& first_schedule = expect_action<ScheduleRetryWake>(first_failure);
   CHECK(first_schedule.deadline == at(150ms));
 
-  const auto first_wake = machine.apply(RetryWake{.observed_at = at(150ms)});
-  only_command<IssueModelRequest>(first_wake);
-  const auto second_failure = machine.apply(AttemptFailed{
-      .error = error(scry::ErrorCategory::network),
-      .observed_at = at(200ms),
-      .jitter_sample = -1.0,
-  });
-  const auto& second_schedule = only_command<ScheduleRetryWake>(second_failure);
+  const auto first_wake = machine.on_retry_wake(at(150ms));
+  static_cast<void>(expect_action<IssueModelRequest>(first_wake));
+  const auto second_failure = machine.on_attempt_failed(
+      error(scry::ErrorCategory::network), at(200ms), std::nullopt, -1.0);
+  const auto& second_schedule = expect_action<ScheduleRetryWake>(second_failure);
   CHECK(second_schedule.deadline == at(300ms));
 }
 
@@ -301,19 +352,14 @@ TEST_CASE("attempt cap publishes the last retryable error") {
   auto machine = make_machine(policy);
   begin(machine);
 
-  auto failed = machine.apply(AttemptFailed{
-      .error = error(scry::ErrorCategory::network),
-      .observed_at = at(0ms),
-  });
-  const auto deadline = only_command<ScheduleRetryWake>(failed).deadline;
-  auto wake = machine.apply(RetryWake{.observed_at = deadline});
-  only_command<IssueModelRequest>(wake);
+  auto failed = machine.on_attempt_failed(error(scry::ErrorCategory::network), at(0ms));
+  const auto deadline = expect_action<ScheduleRetryWake>(failed).deadline;
+  auto wake = machine.on_retry_wake(deadline);
+  static_cast<void>(expect_action<IssueModelRequest>(wake));
 
-  failed = machine.apply(AttemptFailed{
-      .error = error(scry::ErrorCategory::network, "second failure"),
-      .observed_at = at(200ms),
-  });
-  const auto& terminal = only_command<PublishError>(failed);
+  failed = machine.on_attempt_failed(
+      error(scry::ErrorCategory::network, "second failure"), at(200ms));
+  const auto& terminal = expect_action<ErrorEvent>(failed);
   CHECK(terminal.error.message == "second failure");
   CHECK(terminal.error.retryable);
   CHECK(terminal.error.attempt == 2);
@@ -329,49 +375,39 @@ TEST_CASE("elapsed retry cap rejects waits beyond the deadline") {
   SECTION("failure arrives after the elapsed deadline") {
     auto machine = make_machine(policy);
     begin(machine);
-    const auto failed = machine.apply(AttemptFailed{
-        .error = error(scry::ErrorCategory::network),
-        .observed_at = at(1001ms),
-    });
-    only_command<PublishError>(failed);
+    const auto failed =
+        machine.on_attempt_failed(error(scry::ErrorCategory::network), at(1001ms));
+    static_cast<void>(expect_action<ErrorEvent>(failed));
   }
 
   SECTION("computed wake would cross the elapsed deadline") {
     auto machine = make_machine(policy);
     begin(machine);
-    const auto failed = machine.apply(AttemptFailed{
-        .error = error(scry::ErrorCategory::network),
-        .observed_at = at(900ms),
-    });
-    only_command<PublishError>(failed);
+    const auto failed =
+        machine.on_attempt_failed(error(scry::ErrorCategory::network), at(900ms));
+    static_cast<void>(expect_action<ErrorEvent>(failed));
   }
 
   SECTION("delayed wake does not start an attempt after the deadline") {
     auto machine = make_machine(policy);
     begin(machine);
-    const auto failed = machine.apply(AttemptFailed{
-        .error = error(scry::ErrorCategory::network),
-        .observed_at = at(0ms),
-    });
-    only_command<ScheduleRetryWake>(failed);
-    const auto wake = machine.apply(RetryWake{.observed_at = at(1001ms)});
-    only_command<PublishError>(wake);
+    const auto failed =
+        machine.on_attempt_failed(error(scry::ErrorCategory::network), at(0ms));
+    static_cast<void>(expect_action<ScheduleRetryWake>(failed));
+    const auto wake = machine.on_retry_wake(at(1001ms));
+    static_cast<void>(expect_action<ErrorEvent>(wake));
   }
 }
 
 TEST_CASE("semantic output prevents automatic retry") {
   auto machine = make_machine();
   begin(machine);
-  const auto observed = machine.apply(ModelSemanticOutput{});
-  CHECK(observed.status == TransitionStatus::applied);
-  CHECK(observed.commands.empty());
+  machine.on_semantic_output();
   CHECK(machine.phase() == MachinePhase::streaming);
 
-  const auto failed = machine.apply(AttemptFailed{
-      .error = error(scry::ErrorCategory::network),
-      .observed_at = at(1ms),
-  });
-  const auto& command = only_command<PublishError>(failed);
+  const auto failed =
+      machine.on_attempt_failed(error(scry::ErrorCategory::network), at(1ms));
+  const auto& command = expect_action<ErrorEvent>(failed);
 
   CHECK(command.error.retryable);
   CHECK(command.error.attempt == 1);
@@ -382,9 +418,7 @@ TEST_CASE("repeated semantic output remains in streaming") {
   auto machine = make_machine();
   enter_streaming(machine);
 
-  const auto observed = machine.apply(ModelSemanticOutput{});
-  CHECK(observed.status == TransitionStatus::applied);
-  CHECK(observed.commands.empty());
+  machine.on_semantic_output();
   CHECK(machine.phase() == MachinePhase::streaming);
 }
 
@@ -401,11 +435,8 @@ TEST_CASE("non-retryable categories terminate without a wake") {
   for (const auto category : categories) {
     auto machine = make_machine();
     begin(machine);
-    const auto failed = machine.apply(AttemptFailed{
-        .error = error(category),
-        .observed_at = at(1ms),
-    });
-    const auto& command = only_command<PublishError>(failed);
+    const auto failed = machine.on_attempt_failed(error(category), at(1ms));
+    const auto& command = expect_action<ErrorEvent>(failed);
     CHECK(command.error.category == category);
     CHECK_FALSE(command.error.retryable);
     CHECK(machine.phase() == MachinePhase::terminal);
@@ -416,12 +447,10 @@ TEST_CASE("transport cancellation maps to the cancelled terminal channel") {
   auto machine = make_machine();
   begin(machine);
 
-  const auto failed = machine.apply(AttemptFailed{
-      .error = error(scry::ErrorCategory::cancelled),
-      .observed_at = at(1ms),
-  });
+  const auto failed =
+      machine.on_attempt_failed(error(scry::ErrorCategory::cancelled), at(1ms));
 
-  CHECK(only_command<PublishCancelled>(failed).turn_id == turn_id);
+  CHECK(expect_action<CancelledEvent>(failed).turn_id == turn_id);
   CHECK(machine.phase() == MachinePhase::terminal);
 }
 
@@ -429,11 +458,9 @@ TEST_CASE("error commands carry stable turn and attempt correlation") {
   auto machine = make_machine();
   begin(machine);
 
-  const auto failed = machine.apply(AttemptFailed{
-      .error = error(scry::ErrorCategory::authentication, "denied"),
-      .observed_at = at(25ms),
-  });
-  const auto& output = only_command<PublishError>(failed).error;
+  const auto failed = machine.on_attempt_failed(
+      error(scry::ErrorCategory::authentication, "denied"), at(25ms));
+  const auto& output = expect_action<ErrorEvent>(failed).error;
 
   CHECK(output.category == scry::ErrorCategory::authentication);
   CHECK(output.message == "denied");
@@ -446,69 +473,71 @@ TEST_CASE("error commands carry stable turn and attempt correlation") {
 TEST_CASE("cancellation terminates every live phase without I/O") {
   SECTION("queued") {
     auto machine = make_machine();
-    const auto result = machine.apply(CancelTurn{});
-    CHECK(only_command<PublishCancelled>(result).turn_id == turn_id);
+    const auto action = machine.cancel();
+    CHECK(expect_action<CancelledEvent>(action).turn_id == turn_id);
     CHECK(machine.attempt_count() == 0);
   }
 
   SECTION("awaiting model") {
     auto machine = make_machine();
     begin(machine);
-    const auto result = machine.apply(CancelTurn{});
-    only_command<PublishCancelled>(result);
+    static_cast<void>(expect_action<CancelledEvent>(machine.cancel()));
   }
 
   SECTION("streaming") {
     auto machine = make_machine();
     enter_streaming(machine);
-    const auto result = machine.apply(CancelTurn{});
-    only_command<PublishCancelled>(result);
+    static_cast<void>(expect_action<CancelledEvent>(machine.cancel()));
   }
 
   SECTION("retry wait") {
     auto machine = make_machine();
     enter_retry_wait(machine);
-    const auto result = machine.apply(CancelTurn{});
-    only_command<PublishCancelled>(result);
+    static_cast<void>(expect_action<CancelledEvent>(machine.cancel()));
   }
 
   SECTION("awaiting tool") {
     auto machine = make_machine();
     enter_awaiting_tool(machine);
-    const auto result = machine.apply(CancelTurn{});
-    only_command<PublishCancelled>(result);
+    static_cast<void>(expect_action<CancelledEvent>(machine.cancel()));
   }
 }
 
 TEST_CASE("request phases reject illegal transitions without mutation") {
   SECTION("queued accepts only begin or cancel") {
-    check_illegal_transitions(events_except<BeginTurn, CancelTurn>(),
-                              [](TurnMachine&) {});
+    check_illegal_transitions(
+        ops_except(std::array{TransitionOp::begin, TransitionOp::cancel}),
+        [](TurnMachine&) {});
   }
 
   SECTION("awaiting model rejects begin, wake, and tool result") {
     check_illegal_transitions(
-        events_except<ModelTextDelta, ModelSemanticOutput, ModelCompleted,
-                      AttemptFailed, CancelTurn>(),
+        ops_except(std::array{TransitionOp::text_delta, TransitionOp::semantic_output,
+                              TransitionOp::model_completed,
+                              TransitionOp::attempt_failed, TransitionOp::cancel}),
         [](TurnMachine& machine) { begin(machine); });
   }
 
   SECTION("streaming rejects begin, wake, and tool result") {
     check_illegal_transitions(
-        events_except<ModelTextDelta, ModelSemanticOutput, ModelCompleted,
-                      AttemptFailed, CancelTurn>(),
+        ops_except(std::array{TransitionOp::text_delta, TransitionOp::semantic_output,
+                              TransitionOp::model_completed,
+                              TransitionOp::attempt_failed, TransitionOp::cancel}),
         enter_streaming);
   }
 }
 
 TEST_CASE("waiting phases reject illegal transitions without mutation") {
   SECTION("retry wait accepts only wake or cancel") {
-    check_illegal_transitions(events_except<RetryWake, CancelTurn>(), enter_retry_wait);
+    check_illegal_transitions(
+        ops_except(std::array{TransitionOp::retry_wake, TransitionOp::cancel}),
+        enter_retry_wait);
   }
 
   SECTION("awaiting tool accepts only a tool result or cancel") {
     check_illegal_transitions(
-        events_except<ToolResultReady, ToolExecutionFailed, CancelTurn>(),
+        ops_except(std::array{TransitionOp::tool_result, TransitionOp::tool_failure,
+                              TransitionOp::cancel}),
         enter_awaiting_tool);
   }
 }
@@ -516,40 +545,47 @@ TEST_CASE("waiting phases reject illegal transitions without mutation") {
 TEST_CASE("retry wakes cannot arrive early") {
   auto machine = make_machine();
   enter_retry_wait(machine);
-  const auto early = machine.apply(RetryWake{.observed_at = at(99ms)});
-  CHECK(early.status == TransitionStatus::wake_before_deadline);
-  CHECK(early.commands.empty());
+  const auto early = machine.on_retry_wake(at(99ms));
+  CHECK_FALSE(early);
   CHECK(machine.phase() == MachinePhase::retry_wait);
 
-  const auto due = machine.apply(RetryWake{.observed_at = at(100ms)});
-  only_command<IssueModelRequest>(due);
+  const auto due = machine.on_retry_wake(at(100ms));
+  static_cast<void>(expect_action<IssueModelRequest>(due));
   CHECK(machine.attempt_count() == 2);
 }
 
 // Only the first terminal event counts; every later event, terminal or not, is
 // ignored.
 TEST_CASE("terminal state ignores every later event") {
-  std::vector<MachineEvent> terminal_events{
-      ModelCompleted{.response = text_response()},
-      AttemptFailed{
-          .error = error(scry::ErrorCategory::protocol),
-          .observed_at = at(1ms),
-      },
-      CancelTurn{},
+  const std::array terminal_ops{
+      TransitionOp::model_completed,
+      TransitionOp::attempt_failed,
+      TransitionOp::cancel,
   };
-  for (auto& terminal_event : terminal_events) {
-    INFO("terminal event index " << terminal_event.index());
+  for (const auto terminal_op : terminal_ops) {
+    INFO("terminal op " << static_cast<int>(terminal_op));
     auto machine = make_machine();
     begin(machine);
-    const auto ended = machine.apply(std::move(terminal_event));
-    REQUIRE(ended.commands.size() == 1);
-    CHECK(is_terminal_command(ended.commands.front()));
+    std::optional<MachineAction> ended;
+    switch (terminal_op) {
+    case TransitionOp::model_completed:
+      ended = machine.on_model_completed(text_response());
+      break;
+    case TransitionOp::attempt_failed:
+      ended = machine.on_attempt_failed(error(scry::ErrorCategory::protocol), at(1ms));
+      break;
+    case TransitionOp::cancel:
+      ended = machine.cancel();
+      break;
+    default:
+      break;
+    }
+    CHECK(is_terminal_action(ended));
     CHECK(machine.phase() == MachinePhase::terminal);
 
-    for (auto& event : sample_events()) {
-      const auto ignored = machine.apply(std::move(event));
-      CHECK(ignored.status == TransitionStatus::ignored_terminal);
-      CHECK(ignored.commands.empty());
+    for (const auto op : all_ops) {
+      CHECK_FALSE(invoke_op(machine, op));
+      CHECK(machine.phase() == MachinePhase::terminal);
     }
   }
 }

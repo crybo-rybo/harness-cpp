@@ -15,15 +15,15 @@ TEST_CASE("usage overflow is rejected instead of wrapping") {
     begin(machine);
     auto response = tool_response();
     response.usage = first_usage;
-    auto published = machine.apply(ModelCompleted{.response = std::move(response)});
-    only_command<PublishToolCall>(published);
-    auto issue = machine.apply(result("call-1", "{}", at(1ms)));
-    only_command<IssueModelRequest>(issue);
+    auto published = machine.on_model_completed(std::move(response));
+    static_cast<void>(only_tool_call(published));
+    auto issue = machine.on_tool_result(tool_result("call-1", "{}"), at(1ms));
+    static_cast<void>(expect_action<IssueModelRequest>(issue));
 
     auto final =
         final_response("done", final_usage.input_tokens, final_usage.output_tokens);
-    const auto overflow = machine.apply(ModelCompleted{.response = std::move(final)});
-    CHECK(only_command<PublishError>(overflow).error.category ==
+    const auto overflow = machine.on_model_completed(std::move(final));
+    CHECK(expect_action<ErrorEvent>(overflow).error.category ==
           scry::ErrorCategory::protocol);
   };
 
@@ -49,9 +49,9 @@ TEST_CASE("tool exchange budget rejects an assistant round before dispatch") {
   auto machine = make_machine(retry_policy(), tools);
   begin(machine);
 
-  const auto rejected = machine.apply(ModelCompleted{.response = std::move(response)});
+  const auto rejected = machine.on_model_completed(std::move(response));
 
-  const auto& error = only_command<PublishError>(rejected).error;
+  const auto& error = expect_action<ErrorEvent>(rejected).error;
   CHECK(error.category == scry::ErrorCategory::resource_limit);
   CHECK(error.provider_request_id == "tool-request");
   CHECK(machine.phase() == MachinePhase::terminal);
@@ -81,11 +81,11 @@ TEST_CASE("tool exchange budget is exact across every ordered result") {
   auto machine = make_machine(retry_policy(), tools);
   begin(machine);
 
-  const auto calls = machine.apply(ModelCompleted{.response = std::move(response)});
-  REQUIRE(calls.commands.size() == 2);
-  CHECK(machine.apply(result("call-a", "{}", at(1ms))).commands.empty());
-  const auto next = machine.apply(result("call-b", "{}", at(2ms)));
-  only_command<IssueModelRequest>(next);
+  const auto calls = machine.on_model_completed(std::move(response));
+  REQUIRE(expect_action<PublishToolBatch>(calls).calls.size() == 2);
+  CHECK_FALSE(machine.on_tool_result(tool_result("call-a", "{}"), at(1ms)));
+  const auto next = machine.on_tool_result(tool_result("call-b", "{}"), at(2ms));
+  static_cast<void>(expect_action<IssueModelRequest>(next));
 }
 
 TEST_CASE("cumulative tool results cannot cross the exchange budget") {
@@ -106,12 +106,12 @@ TEST_CASE("cumulative tool results cannot cross the exchange budget") {
       message_payload_bytes(assistant) + (2 * content_payload_bytes(result_block)) - 1;
   auto machine = make_machine(retry_policy(), tools);
   begin(machine);
-  static_cast<void>(machine.apply(ModelCompleted{.response = std::move(response)}));
-  CHECK(machine.apply(result("call-a", "{}", at(1ms))).commands.empty());
+  static_cast<void>(machine.on_model_completed(std::move(response)));
+  CHECK_FALSE(machine.on_tool_result(tool_result("call-a", "{}"), at(1ms)));
 
-  const auto rejected = machine.apply(result("call-b", "{}", at(2ms)));
+  const auto rejected = machine.on_tool_result(tool_result("call-b", "{}"), at(2ms));
 
-  const auto& error = only_command<PublishError>(rejected).error;
+  const auto& error = expect_action<ErrorEvent>(rejected).error;
   CHECK(error.category == scry::ErrorCategory::resource_limit);
   CHECK(error.provider_request_id == "tool-request");
 }
@@ -122,10 +122,9 @@ TEST_CASE("final completion must fit the remaining exchange budget") {
   auto machine = make_machine(retry_policy(), tools);
   begin(machine);
 
-  const auto rejected =
-      machine.apply(ModelCompleted{.response = final_response("done")});
+  const auto rejected = machine.on_model_completed(final_response("done"));
 
-  const auto& error = only_command<PublishError>(rejected).error;
+  const auto& error = expect_action<ErrorEvent>(rejected).error;
   CHECK(error.category == scry::ErrorCategory::resource_limit);
   CHECK(error.provider_request_id == "final-request");
 }
@@ -136,11 +135,9 @@ TEST_CASE("framework failures preserve their own provider correlation") {
   auto dispatch_error = error(scry::ErrorCategory::resource_limit, "dispatch failed");
   dispatch_error.provider_request_id = "dispatch-request";
 
-  const auto failed = machine.apply(ToolExecutionFailed{
-      .error = std::move(dispatch_error),
-  });
+  const auto failed = machine.on_tool_failure(std::move(dispatch_error));
 
-  CHECK(only_command<PublishError>(failed).error.provider_request_id ==
+  CHECK(expect_action<ErrorEvent>(failed).error.provider_request_id ==
         "dispatch-request");
 }
 
@@ -150,10 +147,11 @@ namespace {
 // the response that will ask for a second round it cannot have.
 void run_one_round(TurnMachine& machine) {
   begin(machine);
-  const auto first = machine.apply(ModelCompleted{.response = tool_response()});
-  only_command<PublishToolCall>(first);
-  const auto issue = machine.apply(result("call-1", R"({"ok":true})", at(1ms)));
-  only_command<IssueModelRequest>(issue);
+  const auto first = machine.on_model_completed(tool_response());
+  static_cast<void>(only_tool_call(first));
+  const auto issue =
+      machine.on_tool_result(tool_result("call-1", R"({"ok":true})"), at(1ms));
+  static_cast<void>(expect_action<IssueModelRequest>(issue));
 }
 
 [[nodiscard]] ToolLoopPolicy soft_stop_policy() {
@@ -170,14 +168,12 @@ TEST_CASE(
   auto machine = make_machine(retry_policy(), soft_stop_policy());
   run_one_round(machine);
 
-  const auto stopped = machine.apply(ModelCompleted{
-      .response = tool_response({
-          TextBlock{.text = "wrapping up"},
-          tool_call("call-2", "again"),
-      }),
-  });
+  const auto stopped = machine.on_model_completed(tool_response({
+      TextBlock{.text = "wrapping up"},
+      tool_call("call-2", "again"),
+  }));
 
-  const auto& commit = only_command<CommitCompletion>(stopped);
+  const auto& commit = expect_action<CompletionEvent>(stopped);
   CHECK(commit.finish_reason == scry::FinishReason::tool_round_limit);
   CHECK(commit.tool_round_count == 1);
   CHECK(commit.tool_call_count == 1);
@@ -202,11 +198,10 @@ TEST_CASE("a calls-only response at the soft-stop limit commits no empty message
   auto machine = make_machine(retry_policy(), soft_stop_policy());
   run_one_round(machine);
 
-  const auto stopped = machine.apply(ModelCompleted{
-      .response = tool_response({tool_call("call-2", "again")}),
-  });
+  const auto stopped =
+      machine.on_model_completed(tool_response({tool_call("call-2", "again")}));
 
-  const auto& commit = only_command<CommitCompletion>(stopped);
+  const auto& commit = expect_action<CompletionEvent>(stopped);
   CHECK(commit.finish_reason == scry::FinishReason::tool_round_limit);
   REQUIRE(commit.unexecuted_tool_calls.size() == 1);
   // Every committed message holds at least one block, so the transcript stops at
@@ -236,14 +231,12 @@ TEST_CASE("dropped calls must fit the remaining exchange budget") {
   auto machine = make_machine(retry_policy(), tools);
   run_one_round(machine);
 
-  const auto rejected = machine.apply(ModelCompleted{
-      .response = tool_response({
-          TextBlock{.text = "wrapping up"},
-          dropped,
-      }),
-  });
+  const auto rejected = machine.on_model_completed(tool_response({
+      TextBlock{.text = "wrapping up"},
+      dropped,
+  }));
 
-  const auto& error = only_command<PublishError>(rejected).error;
+  const auto& error = expect_action<ErrorEvent>(rejected).error;
   CHECK(error.category == scry::ErrorCategory::resource_limit);
   CHECK(error.provider_request_id == "tool-request");
   CHECK(machine.phase() == MachinePhase::terminal);
@@ -255,22 +248,23 @@ TEST_CASE("untyped turns disable tools on follow-up requests once max_tool_calls
   tools.max_tool_calls = 2;
   auto machine = make_machine(retry_policy(), tools);
 
-  const auto initial = machine.apply(BeginTurn{.observed_at = at(0ms)});
-  const auto initial_snapshot = only_command<IssueModelRequest>(initial).request;
+  const auto initial = machine.begin(at(0ms));
+  const auto initial_snapshot = expect_action<IssueModelRequest>(initial).request;
   CHECK_FALSE(initial_snapshot->disable_tools);
 
   // Round 1: one tool call (under budget of 2) keeps tools enabled.
-  only_command<PublishToolCall>(machine.apply(
-      ModelCompleted{.response = tool_response({tool_call("call-1", "lookup")})}));
-  const auto after_first = machine.apply(result("call-1", "{}", at(1ms)));
-  const auto first_followup = only_command<IssueModelRequest>(after_first).request;
+  static_cast<void>(only_tool_call(
+      machine.on_model_completed(tool_response({tool_call("call-1", "lookup")}))));
+  const auto after_first = machine.on_tool_result(tool_result("call-1", "{}"), at(1ms));
+  const auto first_followup = expect_action<IssueModelRequest>(after_first).request;
   CHECK_FALSE(first_followup->disable_tools);
 
   // Round 2: second tool call reaches the budget, so the next request disables tools.
-  only_command<PublishToolCall>(machine.apply(
-      ModelCompleted{.response = tool_response({tool_call("call-2", "lookup")})}));
-  const auto after_second = machine.apply(result("call-2", "{}", at(2ms)));
-  const auto second_followup = only_command<IssueModelRequest>(after_second).request;
+  static_cast<void>(only_tool_call(
+      machine.on_model_completed(tool_response({tool_call("call-2", "lookup")}))));
+  const auto after_second =
+      machine.on_tool_result(tool_result("call-2", "{}"), at(2ms));
+  const auto second_followup = expect_action<IssueModelRequest>(after_second).request;
   CHECK(second_followup->disable_tools);
   // Prior snapshots are never mutated in place.
   CHECK_FALSE(initial_snapshot->disable_tools);
@@ -283,23 +277,21 @@ TEST_CASE("untyped turns disable tools after a single round overshoots "
   tools.max_tool_calls = 2;
   auto machine = make_machine(retry_policy(), tools);
 
-  const auto initial = machine.apply(BeginTurn{.observed_at = at(0ms)});
-  const auto initial_snapshot = only_command<IssueModelRequest>(initial).request;
+  const auto initial = machine.begin(at(0ms));
+  const auto initial_snapshot = expect_action<IssueModelRequest>(initial).request;
   CHECK_FALSE(initial_snapshot->disable_tools);
 
-  const auto dispatched = machine.apply(ModelCompleted{
-      .response = tool_response({
-          tool_call("call-1", "lookup"),
-          tool_call("call-2", "lookup"),
-          tool_call("call-3", "lookup"),
-      }),
-  });
-  REQUIRE(dispatched.commands.size() == 3);
-  CHECK(machine.apply(result("call-1", "{}", at(1ms))).commands.empty());
-  CHECK(machine.apply(result("call-2", "{}", at(2ms))).commands.empty());
+  const auto dispatched = machine.on_model_completed(tool_response({
+      tool_call("call-1", "lookup"),
+      tool_call("call-2", "lookup"),
+      tool_call("call-3", "lookup"),
+  }));
+  REQUIRE(expect_action<PublishToolBatch>(dispatched).calls.size() == 3);
+  CHECK_FALSE(machine.on_tool_result(tool_result("call-1", "{}"), at(1ms)));
+  CHECK_FALSE(machine.on_tool_result(tool_result("call-2", "{}"), at(2ms)));
   const auto followup =
-      machine.apply(result("call-3", R"({"error":"limit"})", at(3ms)));
-  CHECK(only_command<IssueModelRequest>(followup).request->disable_tools);
+      machine.on_tool_result(tool_result("call-3", R"({"error":"limit"})"), at(3ms));
+  CHECK(expect_action<IssueModelRequest>(followup).request->disable_tools);
   CHECK_FALSE(initial_snapshot->disable_tools);
 }
 
@@ -307,10 +299,9 @@ TEST_CASE("untyped turns without max_tool_calls keep tools enabled across rounds
   auto machine = make_machine(retry_policy(), tool_policy());
   begin(machine);
 
-  only_command<PublishToolCall>(
-      machine.apply(ModelCompleted{.response = tool_response()}));
-  const auto next = machine.apply(result("call-1", "{}", at(1ms)));
-  CHECK_FALSE(only_command<IssueModelRequest>(next).request->disable_tools);
+  static_cast<void>(only_tool_call(machine.on_model_completed(tool_response())));
+  const auto next = machine.on_tool_result(tool_result("call-1", "{}"), at(1ms));
+  CHECK_FALSE(expect_action<IssueModelRequest>(next).request->disable_tools);
 }
 
 TEST_CASE("typed turns do not disable tools when max_tool_calls is reached") {
@@ -318,18 +309,16 @@ TEST_CASE("typed turns do not disable tools when max_tool_calls is reached") {
   tools.max_tool_calls = 1;
   TurnMachine machine{turn_id, typed_request(), retry_policy(), tools};
 
-  const auto initial = machine.apply(BeginTurn{.observed_at = at(0ms)});
-  CHECK_FALSE(only_command<IssueModelRequest>(initial).request->disable_tools);
+  const auto initial = machine.begin(at(0ms));
+  CHECK_FALSE(expect_action<IssueModelRequest>(initial).request->disable_tools);
 
-  const auto dispatched = machine.apply(ModelCompleted{
-      .response = tool_response({
-          tool_call("call-1", "lookup"),
-          tool_call("call-2", "lookup"),
-      }),
-  });
-  REQUIRE(dispatched.commands.size() == 2);
-  CHECK(machine.apply(result("call-1", "{}", at(1ms))).commands.empty());
+  const auto dispatched = machine.on_model_completed(tool_response({
+      tool_call("call-1", "lookup"),
+      tool_call("call-2", "lookup"),
+  }));
+  REQUIRE(expect_action<PublishToolBatch>(dispatched).calls.size() == 2);
+  CHECK_FALSE(machine.on_tool_result(tool_result("call-1", "{}"), at(1ms)));
   const auto followup =
-      machine.apply(result("call-2", R"({"error":"limit"})", at(2ms)));
-  CHECK_FALSE(only_command<IssueModelRequest>(followup).request->disable_tools);
+      machine.on_tool_result(tool_result("call-2", R"({"error":"limit"})"), at(2ms));
+  CHECK_FALSE(expect_action<IssueModelRequest>(followup).request->disable_tools);
 }

@@ -76,7 +76,6 @@ private:
   [[nodiscard]] std::optional<ToolCall>
   observation(const ToolCallEvent& event, const Result<ToolResultBlock>& result,
               std::optional<Error> handler_error) const;
-  void notify_tool_observer(ToolCallEvent& event, ToolCall& observed);
 
   TurnId turn_id_{};
   std::shared_ptr<std::atomic<bool>> cancelled_{};
@@ -136,7 +135,6 @@ private:
   [[nodiscard]] bool
   conversation_limit_exceeded(const TurnRoute& route,
                               const CompletionEvent& event) const noexcept;
-  void commit_completion(TurnRoute& route, CompletionEvent& event);
   [[nodiscard]] bool deliver_one(std::size_t& callbacks_delivered);
   [[nodiscard]] bool has_deliverable() const noexcept;
   void release_entry(TurnRoute* route, const PendingCallback& entry);

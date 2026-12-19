@@ -42,12 +42,12 @@ TEST_CASE("payload accounting sums text, tool call, and tool result blocks") {
   CHECK(scry::detail::message_payload_bytes(message) == message_bytes);
   // A completion is charged only its correlation id: the exchange it carries
   // was already reserved against the Conversation budget.
-  const scry::detail::WorkerEvent event{scry::detail::CompletionEvent{{
+  const scry::detail::WorkerEvent event{scry::detail::CompletionEvent{
       .turn_id = {.value = 201},
       .transcript = {message},
       .attempt_count = 1,
       .provider_request_id = "req",
-  }}};
+  }};
   CHECK(scry::detail::event_payload_bytes(event) == std::string_view{"req"}.size());
 }
 
@@ -83,27 +83,35 @@ TEST_CASE("event queue coalescing handles non-adjacent and cross-turn events") {
   CHECK(queue.size() == 3);
 }
 
-TEST_CASE("event queue admits or rejects a same-turn batch atomically") {
+TEST_CASE("event queue admits or rejects a ToolCallEvent batch atomically") {
   scry::detail::EventQueue queue;
-  const auto turn_id = scry::TurnId{.value = 230};
-  std::vector<scry::detail::WorkerEvent> oversized{
-      scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "12"},
-      scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "345"},
+  const auto turn_id = scry::TurnId{.value = 231};
+  auto make_call = [turn_id](std::string id) {
+    return scry::detail::ToolCallEvent{
+        .turn_id = turn_id,
+        .call = {.id = std::move(id), .name = "fn", .arguments = {.text = "{}"}},
+    };
   };
-  CHECK_FALSE(queue.push_batch(std::move(oversized), 4));
+  const auto one_call_bytes =
+      scry::detail::event_payload_bytes(scry::detail::WorkerEvent{make_call("c1")});
+
+  std::vector<scry::detail::ToolCallEvent> oversized;
+  oversized.push_back(make_call("c1"));
+  oversized.push_back(make_call("c2"));
+  CHECK_FALSE(queue.push_batch(std::move(oversized), one_call_bytes * 2 - 1));
   CHECK(queue.size() == 0);
 
-  std::vector<scry::detail::WorkerEvent> accepted{
-      scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "12"},
-      scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "34"},
-  };
-  REQUIRE(queue.push_batch(std::move(accepted), 4));
+  std::vector<scry::detail::ToolCallEvent> accepted;
+  accepted.push_back(make_call("c1"));
+  accepted.push_back(make_call("c2"));
+  REQUIRE(queue.push_batch(std::move(accepted), one_call_bytes * 2));
   CHECK(queue.size() == 2);
-  std::vector<scry::detail::WorkerEvent> no_remaining_capacity{
-      scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "x"},
-  };
-  CHECK_FALSE(queue.push_batch(std::move(no_remaining_capacity), 4));
-  CHECK(queue.size() == 2);
+  const auto first = queue.try_pop();
+  REQUIRE(first);
+  CHECK(std::get<scry::detail::ToolCallEvent>(*first).call.id == "c1");
+  CHECK_FALSE(queue.push_batch({make_call("c3")}, one_call_bytes * 2));
+  queue.release(*first);
+  CHECK(queue.push_batch({make_call("c3")}, one_call_bytes * 2));
 }
 
 TEST_CASE("event queue batch honors a reduced limit after ownership transfers") {
@@ -112,9 +120,7 @@ TEST_CASE("event queue batch honors a reduced limit after ownership transfers") 
   REQUIRE(
       queue.push(scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "1234"}, 4));
   REQUIRE(queue.try_pop());
-  std::vector<scry::detail::WorkerEvent> batch{
-      scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = ""},
-  };
+  std::vector<scry::detail::ToolCallEvent> batch{{.turn_id = turn_id}};
   CHECK_FALSE(queue.push_batch(std::move(batch), 3));
 }
 
