@@ -1,13 +1,13 @@
 #pragma once
 
 #include "core/provider.hpp"
-#include "provider/anthropic_content.hpp"
 #include "provider/shared.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <scry/config.hpp>
 #include <scrydantic/json.hpp>
@@ -86,13 +86,12 @@ member_strings(const scrydantic::JsonView& owner, const std::string_view name,
   return values;
 }
 
-// One Anthropic content block decoded as a stream event carries it.
-[[nodiscard]] inline Result<std::optional<detail::ContentBlock>>
-anthropic_content(const std::string_view json, const bool streaming_start) {
-  return detail::decode_payload<detail::AnthropicContent>(json_view(json), "Anthropic")
-      .and_then([streaming_start](detail::AnthropicContent content) {
-        return detail::anthropic_content_block(std::move(content), streaming_start);
-      });
+[[nodiscard]] inline std::unique_ptr<detail::ProviderAdapter> anthropic_adapter() {
+  return detail::make_provider_adapter(ProviderDialect::anthropic);
+}
+
+[[nodiscard]] inline std::unique_ptr<detail::ProviderAdapter> openai_adapter() {
+  return detail::make_provider_adapter(ProviderDialect::openai_compatible);
 }
 
 [[nodiscard]] inline std::string header(const detail::TransportRequest& request,
@@ -130,6 +129,39 @@ inline constexpr std::string_view anthropic_message_start =
 inline void start_anthropic_message(const detail::ProviderAdapter& adapter,
                                     detail::ProviderDecodeState& state) {
   REQUIRE(decode(adapter, "message_start", anthropic_message_start, state));
+}
+
+// Decodes one Anthropic content block through the ProviderAdapter stream seam,
+// matching either an initial message_start block (`streaming_start = false`) or
+// a content_block_start block (`streaming_start = true`).
+[[nodiscard]] inline Result<std::optional<detail::ContentBlock>>
+anthropic_content_via_stream(const detail::ProviderAdapter& adapter,
+                             const std::string_view block_json,
+                             const bool streaming_start) {
+  detail::ProviderDecodeState state;
+  std::string event_name;
+  std::string payload;
+  if (streaming_start) {
+    start_anthropic_message(adapter, state);
+    event_name = "content_block_start";
+    payload =
+        std::string{R"({"type":"content_block_start","index":0,"content_block":)"} +
+        std::string{block_json} + "}";
+  } else {
+    event_name = "message_start";
+    payload =
+        std::string{
+            R"({"type":"message_start","message":{"type":"message","content":[)"} +
+        std::string{block_json} + R"(],"stop_reason":null}})";
+  }
+  auto decoded = decode(adapter, event_name, payload, state);
+  if (!decoded) {
+    return std::unexpected(std::move(decoded.error()));
+  }
+  if (state.response.content.empty()) {
+    return std::optional<detail::ContentBlock>{};
+  }
+  return std::optional<detail::ContentBlock>{std::move(state.response.content.front())};
 }
 
 } // namespace scry::test_fixtures

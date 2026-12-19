@@ -1,6 +1,5 @@
 #include "core/model.hpp"
 #include "fixture_support.hpp"
-#include "provider/openai.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -17,14 +16,14 @@ using namespace scry::detail;
 using namespace scry::test_fixtures;
 
 // Most OpenAI data arrives as unnamed `message` events.
-[[nodiscard]] StreamResult event(const OpenAiAdapter& adapter,
+[[nodiscard]] StreamResult event(const ProviderAdapter& adapter,
                                  ProviderDecodeState& state,
                                  const std::string_view data,
                                  const std::string_view name = "message") {
   return decode(adapter, name, data, state);
 }
 
-void apply(OpenAiAdapter& adapter, ProviderDecodeState& state,
+void apply(const ProviderAdapter& adapter, ProviderDecodeState& state,
            const std::string_view data) {
   REQUIRE(event(adapter, state, data));
 }
@@ -44,30 +43,30 @@ void apply(OpenAiAdapter& adapter, ProviderDecodeState& state,
 } // namespace
 
 TEST_CASE("OpenAI stream completes only after post-finish usage and DONE") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   ProviderDecodeState state{};
   state.response.provider_request_id = "req-header";
 
-  apply(adapter, state,
+  apply(*adapter, state,
         chunk(R"({"index":0,"delta":{"role":"assistant"},"finish_reason":null})"));
   auto first =
-      event(adapter, state,
+      event(*adapter, state,
             chunk(R"({"index":0,"delta":{"content":"Hello "},"finish_reason":null})"));
   REQUIRE(first);
   REQUIRE(first->size() == 1);
   CHECK(std::get<ProviderTextDelta>(first->front()).text == "Hello ");
   auto second =
-      event(adapter, state,
+      event(*adapter, state,
             chunk(R"({"index":0,"delta":{"content":"world"},"finish_reason":null})"));
   REQUIRE(second);
   CHECK(std::get<ProviderTextDelta>(second->front()).text == "world");
 
-  apply(adapter, state, chunk(R"({"index":0,"delta":{},"finish_reason":"stop"})"));
+  apply(*adapter, state, chunk(R"({"index":0,"delta":{},"finish_reason":"stop"})"));
   CHECK_FALSE(state.completed);
   apply(
-      adapter, state,
+      *adapter, state,
       R"({"id":"chatcmpl-stream","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}})");
-  const auto completed = event(adapter, state, "[DONE]");
+  const auto completed = event(*adapter, state, "[DONE]");
   REQUIRE(completed);
   REQUIRE(completed->size() == 1);
   const auto& response = std::get<ProviderCompleted>(completed->front()).response;
@@ -82,44 +81,44 @@ TEST_CASE("OpenAI stream completes only after post-finish usage and DONE") {
 }
 
 TEST_CASE("OpenAI stream usage objects replace previous totals") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   ProviderDecodeState state{};
   apply(
-      adapter, state,
+      *adapter, state,
       R"({"id":"chatcmpl-stream","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}],"usage":{"prompt_tokens":8,"completion_tokens":2}})");
   CHECK(state.response.usage.input_tokens == 8);
   CHECK(state.response.usage.output_tokens == 2);
 
   apply(
-      adapter, state,
+      *adapter, state,
       R"({"id":"chatcmpl-stream","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":5}})");
   CHECK(state.response.usage.input_tokens == 0);
   CHECK(state.response.usage.output_tokens == 5);
-  REQUIRE(event(adapter, state, "[DONE]"));
+  REQUIRE(event(*adapter, state, "[DONE]"));
 }
 
 TEST_CASE("OpenAI stream preserves interleaved tool fragments in index order") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   ProviderDecodeState state{};
   apply(
-      adapter, state,
+      *adapter, state,
       chunk(
           R"({"index":0,"delta":{"tool_calls":[{"index":1,"id":"call-b","type":"function","function":{"name":"days","arguments":"{\"days\":"}}]},"finish_reason":null})"));
   apply(
-      adapter, state,
+      *adapter, state,
       chunk(
           R"({"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-a","type":"function","function":{"name":"weather","arguments":"{\"city\":\""}}]},"finish_reason":null})"));
   apply(
-      adapter, state,
+      *adapter, state,
       chunk(
           R"({"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"3}"}}]},"finish_reason":null})"));
   apply(
-      adapter, state,
+      *adapter, state,
       chunk(
           R"({"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"Paris\"}"}}]},"finish_reason":null})"));
-  apply(adapter, state,
+  apply(*adapter, state,
         chunk(R"({"index":0,"delta":{},"finish_reason":"tool_calls"})"));
-  const auto completed = event(adapter, state, "[DONE]");
+  const auto completed = event(*adapter, state, "[DONE]");
   REQUIRE(completed);
   const auto& response = std::get<ProviderCompleted>(completed->front()).response;
   REQUIRE(response.content.size() == 2);
@@ -136,20 +135,20 @@ TEST_CASE("OpenAI stream preserves interleaved tool fragments in index order") {
 }
 
 TEST_CASE("OpenAI stream accepts repeated metadata and normalizes empty arguments") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   ProviderDecodeState state{};
   const auto metadata =
       R"({"index":0,"id":"call","type":"function","function":{"name":"ping","arguments":""}})";
-  apply(adapter, state,
+  apply(*adapter, state,
         chunk(std::string{R"({"index":0,"delta":{"tool_calls":[)"} + metadata +
               R"(]},"finish_reason":null})"));
-  apply(adapter, state,
+  apply(*adapter, state,
         chunk(std::string{R"({"index":0,"delta":{"tool_calls":[)"} + metadata +
               R"(]},"finish_reason":null})"));
-  apply(adapter, state,
+  apply(*adapter, state,
         chunk(R"({"index":0,"delta":{},"finish_reason":"tool_calls"})"));
 
-  const auto completed = event(adapter, state, "[DONE]");
+  const auto completed = event(*adapter, state, "[DONE]");
   REQUIRE(completed);
   const auto& response = std::get<ProviderCompleted>(completed->front()).response;
   REQUIRE(response.content.size() == 1);
@@ -160,14 +159,14 @@ TEST_CASE("OpenAI stream accepts repeated metadata and normalizes empty argument
 }
 
 TEST_CASE("OpenAI streamed argument limit rejects before appending") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   ProviderDecodeState state{.max_tool_arguments_bytes = 7};
   apply(
-      adapter, state,
+      *adapter, state,
       chunk(
           R"({"index":0,"delta":{"tool_calls":[{"index":0,"id":"call","type":"function","function":{"name":"lookup","arguments":"{\"x\":1}"}}]},"finish_reason":null})"));
   const auto over = event(
-      adapter, state,
+      *adapter, state,
       chunk(
           R"({"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":" "}}]},"finish_reason":null})"));
   REQUIRE_FALSE(over);
@@ -177,41 +176,41 @@ TEST_CASE("OpenAI streamed argument limit rejects before appending") {
 }
 
 TEST_CASE("OpenAI stream rejects incomplete and conflicting tool metadata") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
 
   SECTION("sparse indices") {
     ProviderDecodeState state{};
     apply(
-        adapter, state,
+        *adapter, state,
         chunk(
             R"({"index":0,"delta":{"tool_calls":[{"index":1,"id":"call","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":null})"));
     require_protocol(
-        event(adapter, state,
+        event(*adapter, state,
               chunk(R"({"index":0,"delta":{},"finish_reason":"tool_calls"})")));
   }
 
   SECTION("large sparse indices retain only observed calls") {
     ProviderDecodeState state{};
     apply(
-        adapter, state,
+        *adapter, state,
         chunk(
             R"({"index":0,"delta":{"tool_calls":[{"index":1000000000,"id":"call","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":null})"));
     const auto& decode = std::get<OpenAiProviderDecodeState>(state.dialect);
     REQUIRE(decode.tool_calls.size() == 1);
     CHECK(decode.tool_calls.front().index == 1000000000);
     require_protocol(
-        event(adapter, state,
+        event(*adapter, state,
               chunk(R"({"index":0,"delta":{},"finish_reason":"tool_calls"})")));
   }
 
   SECTION("metadata changes") {
     ProviderDecodeState state{};
     apply(
-        adapter, state,
+        *adapter, state,
         chunk(
             R"({"index":0,"delta":{"tool_calls":[{"index":0,"id":"first","type":"function","function":{"name":"lookup","arguments":""}}]},"finish_reason":null})"));
     require_protocol(event(
-        adapter, state,
+        *adapter, state,
         chunk(
             R"({"index":0,"delta":{"tool_calls":[{"index":0,"id":"second"}]},"finish_reason":null})")));
   }
@@ -219,17 +218,17 @@ TEST_CASE("OpenAI stream rejects incomplete and conflicting tool metadata") {
   SECTION("arguments are not an object") {
     ProviderDecodeState state{};
     apply(
-        adapter, state,
+        *adapter, state,
         chunk(
             R"({"index":0,"delta":{"tool_calls":[{"index":0,"id":"call","type":"function","function":{"name":"lookup","arguments":"[]"}}]},"finish_reason":null})"));
     require_protocol(
-        event(adapter, state,
+        event(*adapter, state,
               chunk(R"({"index":0,"delta":{},"finish_reason":"tool_calls"})")));
   }
 }
 
 TEST_CASE("OpenAI stream rejects malformed tool fragments at each boundary") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   constexpr std::string_view invalid[]{
       "7",
       R"({})",
@@ -245,72 +244,72 @@ TEST_CASE("OpenAI stream rejects malformed tool fragments at each boundary") {
   for (const auto fragment : invalid) {
     INFO(fragment);
     ProviderDecodeState state{};
-    require_protocol(event(adapter, state, tool_chunk(fragment)));
+    require_protocol(event(*adapter, state, tool_chunk(fragment)));
   }
 
   ProviderDecodeState nullable{};
-  apply(adapter, nullable, tool_chunk(R"({"index":0,"function":null})"));
-  apply(adapter, nullable, tool_chunk(R"({"index":0,"function":{"arguments":null}})"));
+  apply(*adapter, nullable, tool_chunk(R"({"index":0,"function":null})"));
+  apply(*adapter, nullable, tool_chunk(R"({"index":0,"function":{"arguments":null}})"));
 
   ProviderDecodeState state{};
   apply(
-      adapter, state,
+      *adapter, state,
       tool_chunk(
           R"({"index":0,"id":"call","type":"function","function":{"name":"first"}})"));
   require_protocol(event(
-      adapter, state,
+      *adapter, state,
       tool_chunk(R"({"index":0,"function":{"name":"second","arguments":null}})")));
 }
 
 TEST_CASE("OpenAI stream enforces finish and terminal lifecycle") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
 
   SECTION("optional events before finish are ignored") {
     ProviderDecodeState state{};
-    const auto ignored = event(adapter, state, "opaque", "future_optional");
+    const auto ignored = event(*adapter, state, "opaque", "future_optional");
     REQUIRE(ignored);
     CHECK(ignored->empty());
     apply(
-        adapter, state,
+        *adapter, state,
         chunk(R"({"index":0,"delta":{"function_call":null},"finish_reason":"stop"})"));
-    REQUIRE(event(adapter, state, "[DONE]"));
+    REQUIRE(event(*adapter, state, "[DONE]"));
   }
 
   SECTION("DONE requires finish") {
     ProviderDecodeState state{};
-    require_protocol(event(adapter, state, "[DONE]"));
+    require_protocol(event(*adapter, state, "[DONE]"));
   }
 
   SECTION("chunk IDs remain stable") {
     ProviderDecodeState state{};
-    apply(adapter, state,
+    apply(*adapter, state,
           chunk(R"({"index":0,"delta":{},"finish_reason":null})", "first"));
     require_protocol(
-        event(adapter, state,
+        event(*adapter, state,
               chunk(R"({"index":0,"delta":{},"finish_reason":"stop"})", "second")));
   }
 
   SECTION("semantic and optional events after finish fail") {
     ProviderDecodeState state{};
-    apply(adapter, state, chunk(R"({"index":0,"delta":{},"finish_reason":"stop"})"));
+    apply(*adapter, state, chunk(R"({"index":0,"delta":{},"finish_reason":"stop"})"));
     require_protocol(
-        event(adapter, state,
+        event(*adapter, state,
               chunk(R"({"index":0,"delta":{"content":"late"},"finish_reason":null})")));
-    require_protocol(event(adapter, state, "ignored", "future_optional"));
+    require_protocol(event(*adapter, state, "ignored", "future_optional"));
   }
 
   SECTION("duplicate terminal marker fails") {
     // The terminal event owns the accumulated response, so every later event
     // must be refused before anything reads the decode state's response again.
     ProviderDecodeState state{};
-    apply(adapter, state, chunk(R"({"index":0,"delta":{},"finish_reason":"stop"})"));
-    REQUIRE(event(adapter, state, "[DONE]"));
-    require_protocol(event(adapter, state, "[DONE]"));
+    apply(*adapter, state, chunk(R"({"index":0,"delta":{},"finish_reason":"stop"})"));
+    REQUIRE(event(*adapter, state, "[DONE]"));
+    require_protocol(event(*adapter, state, "[DONE]"));
   }
 }
 
 TEST_CASE("OpenAI stream rejects malformed required chunk shapes") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   constexpr std::string_view invalid[]{
       "{broken",
       R"({"id":"id","object":"future","choices":[]})",
@@ -327,15 +326,15 @@ TEST_CASE("OpenAI stream rejects malformed required chunk shapes") {
   for (const auto body : invalid) {
     INFO(body);
     ProviderDecodeState state{};
-    require_protocol(event(adapter, state, body));
+    require_protocol(event(*adapter, state, body));
   }
 }
 
 TEST_CASE("OpenAI stream maps errors and isolates dialect state") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   ProviderDecodeState state{};
   const auto error =
-      event(adapter, state,
+      event(*adapter, state,
             R"({"error":{"type":"overloaded_error","message":"private"}})", "error");
   REQUIRE_FALSE(error);
   CHECK(error.error().category == ErrorCategory::network);
@@ -345,7 +344,7 @@ TEST_CASE("OpenAI stream maps errors and isolates dialect state") {
 
   ProviderDecodeState mislabeled{};
   const auto root_error =
-      event(adapter, mislabeled,
+      event(*adapter, mislabeled,
             R"({"error":{"type":"invalid_api_key","message":"private"}})", "telemetry");
   REQUIRE_FALSE(root_error);
   CHECK(root_error.error().category == ErrorCategory::authentication);
@@ -354,15 +353,16 @@ TEST_CASE("OpenAI stream maps errors and isolates dialect state") {
 
   // Compatible servers commonly send the error root as an unnamed event.
   ProviderDecodeState unnamed{};
-  const auto unnamed_error = event(
-      adapter, unnamed, R"({"error":{"type":"rate_limit_error","message":"private"}})");
+  const auto unnamed_error =
+      event(*adapter, unnamed,
+            R"({"error":{"type":"rate_limit_error","message":"private"}})");
   REQUIRE_FALSE(unnamed_error);
   CHECK(unnamed_error.error().category == ErrorCategory::rate_limit);
   CHECK(unnamed_error.error().provider_detail == "openai:rate_limit_error");
 
   ProviderDecodeState mixed_error{};
   const auto code_alias = event(
-      adapter, mixed_error,
+      *adapter, mixed_error,
       R"({"error":{"type":"future_error","code":"rate_limit_exceeded"}})", "error");
   REQUIRE_FALSE(code_alias);
   CHECK(code_alias.error().category == ErrorCategory::rate_limit);
@@ -370,23 +370,23 @@ TEST_CASE("OpenAI stream maps errors and isolates dialect state") {
   CHECK(code_alias.error().provider_detail == "openai:rate_limit_exceeded");
 
   ProviderDecodeState named_terminal{};
-  require_protocol(event(adapter, named_terminal, "[DONE]", "error"));
+  require_protocol(event(*adapter, named_terminal, "[DONE]", "error"));
 
   ProviderDecodeState unknown_error{};
   const auto fallback =
-      event(adapter, unknown_error, R"({"message":"private"})", "error");
+      event(*adapter, unknown_error, R"({"message":"private"})", "error");
   REQUIRE_FALSE(fallback);
   CHECK(fallback.error().provider_detail == "openai:unknown_error");
 
   ProviderDecodeState foreign{};
   foreign.dialect.emplace<AnthropicProviderDecodeState>();
-  require_protocol(
-      event(adapter, foreign, chunk(R"({"index":0,"delta":{},"finish_reason":null})")));
+  require_protocol(event(*adapter, foreign,
+                         chunk(R"({"index":0,"delta":{},"finish_reason":null})")));
 }
 
 TEST_CASE("OpenAI stream error descriptors map recognized, fallback, and unsafe "
           "tokens") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   constexpr std::array recognized{
       std::pair{"authentication_error", ErrorCategory::authentication},
       std::pair{"permission_error", ErrorCategory::authentication},
@@ -400,7 +400,7 @@ TEST_CASE("OpenAI stream error descriptors map recognized, fallback, and unsafe 
     INFO(token);
     ProviderDecodeState state{};
     const auto result =
-        event(adapter, state, std::string{R"({"error":{"type":")"} + token + R"("}})",
+        event(*adapter, state, std::string{R"({"error":{"type":")"} + token + R"("}})",
               "error");
     REQUIRE_FALSE(result);
     CHECK(result.error().category == category);
@@ -419,7 +419,7 @@ TEST_CASE("OpenAI stream error descriptors map recognized, fallback, and unsafe 
   for (const auto& [body, detail] : fallback) {
     INFO(body);
     ProviderDecodeState state{};
-    const auto result = event(adapter, state, body, "error");
+    const auto result = event(*adapter, state, body, "error");
     REQUIRE_FALSE(result);
     CHECK(result.error().category == ErrorCategory::protocol);
     CHECK_FALSE(result.error().retryable);

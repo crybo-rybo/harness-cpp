@@ -1,8 +1,6 @@
 #include "core/model.hpp"
 #include "fixture_support.hpp"
 #include "kernel/json_text.hpp"
-#include "provider/anthropic.hpp"
-#include "provider/anthropic_content.hpp"
 #include "provider/shared.hpp"
 
 #include <array>
@@ -18,7 +16,7 @@ namespace {
 using namespace scry;
 using namespace scry::detail;
 using namespace scry::test_fixtures;
-[[nodiscard]] ProviderDecodeState text_state(AnthropicAdapter& adapter) {
+[[nodiscard]] ProviderDecodeState text_state(const ProviderAdapter& adapter) {
   ProviderDecodeState state;
   start_anthropic_message(adapter, state);
   auto result = decode(
@@ -28,7 +26,7 @@ using namespace scry::test_fixtures;
   REQUIRE(result);
   return state;
 }
-[[nodiscard]] ProviderDecodeState tool_state(AnthropicAdapter& adapter) {
+[[nodiscard]] ProviderDecodeState tool_state(const ProviderAdapter& adapter) {
   ProviderDecodeState state;
   start_anthropic_message(adapter, state);
   auto result = decode(
@@ -42,7 +40,7 @@ constexpr std::string_view thinking_start =
     R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}})";
 constexpr std::string_view redacted_start =
     R"({"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"x"}})";
-[[nodiscard]] ProviderDecodeState started_state(AnthropicAdapter& adapter,
+[[nodiscard]] ProviderDecodeState started_state(const ProviderAdapter& adapter,
                                                 const std::string_view start) {
   ProviderDecodeState state;
   start_anthropic_message(adapter, state);
@@ -57,19 +55,23 @@ TEST_CASE("provider error tokens remain bounded and safe") {
   CHECK_FALSE(sanitize_error_token("unsafe-value"));
 }
 TEST_CASE("Anthropic content decoding covers text, tool, and rejection shapes") {
-  auto text = anthropic_content("{\"type\":\"text\",\"text\":\"answer\"}", false);
+  const auto adapter = anthropic_adapter();
+  auto text = anthropic_content_via_stream(*adapter,
+                                           R"({"type":"text","text":"answer"})", false);
   REQUIRE(text);
+  REQUIRE(*text);
   CHECK(std::get<TextBlock>(**text).text == "answer");
-  auto streamed_tool = anthropic_content(
-      "{\"type\":\"tool_use\",\"id\":\"id\",\"name\":\"lookup\",\"input\":{}}", true);
+  auto streamed_tool = anthropic_content_via_stream(
+      *adapter, R"({"type":"tool_use","id":"id","name":"lookup","input":{}})", true);
   REQUIRE(streamed_tool);
+  REQUIRE(*streamed_tool);
   CHECK(std::get<ToolCallBlock>(**streamed_tool).arguments.text.empty());
-  auto tool =
-      anthropic_content("{\"type\":\"tool_use\",\"id\":\"id\",\"name\":\"lookup\","
-                        "\"input\":{\"x\":1}}",
-                        false);
+  auto tool = anthropic_content_via_stream(
+      *adapter, R"({"type":"tool_use","id":"id","name":"lookup","input":{"x":1}})",
+      false);
   REQUIRE(tool);
-  CHECK(std::get<ToolCallBlock>(**tool).arguments.text == "{\"x\":1}");
+  REQUIRE(*tool);
+  CHECK(std::get<ToolCallBlock>(**tool).arguments.text == R"({"x":1})");
   constexpr std::array invalid{
       "{}",
       "{\"type\":1}",
@@ -81,30 +83,39 @@ TEST_CASE("Anthropic content decoding covers text, tool, and rejection shapes") 
       "{\"type\":\"tool_use\",\"id\":\"id\",\"name\":\"lookup\"}",
   };
   for (const auto json : invalid) {
-    const auto result = anthropic_content(json, false);
+    const auto result = anthropic_content_via_stream(*adapter, json, false);
     REQUIRE_FALSE(result);
     CHECK(result.error().category == ErrorCategory::protocol);
   }
 }
 TEST_CASE("Anthropic finish and usage decoding covers every wire variant") {
-  CHECK(decode_anthropic_finish(std::nullopt) == FinishReason::unknown);
-  for (const auto reason : {"end_turn", "stop_sequence"}) {
-    CHECK(decode_anthropic_finish(reason) == FinishReason::completed);
+  const auto adapter = anthropic_adapter();
+  const auto finish_for = [&adapter](const std::string_view stop_reason_json) {
+    ProviderDecodeState state;
+    start_anthropic_message(*adapter, state);
+    const auto body =
+        std::string{R"({"type":"message_delta","delta":{"stop_reason":)"} +
+        std::string{stop_reason_json} + "}}";
+    REQUIRE(decode(*adapter, "message_delta", body, state));
+    return state.response.finish_reason;
+  };
+  CHECK(finish_for("null") == FinishReason::unknown);
+  for (const auto reason : {R"("end_turn")", R"("stop_sequence")"}) {
+    CHECK(finish_for(reason) == FinishReason::completed);
   }
-  CHECK(decode_anthropic_finish("max_tokens") == FinishReason::length);
-  CHECK(decode_anthropic_finish("tool_use") == FinishReason::tool_use);
-  CHECK(decode_anthropic_finish("future") == FinishReason::unknown);
+  CHECK(finish_for(R"("max_tokens")") == FinishReason::length);
+  CHECK(finish_for(R"("tool_use")") == FinishReason::tool_use);
+  CHECK(finish_for(R"("future")") == FinishReason::unknown);
   // Usage arrives on message_delta; each case is one such event whose root is the
   // usage owner, applied to a message that started with 1 input and 2 output.
-  AnthropicAdapter adapter;
   const auto apply_usage = [&adapter](const std::string_view owner, Usage& usage) {
     ProviderDecodeState state;
-    start_anthropic_message(adapter, state);
+    start_anthropic_message(*adapter, state);
     state.response.usage = usage;
     auto body = std::string{owner};
     body.insert(1, R"("type":"message_delta","delta":{"stop_reason":null})" +
                        std::string{owner.size() > 2 ? "," : ""});
-    const auto result = decode(adapter, "message_delta", body, state);
+    const auto result = decode(*adapter, "message_delta", body, state);
     usage = state.response.usage;
     return result.has_value();
   };
@@ -121,7 +132,7 @@ TEST_CASE("Anthropic finish and usage decoding covers every wire variant") {
   REQUIRE_FALSE(apply_usage(R"({"usage":{"output_tokens":"9"}})", usage));
 }
 TEST_CASE("Anthropic endpoint normalization appends the Messages path once") {
-  AnthropicAdapter adapter;
+  const auto adapter = anthropic_adapter();
   constexpr std::array cases{
       std::pair{"https://api.anthropic.test", "https://api.anthropic.test/v1/messages"},
       std::pair{"https://api.anthropic.test/v1/messages///",
@@ -135,17 +146,17 @@ TEST_CASE("Anthropic endpoint normalization appends the Messages path once") {
     INFO(base);
     auto config = anthropic_config();
     config.base_url = base;
-    const auto encoded = adapter.make_request(config, request);
+    const auto encoded = adapter->make_request(config, request);
     REQUIRE(encoded);
     CHECK(encoded->url == expected);
   }
 }
 TEST_CASE("Anthropic stream start handles initial content and rejects bad envelopes") {
-  AnthropicAdapter adapter;
+  const auto adapter = anthropic_adapter();
   ProviderDecodeState state;
   state.response.provider_request_id = "header-id";
   auto result = decode(
-      adapter, "message_start",
+      *adapter, "message_start",
       R"({"type":"message_start","message":{"type":"message","request_id":"body-id","content":[{"type":"text","text":"initial"},{"type":"tool_use","id":"id","name":"lookup","input":{}}],"stop_reason":null,"usage":{"input_tokens":2}}})",
       state);
   REQUIRE(result);
@@ -153,7 +164,7 @@ TEST_CASE("Anthropic stream start handles initial content and rejects bad envelo
   CHECK(std::get<ProviderTextDelta>(result->front()).text == "initial");
   CHECK(state.response.provider_request_id == "header-id");
   require_protocol(decode(
-      adapter, "message_start",
+      *adapter, "message_start",
       R"({"type":"message_start","message":{"type":"message","content":[]}})", state));
   constexpr std::array invalid{
       R"({"type":"message_start"})",
@@ -168,14 +179,14 @@ TEST_CASE("Anthropic stream start handles initial content and rejects bad envelo
   };
   for (const auto body : invalid) {
     ProviderDecodeState fresh;
-    require_protocol(decode(adapter, "message_start", body, fresh));
+    require_protocol(decode(*adapter, "message_start", body, fresh));
   }
 }
 TEST_CASE("Anthropic stream content start rejects invalid lifecycle and shapes") {
-  AnthropicAdapter adapter;
+  const auto adapter = anthropic_adapter();
   ProviderDecodeState empty;
   require_protocol(decode(
-      adapter, "content_block_start",
+      *adapter, "content_block_start",
       R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})",
       empty));
   constexpr std::array invalid{
@@ -188,17 +199,17 @@ TEST_CASE("Anthropic stream content start rejects invalid lifecycle and shapes")
   };
   for (const auto body : invalid) {
     ProviderDecodeState state;
-    start_anthropic_message(adapter, state);
-    require_protocol(decode(adapter, "content_block_start", body, state));
+    start_anthropic_message(*adapter, state);
+    require_protocol(decode(*adapter, "content_block_start", body, state));
   }
-  auto state = text_state(adapter);
+  auto state = text_state(*adapter);
   require_protocol(decode(
-      adapter, "content_block_start",
+      *adapter, "content_block_start",
       R"({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}})",
       state));
 }
 TEST_CASE("Anthropic stream content deltas validate indexes, targets, and payloads") {
-  AnthropicAdapter adapter;
+  const auto adapter = anthropic_adapter();
   constexpr std::array invalid_text{
       R"({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"x"}})",
       R"({"type":"content_block_delta","index":0})",
@@ -210,38 +221,38 @@ TEST_CASE("Anthropic stream content deltas validate indexes, targets, and payloa
       R"({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}})",
   };
   for (const auto body : invalid_text) {
-    auto state = text_state(adapter);
-    require_protocol(decode(adapter, "content_block_delta", body, state));
+    auto state = text_state(*adapter);
+    require_protocol(decode(*adapter, "content_block_delta", body, state));
   }
-  auto text = text_state(adapter);
+  auto text = text_state(*adapter);
   auto delta = decode(
-      adapter, "content_block_delta",
+      *adapter, "content_block_delta",
       R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x"}})",
       text);
   REQUIRE(delta);
   CHECK(std::get<ProviderTextDelta>(delta->front()).text == "x");
-  auto tool = tool_state(adapter);
+  auto tool = tool_state(*adapter);
   require_protocol(decode(
-      adapter, "content_block_delta",
+      *adapter, "content_block_delta",
       R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x"}})",
       tool));
   for (
       const auto body :
       {R"({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta"}})",
        R"({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":7}})"}) {
-    tool = tool_state(adapter);
-    require_protocol(decode(adapter, "content_block_delta", body, tool));
+    tool = tool_state(*adapter);
+    require_protocol(decode(*adapter, "content_block_delta", body, tool));
   }
 }
 TEST_CASE("Anthropic stream content stop normalizes empty tool arguments") {
-  AnthropicAdapter adapter;
-  auto tool = tool_state(adapter);
-  REQUIRE(decode(adapter, "content_block_stop",
+  const auto adapter = anthropic_adapter();
+  auto tool = tool_state(*adapter);
+  REQUIRE(decode(*adapter, "content_block_stop",
                  R"({"type":"content_block_stop","index":0})", tool));
   CHECK(std::get<ToolCallBlock>(tool.response.content.front()).arguments.text == "{}");
 }
 TEST_CASE("Anthropic stream skips thinking blocks but still validates them") {
-  AnthropicAdapter adapter;
+  const auto adapter = anthropic_adapter();
   constexpr std::array invalid_start{
       R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking"}})",
       R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":7}})",
@@ -250,19 +261,19 @@ TEST_CASE("Anthropic stream skips thinking blocks but still validates them") {
   };
   for (const auto body : invalid_start) {
     ProviderDecodeState state;
-    start_anthropic_message(adapter, state);
-    require_protocol(decode(adapter, "content_block_start", body, state));
+    start_anthropic_message(*adapter, state);
+    require_protocol(decode(*adapter, "content_block_start", body, state));
   }
 
   // Thinking produces no event, no response block, and no semantic output, so
   // a retry stays possible.
-  auto thinking = started_state(adapter, thinking_start);
+  auto thinking = started_state(*adapter, thinking_start);
   for (
       const auto body : {
           R"({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}})",
           R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}})",
       }) {
-    const auto skipped = decode(adapter, "content_block_delta", body, thinking);
+    const auto skipped = decode(*adapter, "content_block_delta", body, thinking);
     REQUIRE(skipped);
     CHECK(skipped->empty());
   }
@@ -278,30 +289,30 @@ TEST_CASE("Anthropic stream skips thinking blocks but still validates them") {
       R"({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}})",
   };
   for (const auto body : invalid_on_thinking) {
-    auto state = started_state(adapter, thinking_start);
-    require_protocol(decode(adapter, "content_block_delta", body, state));
+    auto state = started_state(*adapter, thinking_start);
+    require_protocol(decode(*adapter, "content_block_delta", body, state));
   }
   constexpr std::array thinking_deltas{
       R"({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"x"}})",
       R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"x"}})",
   };
   for (const auto body : thinking_deltas) {
-    auto redacted = started_state(adapter, redacted_start);
-    require_protocol(decode(adapter, "content_block_delta", body, redacted));
-    auto text = text_state(adapter);
-    require_protocol(decode(adapter, "content_block_delta", body, text));
+    auto redacted = started_state(*adapter, redacted_start);
+    require_protocol(decode(*adapter, "content_block_delta", body, redacted));
+    auto text = text_state(*adapter);
+    require_protocol(decode(*adapter, "content_block_delta", body, text));
   }
 
   // A skipped block holds its index: its stop is accepted, and the next block
   // takes the index after it.
-  REQUIRE(decode(adapter, "content_block_stop",
+  REQUIRE(decode(*adapter, "content_block_stop",
                  R"({"type":"content_block_stop","index":0})", thinking));
   require_protocol(decode(
-      adapter, "content_block_start",
+      *adapter, "content_block_start",
       R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})",
       thinking));
   REQUIRE(decode(
-      adapter, "content_block_start",
+      *adapter, "content_block_start",
       R"({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}})",
       thinking));
   REQUIRE(thinking.response.content.size() == 1);
@@ -310,24 +321,24 @@ TEST_CASE("Anthropic stream skips thinking blocks but still validates them") {
   // Thinking inside message_start holds its index the same way.
   ProviderDecodeState initial;
   REQUIRE(decode(
-      adapter, "message_start",
+      *adapter, "message_start",
       R"({"type":"message_start","message":{"type":"message","content":[{"type":"thinking","thinking":"hmm","signature":"sig"},{"type":"redacted_thinking","data":"x"},{"type":"text","text":"hi"}],"stop_reason":null}})",
       initial));
   REQUIRE(initial.response.content.size() == 1);
   CHECK(std::get<TextBlock>(initial.response.content.front()).text == "hi");
   REQUIRE(decode(
-      adapter, "content_block_start",
+      *adapter, "content_block_start",
       R"({"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}})",
       initial));
 }
 TEST_CASE("Anthropic stream message finish enforces lifecycle and usage") {
-  AnthropicAdapter adapter;
+  const auto adapter = anthropic_adapter();
   ProviderDecodeState empty;
   require_protocol(
-      decode(adapter, "message_delta",
+      decode(*adapter, "message_delta",
              R"({"type":"message_delta","delta":{"stop_reason":"end_turn"}})", empty));
   require_protocol(
-      decode(adapter, "message_stop", R"({"type":"message_stop"})", empty));
+      decode(*adapter, "message_stop", R"({"type":"message_stop"})", empty));
   constexpr std::array invalid{
       R"({"type":"message_delta"})",
       R"({"type":"message_delta","delta":[]})",
@@ -336,30 +347,30 @@ TEST_CASE("Anthropic stream message finish enforces lifecycle and usage") {
   };
   for (const auto body : invalid) {
     ProviderDecodeState state;
-    start_anthropic_message(adapter, state);
-    require_protocol(decode(adapter, "message_delta", body, state));
+    start_anthropic_message(*adapter, state);
+    require_protocol(decode(*adapter, "message_delta", body, state));
   }
   ProviderDecodeState state;
-  start_anthropic_message(adapter, state);
-  REQUIRE(decode(adapter, "message_delta",
+  start_anthropic_message(*adapter, state);
+  REQUIRE(decode(*adapter, "message_delta",
                  R"({"type":"message_delta","delta":{"stop_reason":null}})", state));
   require_protocol(
-      decode(adapter, "message_stop", R"({"type":"message_stop"})", state));
+      decode(*adapter, "message_stop", R"({"type":"message_stop"})", state));
   state = ProviderDecodeState{};
-  start_anthropic_message(adapter, state);
+  start_anthropic_message(*adapter, state);
   REQUIRE(decode(
-      adapter, "message_delta",
+      *adapter, "message_delta",
       R"({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":3}})",
       state));
-  REQUIRE(decode(adapter, "message_stop", R"({"type":"message_stop"})", state));
+  REQUIRE(decode(*adapter, "message_stop", R"({"type":"message_stop"})", state));
   CHECK(state.response.finish_reason == FinishReason::length);
   CHECK(state.response.usage.output_tokens == 3);
 }
 TEST_CASE("Anthropic stream envelopes and provider errors cover safe categories") {
-  AnthropicAdapter adapter;
+  const auto adapter = anthropic_adapter();
   ProviderDecodeState state;
-  require_protocol(decode(adapter, "ping", R"({})", state));
-  require_protocol(decode(adapter, "ping", R"({"type":"message_stop"})", state));
+  require_protocol(decode(*adapter, "ping", R"({})", state));
+  require_protocol(decode(*adapter, "ping", R"({"type":"message_stop"})", state));
   constexpr std::array cases{
       std::pair{"authentication_error", ErrorCategory::authentication},
       std::pair{"permission_error", ErrorCategory::authentication},
@@ -371,7 +382,7 @@ TEST_CASE("Anthropic stream envelopes and provider errors cover safe categories"
   for (const auto& [type, category] : cases) {
     const auto body = std::string{R"({"type":"error","error":{"type":")"} + type +
                       R"(","message":"private"},"request_id":"id"})";
-    auto result = decode(adapter, "error", body, state);
+    auto result = decode(*adapter, "error", body, state);
     REQUIRE_FALSE(result);
     CHECK(result.error().category == category);
     CHECK(result.error().provider_detail == std::string{"anthropic:"} + type);
@@ -384,7 +395,7 @@ TEST_CASE("Anthropic stream envelopes and provider errors cover safe categories"
        {R"({"type":"error"})", R"({"type":"error","error":[]})",
         R"({"type":"error","error":{"type":7}})",
         R"({"type":"error","error":{"type":"unsafe-secret-value"}})"}) {
-    auto result = decode(adapter, "error", body, state);
+    auto result = decode(*adapter, "error", body, state);
     REQUIRE_FALSE(result);
     CHECK(result.error().provider_detail == "anthropic:unknown_error");
   }

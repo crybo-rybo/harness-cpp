@@ -15,11 +15,12 @@
 #include "core/scrydantic.hpp"
 #include "kernel/error.hpp"
 #include "kernel/json_text.hpp"
+#include "kernel/transport/transport.hpp"
 
-#include <algorithm>
-#include <cctype>
 #include <cstddef>
+#include <expected>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <scry/config.hpp>
 #include <scrydantic/json.hpp>
@@ -30,6 +31,14 @@
 #include <vector>
 
 namespace scry::detail {
+
+[[nodiscard]] std::unique_ptr<ProviderAdapter> make_anthropic_adapter();
+[[nodiscard]] std::unique_ptr<ProviderAdapter> make_openai_adapter();
+
+[[nodiscard]] inline std::unexpected<Error> err(const ErrorCategory category,
+                                                std::string message) {
+  return std::unexpected(make_error(category, std::move(message)));
+}
 
 // Calls `encode` for the committed history, then for the turn's own messages,
 // stopping at the first failure.
@@ -92,11 +101,35 @@ encode_tools(const ModelRequest& request, const Append& append) {
   return encoded;
 }
 
-[[nodiscard]] inline std::string trim_trailing_slashes(std::string url) {
-  while (!url.empty() && url.back() == '/') {
-    url.pop_back();
+template <typename Choice>
+[[nodiscard]] constexpr std::optional<Choice>
+resolve_tool_choice(const bool has_tools, const ModelRequest& request,
+                    const std::string_view required_value,
+                    const std::string_view none_value) noexcept {
+  if (request.response_tool) {
+    return Choice{required_value};
   }
-  return url;
+  if (has_tools && request.disable_tools) {
+    return Choice{none_value};
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] inline std::string
+endpoint_url(std::string configured, const std::string_view full_path,
+             const std::string_view version_prefix = {}) {
+  while (!configured.empty() && configured.back() == '/') {
+    configured.pop_back();
+  }
+  if (configured.ends_with(full_path)) {
+    return configured;
+  }
+  if (!version_prefix.empty() && configured.ends_with(version_prefix)) {
+    configured.append(full_path.substr(version_prefix.size()));
+    return configured;
+  }
+  configured.append(full_path);
+  return configured;
 }
 
 // Config is immutable per Harness and validated once at Harness::create, so the
@@ -123,30 +156,14 @@ transport_request(const Config& config, std::string url,
   };
 }
 
-// Every JSON payload a request encoder embeds is canonical text Scry's own codec
-// produced, so the encoders use the stored text after one allocation-free
-// validation scan of every byte instead of re-parsing it into a document. That
-// scan keeps the rejection contract for a ModelRequest assembled by hand. A
-// payload spliced through a `const Json&` member is scanned by the codec as it is
-// written, so before the encode only its root is checked here; a payload carried
-// as a JSON string is scanned here, since the codec only quotes it.
+// A payload spliced through a `const Json&` member is scanned by the codec as it
+// is written, so before the encode only its root is checked here.
 [[nodiscard]] inline Status embedded_object_root(const std::string_view text,
                                                  const std::string_view message) {
   if (!json_root_is_object(text)) {
-    return std::unexpected(
-        make_error(ErrorCategory::invalid_config, std::string{message}));
+    return err(ErrorCategory::invalid_config, std::string{message});
   }
   return {};
-}
-
-[[nodiscard]] inline Status embedded_json_object(const std::string_view text,
-                                                 const std::string_view message) {
-  return validate_json_object(text, ErrorCategory::invalid_config, message);
-}
-
-[[nodiscard]] inline Status embedded_json_value(const std::string_view text,
-                                                const std::string_view message) {
-  return validate_json(text, ErrorCategory::invalid_config, message);
 }
 
 // Writes a request body. Sampling numbers reach the body as canonical_json_number
@@ -158,9 +175,9 @@ template <typename Body>
                                                       const std::string_view dialect) {
   auto encoded = encode_text(body);
   if (!encoded) {
-    return std::unexpected(make_error(
+    return err(
         ErrorCategory::invalid_config,
-        describe_codec_failure(std::string{dialect} + " request", encoded.error())));
+        describe_codec_failure(std::string{dialect} + " request", encoded.error()));
   }
   return std::move(*encoded);
 }
@@ -170,14 +187,10 @@ template <typename Body>
 [[nodiscard]] inline std::optional<std::string>
 sanitize_error_token(const std::string_view value) {
   constexpr std::size_t maximum_bytes = 96;
-  if (value.empty() || value.size() > maximum_bytes) {
+  if (value.size() > maximum_bytes || !transport_policy::valid_provider_token(value)) {
     return std::nullopt;
   }
-  const auto safe = std::ranges::all_of(value, [](const char character) {
-    const auto byte = static_cast<unsigned char>(character);
-    return std::isalnum(byte) != 0 || character == '_';
-  });
-  return safe ? std::optional<std::string>{value} : std::nullopt;
+  return std::string{value};
 }
 
 // Parses one SSE `data` payload. A rejection says why and where reading stopped, in
@@ -186,9 +199,9 @@ sanitize_error_token(const std::string_view value) {
 parse_payload(const std::string_view data, const std::string_view dialect) {
   auto root = scrydantic::JsonView::parse(data);
   if (!root) {
-    return std::unexpected(make_error(
+    return err(
         ErrorCategory::protocol,
-        describe_codec_failure(std::string{dialect} + " SSE data", root.error())));
+        describe_codec_failure(std::string{dialect} + " SSE data", root.error()));
   }
   return std::move(*root);
 }
@@ -201,10 +214,9 @@ template <typename Payload>
                                              const std::string_view dialect) {
   auto decoded = scrydantic::decode<Payload>(view);
   if (!decoded) {
-    return std::unexpected(
-        make_error(ErrorCategory::protocol,
-                   describe_codec_failure(std::string{dialect} + " stream data",
-                                          decoded.error())));
+    return err(
+        ErrorCategory::protocol,
+        describe_codec_failure(std::string{dialect} + " stream data", decoded.error()));
   }
   return std::move(*decoded);
 }
@@ -278,20 +290,18 @@ template <typename Dialect>
 [[nodiscard]] Result<Dialect*> begin_event(ProviderDecodeState& state,
                                            const std::string_view dialect_name) {
   if (state.completed) {
-    return std::unexpected(
-        make_error(ErrorCategory::protocol, std::string{dialect_name} +
-                                                " stream emitted data after its "
-                                                "terminal event"));
+    return err(ErrorCategory::protocol,
+               std::string{dialect_name} +
+                   " stream emitted data after its terminal event");
   }
   if (std::holds_alternative<std::monostate>(state.dialect)) {
     state.dialect.template emplace<Dialect>();
   }
   auto* decode = std::get_if<Dialect>(&state.dialect);
   if (decode == nullptr) {
-    return std::unexpected(make_error(
-        ErrorCategory::protocol, std::string{dialect_name} +
-                                     " stream received decode state owned by another "
-                                     "dialect"));
+    return err(ErrorCategory::protocol,
+               std::string{dialect_name} +
+                   " stream received decode state owned by another dialect");
   }
   return decode;
 }
@@ -304,6 +314,14 @@ inline void complete_response(ProviderDecodeState& state,
   out.push_back(ProviderCompleted{.response = std::move(state.response)});
 }
 
+inline void append_text_delta(std::string& dst, std::string text,
+                              ProviderDecodeState& state,
+                              std::vector<ProviderEvent>& out) {
+  dst.append(text);
+  state.semantic_output_consumed = true;
+  out.push_back(ProviderTextDelta{.text = std::move(text)});
+}
+
 // Appends a tool-argument fragment, rejecting it first when it would grow the
 // destination past the configured budget.
 [[nodiscard]] inline Status append_tool_arguments(std::string& destination,
@@ -311,11 +329,18 @@ inline void complete_response(ProviderDecodeState& state,
                                                   const std::size_t limit,
                                                   const std::string_view message) {
   if (destination.size() > limit || fragment.size() > limit - destination.size()) {
-    return std::unexpected(
-        make_error(ErrorCategory::resource_limit, std::string{message}));
+    return err(ErrorCategory::resource_limit, std::string{message});
   }
   destination.append(fragment);
   return {};
+}
+
+[[nodiscard]] inline Status finalize_tool_arguments(std::string& arguments,
+                                                    const std::string_view message) {
+  if (arguments.empty()) {
+    arguments = "{}";
+  }
+  return validate_json_object(arguments, ErrorCategory::protocol, message);
 }
 
 } // namespace scry::detail

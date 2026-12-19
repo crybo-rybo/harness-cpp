@@ -2,8 +2,6 @@
 #include "core/provider.hpp"
 #include "fixture_support.hpp"
 #include "kernel/json_text.hpp"
-#include "provider/anthropic.hpp"
-#include "provider/anthropic_content.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
@@ -17,14 +15,14 @@ using namespace scry;
 using namespace scry::detail;
 using namespace scry::test_fixtures;
 
-void start_message(AnthropicAdapter& adapter, ProviderDecodeState& state) {
+void start_message(const ProviderAdapter& adapter, ProviderDecodeState& state) {
   REQUIRE(decode(
       adapter, "message_start",
       R"({"type":"message_start","message":{"type":"message","content":[],"stop_reason":null,"usage":{"input_tokens":5}}})",
       state));
 }
 
-void start_tool(AnthropicAdapter& adapter, ProviderDecodeState& state,
+void start_tool(const ProviderAdapter& adapter, ProviderDecodeState& state,
                 const std::size_t index, const std::string_view id,
                 const std::string_view name) {
   const auto payload =
@@ -34,14 +32,14 @@ void start_tool(AnthropicAdapter& adapter, ProviderDecodeState& state,
   REQUIRE(decode(adapter, "content_block_start", payload, state));
 }
 
-void stop_tool(AnthropicAdapter& adapter, ProviderDecodeState& state,
+void stop_tool(const ProviderAdapter& adapter, ProviderDecodeState& state,
                const std::size_t index) {
   const auto payload = std::string{R"({"type":"content_block_stop","index":)"} +
                        std::to_string(index) + "}";
   REQUIRE(decode(adapter, "content_block_stop", payload, state));
 }
 
-void append_arguments(AnthropicAdapter& adapter, ProviderDecodeState& state,
+void append_arguments(const ProviderAdapter& adapter, ProviderDecodeState& state,
                       const std::size_t index, const std::string_view encoded_json) {
   const auto payload = std::string{R"({"type":"content_block_delta","index":)"} +
                        std::to_string(index) +
@@ -53,26 +51,26 @@ void append_arguments(AnthropicAdapter& adapter, ProviderDecodeState& state,
 } // namespace
 
 TEST_CASE("Anthropic stream preserves multiple independently fragmented tool calls") {
-  AnthropicAdapter adapter;
+  const auto adapter = anthropic_adapter();
   ProviderDecodeState state;
-  start_message(adapter, state);
+  start_message(*adapter, state);
 
-  start_tool(adapter, state, 0, "call-weather", "weather");
-  append_arguments(adapter, state, 0, R"({\"city\":)");
-  append_arguments(adapter, state, 0, R"(\"Paris\"})");
-  stop_tool(adapter, state, 0);
+  start_tool(*adapter, state, 0, "call-weather", "weather");
+  append_arguments(*adapter, state, 0, R"({\"city\":)");
+  append_arguments(*adapter, state, 0, R"(\"Paris\"})");
+  stop_tool(*adapter, state, 0);
 
-  start_tool(adapter, state, 1, "call-days", "days");
-  append_arguments(adapter, state, 1, R"({\"days\":)");
-  append_arguments(adapter, state, 1, "3}");
-  stop_tool(adapter, state, 1);
+  start_tool(*adapter, state, 1, "call-days", "days");
+  append_arguments(*adapter, state, 1, R"({\"days\":)");
+  append_arguments(*adapter, state, 1, "3}");
+  stop_tool(*adapter, state, 1);
 
   REQUIRE(decode(
-      adapter, "message_delta",
+      *adapter, "message_delta",
       R"({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}})",
       state));
   const auto completed =
-      decode(adapter, "message_stop", R"({"type":"message_stop"})", state);
+      decode(*adapter, "message_stop", R"({"type":"message_stop"})", state);
   REQUIRE(completed);
   REQUIRE(completed->size() == 1);
 
@@ -92,36 +90,36 @@ TEST_CASE("Anthropic stream preserves multiple independently fragmented tool cal
 }
 
 TEST_CASE("Anthropic streamed argument limit rejects before appending") {
-  AnthropicAdapter adapter;
+  const auto adapter = anthropic_adapter();
 
   SECTION("exact boundary remains valid") {
     ProviderDecodeState state{.max_tool_arguments_bytes = 7};
-    start_message(adapter, state);
-    start_tool(adapter, state, 0, "call-1", "lookup");
-    append_arguments(adapter, state, 0, R"({\"x\":)");
-    append_arguments(adapter, state, 0, "1}");
+    start_message(*adapter, state);
+    start_tool(*adapter, state, 0, "call-1", "lookup");
+    append_arguments(*adapter, state, 0, R"({\"x\":)");
+    append_arguments(*adapter, state, 0, "1}");
 
     auto& arguments =
         std::get<ToolCallBlock>(state.response.content.front()).arguments.text;
     REQUIRE(arguments == R"({"x":1})");
     const auto over = decode(
-        adapter, "content_block_delta",
+        *adapter, "content_block_delta",
         R"({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":" "}})",
         state);
     REQUIRE_FALSE(over);
     CHECK(over.error().category == ErrorCategory::resource_limit);
     CHECK(arguments == R"({"x":1})");
 
-    stop_tool(adapter, state, 0);
+    stop_tool(*adapter, state, 0);
     CHECK(arguments == R"({"x":1})");
   }
 
   SECTION("first oversized fragment leaves the destination empty") {
     ProviderDecodeState state{.max_tool_arguments_bytes = 6};
-    start_message(adapter, state);
-    start_tool(adapter, state, 0, "call-1", "lookup");
+    start_message(*adapter, state);
+    start_tool(*adapter, state, 0, "call-1", "lookup");
     const auto over = decode(
-        adapter, "content_block_delta",
+        *adapter, "content_block_delta",
         R"({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"x\":1}"}})",
         state);
     REQUIRE_FALSE(over);
@@ -132,34 +130,35 @@ TEST_CASE("Anthropic streamed argument limit rejects before appending") {
 }
 
 TEST_CASE("Anthropic stream rejects malformed JSON assembled from valid deltas") {
-  AnthropicAdapter adapter;
+  const auto adapter = anthropic_adapter();
   ProviderDecodeState state;
-  start_message(adapter, state);
-  start_tool(adapter, state, 0, "call-1", "lookup");
-  append_arguments(adapter, state, 0, R"({\"x\":)");
-  append_arguments(adapter, state, 0, "]}");
+  start_message(*adapter, state);
+  start_tool(*adapter, state, 0, "call-1", "lookup");
+  append_arguments(*adapter, state, 0, R"({\"x\":)");
+  append_arguments(*adapter, state, 0, "]}");
 
-  require_protocol(decode(adapter, "content_block_stop",
+  require_protocol(decode(*adapter, "content_block_stop",
                           R"({"type":"content_block_stop","index":0})", state));
   CHECK(std::get<ToolCallBlock>(state.response.content.front()).arguments.text ==
         R"({"x":]})");
 }
 
 TEST_CASE("Anthropic tool arguments require JSON object roots") {
-  AnthropicAdapter adapter;
+  const auto adapter = anthropic_adapter();
 
   SECTION("streamed input") {
     ProviderDecodeState state;
-    start_message(adapter, state);
-    start_tool(adapter, state, 0, "call-1", "lookup");
-    append_arguments(adapter, state, 0, R"([1,2])");
-    require_protocol(decode(adapter, "content_block_stop",
+    start_message(*adapter, state);
+    start_tool(*adapter, state, 0, "call-1", "lookup");
+    append_arguments(*adapter, state, 0, R"([1,2])");
+    require_protocol(decode(*adapter, "content_block_stop",
                             R"({"type":"content_block_stop","index":0})", state));
   }
 
   SECTION("non-streaming input") {
-    const auto decoded = anthropic_content(
-        R"({"type":"tool_use","id":"call-1","name":"lookup","input":[]})", false);
+    const auto decoded = anthropic_content_via_stream(
+        *adapter, R"({"type":"tool_use","id":"call-1","name":"lookup","input":[]})",
+        false);
     REQUIRE_FALSE(decoded);
     CHECK(decoded.error().category == ErrorCategory::protocol);
   }

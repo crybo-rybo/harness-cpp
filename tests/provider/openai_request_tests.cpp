@@ -1,6 +1,5 @@
 #include "core/model.hpp"
 #include "fixture_support.hpp"
-#include "provider/openai.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -83,8 +82,8 @@ using namespace scry::test_fixtures;
 }
 
 void require_invalid_request(const Config& value, const ModelRequest& model_request) {
-  OpenAiAdapter adapter;
-  const auto encoded = adapter.make_request(value, model_request);
+  const auto adapter = openai_adapter();
+  const auto encoded = adapter->make_request(value, model_request);
   REQUIRE_FALSE(encoded);
   CHECK(encoded.error().category == ErrorCategory::invalid_config);
   CHECK(encoded.error().message.find("sanitized-key") == std::string::npos);
@@ -93,8 +92,8 @@ void require_invalid_request(const Config& value, const ModelRequest& model_requ
 } // namespace
 
 TEST_CASE("OpenAI request carries its endpoint and headers") {
-  OpenAiAdapter adapter;
-  const auto encoded = adapter.make_request(openai_config(), request());
+  const auto adapter = openai_adapter();
+  const auto encoded = adapter->make_request(openai_config(), request());
   REQUIRE(encoded);
   CHECK(encoded->url == "https://api.openai.test/v1/chat/completions");
   // The transport prefixes body-derived error tokens with this namespace, so it
@@ -106,22 +105,22 @@ TEST_CASE("OpenAI request carries its endpoint and headers") {
 }
 
 TEST_CASE("OpenAI request omits max_tokens when the sampling value is unset") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   auto model_request = request();
   model_request.sampling.max_tokens.reset();
 
-  const auto encoded = adapter.make_request(openai_config(), model_request);
+  const auto encoded = adapter->make_request(openai_config(), model_request);
   REQUIRE(encoded);
   CHECK(encoded->body.find("max_tokens") == std::string::npos);
   CHECK(encoded->body.find(R"("temperature":1.5)") != std::string::npos);
 }
 
 TEST_CASE("OpenAI request omits temperature when unset and sends it when set") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   auto model_request = request();
   model_request.sampling.temperature.reset();
 
-  const auto unset = adapter.make_request(openai_config(), model_request);
+  const auto unset = adapter->make_request(openai_config(), model_request);
   REQUIRE(unset);
   CHECK_FALSE(json_view(unset->body).find("temperature").has_value());
 
@@ -129,7 +128,7 @@ TEST_CASE("OpenAI request omits temperature when unset and sends it when set") {
        {std::pair{0.0, std::string_view{"0"}}, std::pair{1.0, std::string_view{"1"}},
         std::pair{1.5, std::string_view{"1.5"}}}) {
     model_request.sampling.temperature = value;
-    const auto encoded = adapter.make_request(openai_config(), model_request);
+    const auto encoded = adapter->make_request(openai_config(), model_request);
     REQUIRE(encoded);
     const auto temperature = json_view(encoded->body).find("temperature");
     REQUIRE(temperature);
@@ -138,31 +137,31 @@ TEST_CASE("OpenAI request omits temperature when unset and sends it when set") {
 }
 
 TEST_CASE("OpenAI request sends a configured seed and omits an unset one") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   auto model_request = request();
 
-  const auto unseeded = adapter.make_request(openai_config(), model_request);
+  const auto unseeded = adapter->make_request(openai_config(), model_request);
   REQUIRE(unseeded);
   CHECK(unseeded->body.find(R"("seed")") == std::string::npos);
 
   model_request.sampling.seed = std::numeric_limits<std::uint32_t>::max();
-  const auto seeded = adapter.make_request(openai_config(), model_request);
+  const auto seeded = adapter->make_request(openai_config(), model_request);
   REQUIRE(seeded);
   CHECK(seeded->body.find(R"("seed":4294967295)") != std::string::npos);
 }
 
 TEST_CASE("OpenAI request can disable reasoning without changing the default") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   auto no_reasoning = openai_config();
   no_reasoning.reasoning_mode = ReasoningMode::disabled;
 
-  const auto encoded = adapter.make_request(no_reasoning, request());
+  const auto encoded = adapter->make_request(no_reasoning, request());
   REQUIRE(encoded);
   CHECK(encoded->body.find(R"("reasoning_effort":"none")") != std::string::npos);
 }
 
 TEST_CASE("OpenAI endpoint normalization accepts only the documented base forms") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   constexpr std::array cases{
       std::pair{"https://example.test", "https://example.test/v1/chat/completions"},
       std::pair{"https://example.test/", "https://example.test/v1/chat/completions"},
@@ -178,7 +177,7 @@ TEST_CASE("OpenAI endpoint normalization accepts only the documented base forms"
   const auto model_request = request();
   for (const auto& [base, expected] : cases) {
     INFO(base);
-    const auto encoded = adapter.make_request(openai_config(base), model_request);
+    const auto encoded = adapter->make_request(openai_config(base), model_request);
     REQUIRE(encoded);
     CHECK(encoded->url == expected);
     CHECK(header(*encoded, "accept") == "text/event-stream");
@@ -186,16 +185,16 @@ TEST_CASE("OpenAI endpoint normalization accepts only the documented base forms"
 }
 
 TEST_CASE("OpenAI authentication is optional for local servers") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   auto local = openai_config("http://localhost:11434/v1");
   local.api_key.clear();
-  const auto encoded = adapter.make_request(local, request());
+  const auto encoded = adapter->make_request(local, request());
   REQUIRE(encoded);
   CHECK(header(*encoded, "authorization").empty());
 }
 
 TEST_CASE("OpenAI request preserves assistant text-only and tool-only shapes") {
-  OpenAiAdapter adapter;
+  const auto adapter = openai_adapter();
   auto model_request = request();
   model_request.system_prompt.clear();
   model_request.messages = {
@@ -211,7 +210,7 @@ TEST_CASE("OpenAI request preserves assistant text-only and tool-only shapes") {
   model_request.tools.reset();
   model_request.sampling.top_p.reset();
 
-  const auto encoded = adapter.make_request(openai_config(), model_request);
+  const auto encoded = adapter->make_request(openai_config(), model_request);
   REQUIRE(encoded);
   CHECK(encoded->body.find(R"("content":"plain response")") != std::string::npos);
   CHECK(encoded->body.find(R"("content":null)") != std::string::npos);
