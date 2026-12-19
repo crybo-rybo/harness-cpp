@@ -26,7 +26,7 @@ constexpr scry::TurnId set_turn{42};
 static_assert(!unset_turn);
 static_assert(bool{set_turn});
 
-static_assert(scry::version == "0.11.0");
+static_assert(scry::version == "0.12.0");
 
 constexpr std::size_t kibibyte = 1024;
 constexpr scry::Config default_config{};
