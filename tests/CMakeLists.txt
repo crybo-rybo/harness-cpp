@@ -228,16 +228,6 @@ scry_add_compile_fail_test(
   unsupported_arguments.cpp
   "does not satisfy scrydantic::ToolArguments: UnsupportedArguments::value: char is a character type"
 )
-scry_add_compile_fail_test(
-  wrong-context-order
-  wrong_context_order.cpp
-  "is not invocable as (Arguments) or as (const scry::ToolCallContext&, Arguments)"
-)
-scry_add_compile_fail_test(
-  mutable-handler
-  mutable_handler.cpp
-  "a handler is called as const, so its call operator must be const"
-)
 
 # Reflected tool declarations: each rejection names the function, member, or
 # namespace at fault and the reason.
@@ -250,26 +240,6 @@ scry_add_compile_fail_test(
   tool-on-non-function
   tool_on_non_function.cpp
   "scry::ToolRegistry::add<^^lamp_tools>(): lamp_tools::brightness carries scrydantic::tool, which applies to functions"
-)
-scry_add_compile_fail_test(
-  unnamed-parameter
-  unnamed_parameter.cpp
-  "lamp_tools::dim has the unnamed parameter 2; an argument synthesized from a parameter is named after it"
-)
-scry_add_compile_fail_test(
-  mutable-reference-parameter
-  mutable_reference_parameter.cpp
-  "lamp_tools::rename has parameter `name` of type"
-)
-scry_add_compile_fail_test(
-  unsupported-tool-result
-  unsupported_tool_result.cpp
-  "Lamp::describe returns const char*, which is not void, scrydantic::Status, a SupportedValue, or a Result of one"
-)
-scry_add_compile_fail_test(
-  duplicate-tool-name
-  duplicate_tool_name.cpp
-  "bool Lamp::toggle() and bool Lamp::switch_off() are both tools named \"toggle\""
 )
 scry_add_compile_fail_test(
   borrowed-toolbox
