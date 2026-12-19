@@ -151,3 +151,16 @@ TEST_CASE("the elapsed-time cap ends retrying") {
   }
   CHECK(fixture.conversation.empty());
 }
+
+TEST_CASE("an interim Retry-After cannot suppress a retry of the final response") {
+  auto config = retry_config();
+  config.retry.max_elapsed = 5s;
+  auto fixture = make_harness_fixture(
+      config, {{.raw_response = "HTTP/1.1 103 Early Hints\r\nRetry-After: 8\r\n\r\n"
+                                "HTTP/1.1 429 Wait\r\nContent-Length: 0\r\n\r\n"},
+               scripted_response(anthropic_text_stream("done"))});
+  const auto completion = fixture.harness.send_and_wait(fixture.conversation, "retry");
+  REQUIRE(completion);
+  CHECK(completion->attempt_count == 2);
+  CHECK(fixture.server.requests().size() == 2);
+}

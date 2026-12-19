@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <initializer_list>
 #include <scrydantic/json.hpp>
 #include <string>
@@ -47,81 +48,79 @@ namespace stream_frames {
 anthropic_message_start(const std::string_view message_id,
                         const std::string_view request_id,
                         const std::uint32_t input_tokens) {
-  auto frame = std::string{"event: message_start\ndata: "};
-  frame += R"({"type":"message_start","message":{"id":)";
-  frame += scrydantic::escape_json_string(message_id);
-  if (!request_id.empty()) {
-    frame += R"(,"request_id":)" + scrydantic::escape_json_string(request_id);
-  }
-  frame += R"(,"type":"message","role":"assistant","content":[],)";
-  frame += R"("model":"test-model","stop_reason":null,"usage":{"input_tokens":)";
-  frame += std::to_string(input_tokens);
-  frame += R"(,"output_tokens":0}}})";
-  frame += "\n\n";
-  return frame;
+  const auto req = request_id.empty()
+                       ? std::string{}
+                       : std::format(R"(,"request_id":{})",
+                                     scrydantic::escape_json_string(request_id));
+  return std::format(
+      "event: message_start\n"
+      R"(data: {{"type":"message_start","message":{{"id":{}{},"type":"message",)"
+      R"("role":"assistant","content":[],"model":"test-model","stop_reason":null,)"
+      R"("usage":{{"input_tokens":{},"output_tokens":0}}}}}})"
+      "\n\n",
+      scrydantic::escape_json_string(message_id), req, input_tokens);
 }
 
 [[nodiscard]] inline std::string
 anthropic_message_end(const std::string_view stop_reason,
                       const std::size_t output_tokens) {
-  auto frame = std::string{"event: message_delta\ndata: "};
-  frame += R"({"type":"message_delta","delta":{"stop_reason":)";
-  frame += scrydantic::escape_json_string(stop_reason);
-  frame += R"(},"usage":{"output_tokens":)";
-  frame += std::to_string(output_tokens);
-  frame += R"(}})";
-  frame += "\n\nevent: message_stop\ndata: ";
-  frame += R"({"type":"message_stop"})";
-  frame += "\n\n";
-  return frame;
+  return std::format(
+      "event: message_delta\n"
+      R"(data: {{"type":"message_delta","delta":{{"stop_reason":{}}},"usage":{{"output_tokens":{}}}}})"
+      "\n\n"
+      "event: message_stop\n"
+      R"(data: {{"type":"message_stop"}})"
+      "\n\n",
+      scrydantic::escape_json_string(stop_reason), output_tokens);
 }
 
 [[nodiscard]] inline std::string anthropic_text_block(const std::size_t index,
                                                       const std::string_view text) {
-  const auto position = std::to_string(index);
-  auto events = std::string{"event: content_block_start\ndata: "};
-  events += R"({"type":"content_block_start","index":)" + position + ",";
-  events += R"("content_block":{"type":"text","text":""}})";
-  events += "\n\nevent: content_block_delta\ndata: ";
-  events += R"({"type":"content_block_delta","index":)" + position + ",";
-  events += R"("delta":{"type":"text_delta","text":)";
-  events += scrydantic::escape_json_string(text);
-  events += R"(}})";
-  events += "\n\nevent: content_block_stop\ndata: ";
-  events += R"({"type":"content_block_stop","index":)" + position + "}";
-  events += "\n\n";
-  return events;
+  return std::format(
+      "event: content_block_start\n"
+      R"(data: {{"type":"content_block_start","index":{0},"content_block":{{"type":"text","text":""}}}})"
+      "\n\n"
+      "event: content_block_delta\n"
+      R"(data: {{"type":"content_block_delta","index":{0},"delta":{{"type":"text_delta","text":{1}}}}})"
+      "\n\n"
+      "event: content_block_stop\n"
+      R"(data: {{"type":"content_block_stop","index":{0}}})"
+      "\n\n",
+      index, scrydantic::escape_json_string(text));
 }
 
-[[nodiscard]] inline std::string anthropic_tool_block(const std::size_t index,
-                                                      const ToolUseBlock& block) {
-  const auto position = std::to_string(index);
-  auto events = std::string{"event: content_block_start\ndata: "};
-  events += R"({"type":"content_block_start","index":)" + position;
-  events += R"(,"content_block":{"type":"tool_use","id":)";
-  events += scrydantic::escape_json_string(block.id);
-  events += R"(,"name":)";
-  events += scrydantic::escape_json_string(block.name);
-  events += R"(,"input":{}}})";
-  events += "\n\n";
-  if (!block.arguments.empty()) {
-    events += "event: content_block_delta\ndata: ";
-    events += R"({"type":"content_block_delta","index":)" + position;
-    events += R"(,"delta":{"type":"input_json_delta","partial_json":)";
-    events += scrydantic::escape_json_string(block.arguments);
-    events += R"(}})";
-    events += "\n\n";
+[[nodiscard]] inline std::string
+anthropic_tool_blocks(std::size_t start_index,
+                      const std::initializer_list<ToolUseBlock> blocks) {
+  std::string events;
+  for (const auto& block : blocks) {
+    const auto delta =
+        block.arguments.empty()
+            ? std::string{}
+            : std::format(
+                  "event: content_block_delta\n"
+                  R"(data: {{"type":"content_block_delta","index":{},"delta":{{"type":"input_json_delta","partial_json":{}}}}})"
+                  "\n\n",
+                  start_index, scrydantic::escape_json_string(block.arguments));
+    events += std::format(
+        "event: content_block_start\n"
+        R"(data: {{"type":"content_block_start","index":{0},"content_block":{{"type":"tool_use","id":{1},"name":{2},"input":{{}}}}}})"
+        "\n\n"
+        "{3}"
+        "event: content_block_stop\n"
+        R"(data: {{"type":"content_block_stop","index":{0}}})"
+        "\n\n",
+        start_index, scrydantic::escape_json_string(block.id),
+        scrydantic::escape_json_string(block.name), delta);
+    ++start_index;
   }
-  events += "event: content_block_stop\ndata: ";
-  events += R"({"type":"content_block_stop","index":)" + position + "}";
-  events += "\n\n";
   return events;
 }
 
 // Everything each OpenAI-compatible chunk repeats before its choices array.
 [[nodiscard]] inline std::string openai_chunk_prefix(const std::string_view id) {
-  return R"(data: {"id":)" + scrydantic::escape_json_string(id) +
-         R"(,"object":"chat.completion.chunk","choices":)";
+  return std::format(R"(data: {{"id":{},"object":"chat.completion.chunk","choices":)",
+                     scrydantic::escape_json_string(id));
 }
 
 // The finish chunk, the usage chunk, and the terminating sentinel.
@@ -129,34 +128,32 @@ anthropic_message_end(const std::string_view stop_reason,
 openai_stream_end(const std::string_view prefix, const std::string_view finish_reason,
                   const std::uint32_t prompt_tokens,
                   const std::uint32_t completion_tokens) {
-  auto stream = std::string{prefix};
-  stream += R"([{"index":0,"delta":{},"finish_reason":)";
-  stream += scrydantic::escape_json_string(finish_reason);
-  stream += R"(}]})";
-  stream += "\n\n";
-  stream += prefix;
-  stream += R"([],"usage":{"prompt_tokens":)";
-  stream += std::to_string(prompt_tokens);
-  stream += R"(,"completion_tokens":)";
-  stream += std::to_string(completion_tokens);
-  stream += R"(,"total_tokens":)";
-  stream += std::to_string(prompt_tokens + completion_tokens);
-  stream += R"(}})";
-  stream += "\n\ndata: [DONE]\n\n";
-  return stream;
+  return std::format(
+      R"({0}[{{"index":0,"delta":{{}},"finish_reason":{1}}}]}})"
+      "\n\n"
+      R"({0}[],"usage":{{"prompt_tokens":{2},"completion_tokens":{3},"total_tokens":{4}}}}})"
+      "\n\n"
+      "data: [DONE]\n\n",
+      prefix, scrydantic::escape_json_string(finish_reason), prompt_tokens,
+      completion_tokens, prompt_tokens + completion_tokens);
 }
 
-[[nodiscard]] inline std::string openai_tool_call(const std::size_t index,
-                                                  const ToolUseBlock& block) {
-  auto entry = std::string{R"({"index":)"} + std::to_string(index);
-  entry += R"(,"id":)";
-  entry += scrydantic::escape_json_string(block.id);
-  entry += R"(,"type":"function","function":{"name":)";
-  entry += scrydantic::escape_json_string(block.name);
-  entry += R"(,"arguments":)";
-  entry += scrydantic::escape_json_string(block.arguments);
-  entry += R"(}})";
-  return entry;
+[[nodiscard]] inline std::string
+openai_tool_calls_json(const std::initializer_list<ToolUseBlock> blocks) {
+  std::string json;
+  std::size_t index = 0;
+  for (const auto& block : blocks) {
+    if (index != 0) {
+      json += ',';
+    }
+    json += std::format(
+        R"({{"index":{},"id":{},"type":"function","function":{{"name":{},"arguments":{}}}}})",
+        index, scrydantic::escape_json_string(block.id),
+        scrydantic::escape_json_string(block.name),
+        scrydantic::escape_json_string(block.arguments));
+    ++index;
+  }
+  return json;
 }
 
 } // namespace stream_frames
@@ -173,11 +170,9 @@ openai_stream_end(const std::string_view prefix, const std::string_view finish_r
     const std::string_view text, const std::string_view message_id = "msg_test",
     const std::string_view request_id = {}, const std::uint32_t input_tokens = 2,
     const std::uint32_t output_tokens = 2) {
-  auto stream =
-      stream_frames::anthropic_message_start(message_id, request_id, input_tokens);
-  stream += stream_frames::anthropic_text_block(0, text);
-  stream += stream_frames::anthropic_message_end("end_turn", output_tokens);
-  return stream;
+  return stream_frames::anthropic_message_start(message_id, request_id, input_tokens) +
+         stream_frames::anthropic_text_block(0, text) +
+         stream_frames::anthropic_message_end("end_turn", output_tokens);
 }
 
 /// Builds an Anthropic stream whose content is one or more tool_use blocks.
@@ -195,14 +190,9 @@ anthropic_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
                       const std::string_view message_id = "msg_tools",
                       const std::string_view stop_reason = "tool_use",
                       const std::uint32_t input_tokens = 3) {
-  auto stream = stream_frames::anthropic_message_start(message_id, {}, input_tokens);
-  auto index = std::size_t{0};
-  for (const auto& block : blocks) {
-    stream += stream_frames::anthropic_tool_block(index, block);
-    ++index;
-  }
-  stream += stream_frames::anthropic_message_end(stop_reason, blocks.size());
-  return stream;
+  return stream_frames::anthropic_message_start(message_id, {}, input_tokens) +
+         stream_frames::anthropic_tool_blocks(0, blocks) +
+         stream_frames::anthropic_message_end(stop_reason, blocks.size());
 }
 
 /// Builds an Anthropic stream whose content is a text block followed by one or
@@ -223,15 +213,10 @@ anthropic_text_tool_stream(const std::string_view text,
                            const std::string_view message_id = "msg_text_tools",
                            const std::string_view stop_reason = "tool_use",
                            const std::uint32_t input_tokens = 3) {
-  auto stream = stream_frames::anthropic_message_start(message_id, {}, input_tokens);
-  stream += stream_frames::anthropic_text_block(0, text);
-  auto index = std::size_t{1};
-  for (const auto& block : blocks) {
-    stream += stream_frames::anthropic_tool_block(index, block);
-    ++index;
-  }
-  stream += stream_frames::anthropic_message_end(stop_reason, index);
-  return stream;
+  return stream_frames::anthropic_message_start(message_id, {}, input_tokens) +
+         stream_frames::anthropic_text_block(0, text) +
+         stream_frames::anthropic_tool_blocks(1, blocks) +
+         stream_frames::anthropic_message_end(stop_reason, 1 + blocks.size());
 }
 
 /// Builds the canonical OpenAI-compatible text completion.
@@ -248,17 +233,14 @@ anthropic_text_tool_stream(const std::string_view text,
     const std::string_view text, const std::string_view completion_id = "chatcmpl-test",
     const std::uint32_t prompt_tokens = 4, const std::uint32_t completion_tokens = 2) {
   const auto prefix = stream_frames::openai_chunk_prefix(completion_id);
-  auto stream = prefix;
-  stream += R"([{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]})";
-  stream += "\n\n";
-  stream += prefix;
-  stream += R"([{"index":0,"delta":{"content":)";
-  stream += scrydantic::escape_json_string(text);
-  stream += R"(},"finish_reason":null}]})";
-  stream += "\n\n";
-  stream += stream_frames::openai_stream_end(prefix, "stop", prompt_tokens,
-                                             completion_tokens);
-  return stream;
+  return std::format(
+      R"({0}[{{"index":0,"delta":{{"role":"assistant"}},"finish_reason":null}}]}})"
+      "\n\n"
+      R"({0}[{{"index":0,"delta":{{"content":{1}}},"finish_reason":null}}]}})"
+      "\n\n{2}",
+      prefix, scrydantic::escape_json_string(text),
+      stream_frames::openai_stream_end(prefix, "stop", prompt_tokens,
+                                       completion_tokens));
 }
 
 /// Builds an OpenAI-compatible stream that announces one or more tool calls.
@@ -278,21 +260,12 @@ openai_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
                    const std::uint32_t prompt_tokens = 4,
                    const std::uint32_t completion_tokens = 3) {
   const auto prefix = stream_frames::openai_chunk_prefix(completion_id);
-  auto stream = prefix;
-  stream += R"([{"index":0,"delta":{"role":"assistant","tool_calls":[)";
-  auto index = std::size_t{0};
-  for (const auto& block : blocks) {
-    if (index != 0) {
-      stream += ",";
-    }
-    stream += stream_frames::openai_tool_call(index, block);
-    ++index;
-  }
-  stream += R"(]},"finish_reason":null}]})";
-  stream += "\n\n";
-  stream += stream_frames::openai_stream_end(prefix, "tool_calls", prompt_tokens,
-                                             completion_tokens);
-  return stream;
+  return std::format(
+      R"({0}[{{"index":0,"delta":{{"role":"assistant","tool_calls":[{1}]}},"finish_reason":null}}]}})"
+      "\n\n{2}",
+      prefix, stream_frames::openai_tool_calls_json(blocks),
+      stream_frames::openai_stream_end(prefix, "tool_calls", prompt_tokens,
+                                       completion_tokens));
 }
 
 /// Builds an OpenAI-compatible stream that delivers text and then announces one
@@ -315,26 +288,15 @@ openai_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
     const std::string_view finish_reason = "tool_calls",
     const std::uint32_t prompt_tokens = 4, const std::uint32_t completion_tokens = 3) {
   const auto prefix = stream_frames::openai_chunk_prefix(completion_id);
-  auto stream = prefix;
-  stream += R"([{"index":0,"delta":{"role":"assistant","content":)";
-  stream += scrydantic::escape_json_string(text);
-  stream += R"(},"finish_reason":null}]})";
-  stream += "\n\n";
-  stream += prefix;
-  stream += R"([{"index":0,"delta":{"tool_calls":[)";
-  auto index = std::size_t{0};
-  for (const auto& block : blocks) {
-    if (index != 0) {
-      stream += ",";
-    }
-    stream += stream_frames::openai_tool_call(index, block);
-    ++index;
-  }
-  stream += R"(]},"finish_reason":null}]})";
-  stream += "\n\n";
-  stream += stream_frames::openai_stream_end(prefix, finish_reason, prompt_tokens,
-                                             completion_tokens);
-  return stream;
+  return std::format(
+      R"({0}[{{"index":0,"delta":{{"role":"assistant","content":{1}}},"finish_reason":null}}]}})"
+      "\n\n"
+      R"({0}[{{"index":0,"delta":{{"tool_calls":[{2}]}},"finish_reason":null}}]}})"
+      "\n\n{3}",
+      prefix, scrydantic::escape_json_string(text),
+      stream_frames::openai_tool_calls_json(blocks),
+      stream_frames::openai_stream_end(prefix, finish_reason, prompt_tokens,
+                                       completion_tokens));
 }
 
 /// Builds the JSON body an OpenAI-compatible server returns with a non-2xx
@@ -349,12 +311,9 @@ openai_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
 /// @return A complete OpenAI-compatible error body.
 [[nodiscard]] inline std::string openai_error_body(const int status,
                                                    const std::string_view type) {
-  auto body = std::string{R"({"error":{"message":"scripted error","type":)"};
-  body += scrydantic::escape_json_string(type);
-  body += R"(,"code":)";
-  body += std::to_string(status);
-  body += "}}";
-  return body;
+  return std::format(
+      R"({{"error":{{"message":"scripted error","type":{},"code":{}}}}})",
+      scrydantic::escape_json_string(type), status);
 }
 
 /// Builds the JSON body Anthropic returns with a non-2xx status.
@@ -366,10 +325,9 @@ openai_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
 /// @param type Provider error type, for example `rate_limit_error`.
 /// @return A complete Anthropic error body.
 [[nodiscard]] inline std::string anthropic_error_body(const std::string_view type) {
-  auto body = std::string{R"({"type":"error","error":{"type":)"};
-  body += scrydantic::escape_json_string(type);
-  body += R"(,"message":"scripted error"}})";
-  return body;
+  return std::format(
+      R"({{"type":"error","error":{{"type":{},"message":"scripted error"}}}})",
+      scrydantic::escape_json_string(type));
 }
 
 } // namespace scry::testing

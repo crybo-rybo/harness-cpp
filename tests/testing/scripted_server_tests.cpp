@@ -449,3 +449,109 @@ TEST_CASE("destroying the server does not wait on a client that stopped reading"
   destroyer.join();
   CHECK(finished);
 }
+
+TEST_CASE("raw_response sends verbatim wire bytes and honors hold") {
+  auto server = start_server();
+  server.enqueue({
+      .hold = true,
+      .raw_response =
+          "HTTP/1.1 200 Raw\r\n"
+          "Content-Type: text/event-stream\r\n"
+          "request-id: raw-req\r\n"
+          "Connection: close\r\n"
+          "Content-Length: " +
+          std::to_string(scry::testing::anthropic_text_stream("raw answer").size()) +
+          "\r\n\r\n" + scry::testing::anthropic_text_stream("raw answer"),
+  });
+  auto harness = scry::Harness::create(anthropic_config(server));
+  REQUIRE(harness);
+  auto conversation = scry::Conversation::create();
+  REQUIRE(conversation);
+
+  std::optional<scry::Result<scry::Completion>> finished;
+  auto turn = harness->send(*conversation, "Raw question",
+                            {
+                                .on_finished =
+                                    [&finished](scry::Result<scry::Completion> result) {
+                                      finished = std::move(result);
+                                    },
+                            });
+  REQUIRE(turn);
+  REQUIRE(server.wait_for_request(1));
+  static_cast<void>(harness->update());
+  CHECK_FALSE(finished);
+
+  server.release();
+  REQUIRE(pump_until(*harness, [&finished] { return finished.has_value(); }));
+  REQUIRE(*finished);
+  CHECK((*finished)->text == "raw answer");
+  CHECK((*finished)->provider_request_id == "raw-req");
+}
+
+TEST_CASE("keep_alive reuses one accepted connection across sequential requests") {
+  auto server = start_server();
+  server.enqueue({
+      .headers = {{.name = "request-id", .value = "req-1"}},
+      .body_chunks = {scry::testing::anthropic_text_stream("first")},
+      .keep_alive = true,
+  });
+  server.enqueue({
+      .headers = {{.name = "request-id", .value = "req-2"}},
+      .body_chunks = {scry::testing::anthropic_text_stream("second")},
+      .keep_alive = false,
+  });
+  server.enqueue(answer(scry::testing::anthropic_text_stream("third")));
+
+  auto harness = scry::Harness::create(anthropic_config(server));
+  REQUIRE(harness);
+  auto first_conversation = scry::Conversation::create();
+  auto second_conversation = scry::Conversation::create();
+  auto third_conversation = scry::Conversation::create();
+  REQUIRE(first_conversation);
+  REQUIRE(second_conversation);
+  REQUIRE(third_conversation);
+
+  const auto first = harness->send_and_wait(*first_conversation, "One");
+  REQUIRE(first);
+  CHECK(first->text == "first");
+  CHECK(server.accepted_connections() == 1);
+
+  const auto second = harness->send_and_wait(*second_conversation, "Two");
+  REQUIRE(second);
+  CHECK(second->text == "second");
+  CHECK(server.accepted_connections() == 1);
+
+  // The second response had keep_alive = false, so the third request opens a
+  // new TCP connection.
+  const auto third = harness->send_and_wait(*third_conversation, "Three");
+  REQUIRE(third);
+  CHECK(third->text == "third");
+  CHECK(server.accepted_connections() == 2);
+  CHECK(server.requests().size() == 3);
+}
+
+TEST_CASE("an idle keep_alive connection lets a second harness use the server") {
+  auto server = start_server();
+  server.enqueue({
+      .body_chunks = {scry::testing::anthropic_text_stream("first")},
+      .keep_alive = true,
+  });
+  server.enqueue(answer(scry::testing::anthropic_text_stream("second")));
+
+  auto config = anthropic_config(server);
+  config.timeouts.transfer = 2s;
+  auto first = scry::Harness::create(config);
+  auto second = scry::Harness::create(config);
+  auto conversation = scry::Conversation::create();
+  REQUIRE(first);
+  REQUIRE(second);
+  REQUIRE(conversation);
+
+  // The first harness still owns a cached connection while the second connects.
+  REQUIRE(first->send_and_wait(*conversation, "One"));
+  auto reply = second->send_and_wait(*conversation, "Two");
+  REQUIRE(reply);
+  CHECK(reply->text == "second");
+  CHECK(server.accepted_connections() == 2);
+  CHECK(server.remaining() == 0);
+}

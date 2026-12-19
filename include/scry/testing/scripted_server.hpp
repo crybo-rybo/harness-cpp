@@ -34,9 +34,12 @@ struct CapturedRequest {
 
 /// One scripted answer to one HTTP request.
 ///
-/// The server sends the status line, the headers, and then each body chunk as
-/// one HTTP chunk of a chunked response, and it flushes each chunk separately.
-/// The response always has `Connection: close`.
+/// By default, the server sends the status line, the headers, and then each
+/// body chunk as one HTTP chunk of a chunked response, flushing each chunk
+/// separately, with `Connection: close`.
+///
+/// When `raw_response` is engaged, the server sends `*raw_response` verbatim
+/// instead of generating HTTP status lines, headers, or chunked framing.
 struct ScriptedResponse {
   /// HTTP status of the response.
   int status{200};
@@ -57,6 +60,15 @@ struct ScriptedResponse {
   /// chunked body. libcurl reports a retryable network failure. With 0, no
   /// body byte arrives, so the runtime can retry the request.
   std::optional<std::size_t> close_after_chunks{};
+  /// Complete HTTP wire bytes sent verbatim when engaged, ignoring `status`,
+  /// `headers`, `body_chunks`, `pause_after_chunks`, and `close_after_chunks`.
+  /// `hold` is still honored beforehand when true.
+  std::optional<std::string> raw_response{};
+  /// Keep the accepted TCP connection open after sending this response so
+  /// subsequent requests on the same socket are served in order. Synthesized
+  /// responses omit `Connection: close` when true. An idle connection is
+  /// closed if another client connects before the next request arrives.
+  bool keep_alive{false};
 };
 
 /// An HTTP server on 127.0.0.1 that answers requests from a script.
@@ -131,8 +143,12 @@ public:
   /// a pause now, the next hold or pause that it gets to continues at once.
   void release();
 
+  /// Returns how many TCP connections the server has accepted.
+  /// @return The accepted connection count.
+  [[nodiscard]] std::size_t accepted_connections() const;
+
 private:
-  class Impl;
+  struct Impl;
 
   explicit ScriptedServer(std::unique_ptr<Impl> impl) noexcept;
 

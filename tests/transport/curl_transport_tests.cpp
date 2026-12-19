@@ -1,6 +1,5 @@
 #include "kernel/transport/curl_transport.hpp"
 #include "kernel/transport/transport.hpp"
-#include "loopback_server.hpp"
 
 #include <algorithm>
 #include <array>
@@ -27,7 +26,6 @@ using scry::detail::BodyChunkSink;
 using scry::detail::CurlTransport;
 using scry::detail::TransportRequest;
 using scry::detail::TransportResult;
-using scry::test::LoopbackServer;
 using scry::testing::ScriptedResponse;
 using scry::testing::ScriptedServer;
 
@@ -231,11 +229,13 @@ TEST_CASE("curl transport sends extra headers and routes through a configured pr
   CHECK(has_header(posted, "x-scry-example", "1"));
 }
 
-// The scripted server always sends a chunked body, so a declared length needs
-// the raw server.
+// The scripted server synthesizes chunked responses by default, so a declared
+// length needs raw_response.
 TEST_CASE("curl transport enforces declared response size before the sink") {
-  const LoopbackServer server{"HTTP/1.1 200 OK\r\nContent-Length: 18\r\n"
-                              "Connection: close\r\n\r\nresponse-too-large"};
+  const auto server = serve({
+      .raw_response = "HTTP/1.1 200 OK\r\nContent-Length: 18\r\n"
+                      "Connection: close\r\n\r\nresponse-too-large",
+  });
   auto bounded_request = request(server.url());
   bounded_request.limits.max_response_bytes = 4;
   std::size_t sink_calls{};
@@ -304,11 +304,13 @@ TEST_CASE("curl transport falls back when response consumer error message is emp
   CHECK(result.error().provider_detail.empty());
 }
 
-// The scripted server frames every body itself, so malformed framing needs the
-// raw server.
+// The scripted server frames synthesized bodies itself, so malformed framing
+// needs raw_response.
 TEST_CASE("curl transport rejects malformed response framing") {
-  const LoopbackServer server{"HTTP/1.1 200 OK\r\nContent-Length: not-a-size\r\n"
-                              "Connection: close\r\n\r\nbody"};
+  const auto server = serve({
+      .raw_response = "HTTP/1.1 200 OK\r\nContent-Length: not-a-size\r\n"
+                      "Connection: close\r\n\r\nbody",
+  });
 
   const auto [result, body] = perform_once(request(server.url()));
 
@@ -576,13 +578,14 @@ TEST_CASE("curl transport rejects invalid request state before network IO") {
 }
 
 TEST_CASE("consecutive transfers reuse one connection") {
-  // The scripted server closes each connection after one response, so reuse
-  // needs the raw server to leave the connection open between the requests.
   constexpr std::string_view body = R"({"text":"hello"})";
   const std::string keep_alive =
       "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
       std::string{body};
-  const LoopbackServer server{keep_alive, 2};
+  auto server = ScriptedServer::create();
+  REQUIRE(server);
+  server->enqueue({.raw_response = keep_alive, .keep_alive = true});
+  server->enqueue({.raw_response = keep_alive, .keep_alive = false});
   CurlTransport transport;
   std::stop_source shutdown;
   const std::atomic cancelled{false};
@@ -591,7 +594,7 @@ TEST_CASE("consecutive transfers reuse one connection") {
     INFO("attempt " << attempt);
     std::string received;
     auto sink = append_to(received);
-    const auto result = transport.perform(request(server.url() + "v1/messages"),
+    const auto result = transport.perform(request(server->url() + "/v1/messages"),
                                           shutdown.get_token(), cancelled, sink);
     REQUIRE(result);
     CHECK(result->status_code == 200);
@@ -600,16 +603,19 @@ TEST_CASE("consecutive transfers reuse one connection") {
 
   // Rebuilding the multi handle per attempt would discard libcurl's connection
   // cache and force a second TCP connect, and with TLS a second handshake.
-  CHECK(server.accepted_connections() == 1);
+  CHECK(server->accepted_connections() == 1);
 }
 
-// The scripted server sends no interim response, so this needs the raw server.
+// Synthesized responses send no interim status line, so 100 Continue needs
+// raw_response.
 TEST_CASE("curl transport discards interim metadata and honors disabled TLS checks") {
-  const LoopbackServer server{"HTTP/1.1 100 Continue\r\n"
-                              "request-id: interim-request\r\n\r\n"
-                              "HTTP/1.1 200 OK\r\n"
-                              "request-id: final-request\r\n"
-                              "Content-Length: 2\r\nConnection: close\r\n\r\nok"};
+  const auto server = serve({
+      .raw_response = "HTTP/1.1 100 Continue\r\n"
+                      "request-id: interim-request\r\n\r\n"
+                      "HTTP/1.1 200 OK\r\n"
+                      "request-id: final-request\r\n"
+                      "Content-Length: 2\r\nConnection: close\r\n\r\nok",
+  });
   auto local_request = request(server.url());
   local_request.tls_verify_peer = false;
   local_request.timeouts.connect = std::chrono::milliseconds::max();
@@ -732,7 +738,9 @@ TEST_CASE("curl transport rejects oversized request-id before delivering body") 
 TEST_CASE("curl transport counts headers and body against max_response_bytes") {
   constexpr std::string_view headers = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n";
   constexpr std::string_view body_payload = "123456";
-  const LoopbackServer server{std::string{headers} + std::string{body_payload}};
+  const auto server = serve({
+      .raw_response = std::string{headers} + std::string{body_payload},
+  });
   auto bounded_request = request(server.url());
   // Headers fit within the budget, and the body is smaller than the limit on
   // its own, so only header + body exceeds max_response_bytes.
@@ -771,8 +779,10 @@ TEST_CASE("curl transport uses the first valid Retry-After from the final respon
   };
   for (const auto& test : cases) {
     CAPTURE(test.headers);
-    const LoopbackServer server{"HTTP/1.1 503 Unavailable\r\n" + test.headers +
-                                "Content-Length: 0\r\n\r\n"};
+    const auto server = serve({
+        .raw_response =
+            "HTTP/1.1 503 Unavailable\r\n" + test.headers + "Content-Length: 0\r\n\r\n",
+    });
     const auto [result, body] = perform_once(request(server.url()));
     REQUIRE_FALSE(result);
     CHECK(result.error().http_status == 503);
@@ -782,10 +792,11 @@ TEST_CASE("curl transport uses the first valid Retry-After from the final respon
 }
 
 TEST_CASE("curl transport applies request-id and retry metadata from trailers") {
-  const LoopbackServer server{
-      "HTTP/1.1 429 Wait\r\nTransfer-Encoding: chunked\r\n"
-      "Trailer: Request-Id, Retry-After\r\n\r\n"
-      "1\r\nx\r\n0\r\nRequest-Id: trace-42\r\nRetry-After: 7\r\n\r\n"};
+  const auto server = serve({
+      .raw_response = "HTTP/1.1 429 Wait\r\nTransfer-Encoding: chunked\r\n"
+                      "Trailer: Request-Id, Retry-After\r\n\r\n"
+                      "1\r\nx\r\n0\r\nRequest-Id: trace-42\r\nRetry-After: 7\r\n\r\n",
+  });
   const auto [result, body] = perform_once(request(server.url()));
   REQUIRE_FALSE(result);
   CHECK(result.error().category == ErrorCategory::rate_limit);
@@ -804,7 +815,7 @@ TEST_CASE("curl transport rejects malformed fields and oversized trailer ids") {
   };
   for (const auto& response : responses) {
     CAPTURE(response);
-    const LoopbackServer server{response};
+    const auto server = serve({.raw_response = response});
     const auto outcome = perform_once(request(server.url()));
     REQUIRE_FALSE(outcome.result);
     CHECK(outcome.result.error().category == ErrorCategory::protocol);
