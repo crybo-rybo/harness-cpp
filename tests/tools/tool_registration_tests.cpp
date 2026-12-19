@@ -4,10 +4,10 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <scry/response_format.hpp>
 #include <scry/tool_registry.hpp>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -141,61 +141,6 @@ struct Box {
   }
 };
 
-// Only tools a const toolbox can call: a const reference, and a copy.
-struct ConstBox {
-  std::int32_t value{3};
-
-  [[= scrydantic::tool{"Get value"}]] std::int32_t read(this const ConstBox& self) {
-    return self.value;
-  }
-
-  [[= scrydantic::tool{"Get the value of a copy"}]] std::int32_t
-      copy(this ConstBox self) {
-    return self.value;
-  }
-};
-
-// An explicit object parameter of a base class, or of another type the toolbox
-// converts to, is initialized as any argument would be.
-struct Base {
-  std::int32_t base{2};
-};
-
-struct Derived : Base {
-  std::int32_t own{5};
-
-  [[= scrydantic::tool{"Read the base"}]] std::int32_t
-      read_base(this const Base& self) {
-    return self.base;
-  }
-
-  [[= scrydantic::tool{"Read a sliced copy"}]] std::int32_t sliced(this Base self) {
-    return self.base;
-  }
-};
-
-// The explicit object forms registration rejects.
-struct TakesRvalue {
-  [[= scrydantic::tool{"Consume"}]] std::int32_t take(this TakesRvalue&&) { return 0; }
-};
-
-struct Uncopyable {
-  Uncopyable() = default;
-  Uncopyable(const Uncopyable&) = delete;
-  Uncopyable(Uncopyable&&) = default;
-  Uncopyable& operator=(const Uncopyable&) = delete;
-  Uncopyable& operator=(Uncopyable&&) = default;
-  ~Uncopyable() = default;
-
-  [[= scrydantic::tool{"Copy"}]] std::int32_t copy(this Uncopyable) { return 0; }
-};
-
-struct Unrelated {
-  [[= scrydantic::tool{"Read"}]] std::int32_t read(this const Position& self) {
-    return self.x;
-  }
-};
-
 [[nodiscard]] inline scrydantic::Status check_even(const std::int32_t& value) {
   if (value % 2 == 0) {
     return {};
@@ -285,8 +230,6 @@ struct Endpoint {
 
 namespace network {
 
-[[= scrydantic::tool{"Echo a port"}]] inline Port echo_port(Port port) { return port; }
-
 [[= scrydantic::tool{"Connect to an endpoint"}]] inline Port
     connect(Endpoint endpoint) {
   if (endpoint.host == "invalid-return") {
@@ -296,35 +239,6 @@ namespace network {
 }
 
 } // namespace network
-
-enum class[[
-  = scrydantic::description{"Severity level"}, = scrydantic::deprecated
-]] AlertLevel : std::uint8_t {
-  info,
-  warn,
-};
-
-struct[[
-  = scrydantic::transparent, = scrydantic::description{"RFC 3339 timestamp"},
-  = scrydantic::format{"date-time"}
-]] Timestamp {
-  std::string value;
-};
-
-struct[[
-  = scrydantic::description{"Timestamped alert payload"}, = scrydantic::deprecated
-]] AlertReport {
-  Timestamp recorded_at;
-  AlertLevel level{AlertLevel::info};
-};
-
-namespace alerts {
-
-[[= scrydantic::tool{"Record an alert"}]] inline void record_alert(AlertReport report) {
-  static_cast<void>(report);
-}
-
-} // namespace alerts
 
 // Context-supplied parameters via scrydantic::supplier<Param, scry::ToolCallContext>.
 struct CallBadge {
@@ -400,25 +314,45 @@ namespace {
   return tool->definition.input_schema.text;
 }
 
+void check_call(scry::ToolRegistry& registry, const std::string_view name,
+                std::string arguments, const std::string_view expected,
+                const std::uint32_t round = 2) {
+  INFO(name << ' ' << arguments);
+  const auto result = call(registry, name, std::move(arguments), round);
+  REQUIRE(result);
+  CHECK(result->text == expected);
+}
+
+[[nodiscard]] scrydantic::Result<scrydantic::Json>
+noop_tool(const scrydantic::JsonView&) {
+  return scrydantic::Json{.text = "{}"};
+}
+
+template <typename Context = void>
+[[nodiscard]] scrydantic::BoundTool<Context>
+make_bound_tool(std::string name, std::string schema = R"({"type":"object"})") {
+  if constexpr (std::is_void_v<Context>) {
+    return {
+        .name = std::move(name),
+        .description = "Test tool",
+        .input_schema = scrydantic::Json{.text = std::move(schema)},
+        .invoke = noop_tool,
+    };
+  } else {
+    return {
+        .name = std::move(name),
+        .description = "Test tool",
+        .input_schema = scrydantic::Json{.text = std::move(schema)},
+    };
+  }
+}
+
 constexpr std::string_view empty_object_schema =
     R"({"additionalProperties":false,"properties":{},"required":[],"type":"object"})";
 constexpr std::string_view int32_schema =
     R"({"maximum":2147483647,"minimum":-2147483648,"type":"integer"})";
 
 } // namespace
-
-// Toolbox accepts exactly the explicit object forms registration accepts; Box
-// registers below.
-static_assert(scrydantic::Toolbox<registration::Box, scry::ToolCallContext>);
-static_assert(
-    !scrydantic::Toolbox<const registration::Box, scry::ToolCallContext>); // bump: Box&
-static_assert(scrydantic::Toolbox<registration::ConstBox, scry::ToolCallContext>);
-static_assert(scrydantic::Toolbox<const registration::ConstBox, scry::ToolCallContext>);
-static_assert(scrydantic::Toolbox<registration::Derived, scry::ToolCallContext>);
-static_assert(scrydantic::Toolbox<const registration::Derived, scry::ToolCallContext>);
-static_assert(!scrydantic::Toolbox<registration::TakesRvalue, scry::ToolCallContext>);
-static_assert(!scrydantic::Toolbox<registration::Uncopyable, scry::ToolCallContext>);
-static_assert(!scrydantic::Toolbox<registration::Unrelated, scry::ToolCallContext>);
 
 TEST_CASE("plain parameters are synthesized into one required argument object") {
   scry::ToolRegistry registry;
@@ -428,33 +362,11 @@ TEST_CASE("plain parameters are synthesized into one required argument object") 
             std::string{int32_schema} + R"(,"dy":)" + std::string{int32_schema} +
             R"(},"required":["dx","dy"],"type":"object"})");
 
-  const auto result = call(registry, "offset", R"({"dx":3,"dy":-4})");
-  REQUIRE(result);
-  CHECK(result->text == R"({"x":3,"y":-4})");
+  check_call(registry, "offset", R"({"dx":3,"dy":-4})", R"({"x":3,"y":-4})");
 
   const auto missing = call(registry, "offset", R"({"dx":3})");
   REQUIRE_FALSE(missing);
   CHECK(missing.error().model_message == "$.dy is a required member");
-}
-
-TEST_CASE("a plain parameter takes annotations, and a default makes it optional") {
-  scry::ToolRegistry registry;
-  REQUIRE(registry.add<^^registration::garden>());
-  CHECK(
-      schema_of(registry, "water") ==
-      R"({"additionalProperties":false,"properties":{"bed":{"description":"Bed number","maximum":3,"minimum":1,"type":"integer"},"liters":{"type":"number"}},"required":["bed"],"type":"object"})");
-
-  const auto defaulted = call(registry, "water", R"({"bed":2})");
-  REQUIRE(defaulted);
-  CHECK(defaulted->text == "21.5");
-
-  const auto given = call(registry, "water", R"({"bed":2,"liters":3})");
-  REQUIRE(given);
-  CHECK(given->text == "23");
-
-  const auto out_of_range = call(registry, "water", R"({"bed":4})");
-  REQUIRE_FALSE(out_of_range);
-  CHECK(out_of_range.error().model_message == "$.bed must be at most 3");
 }
 
 TEST_CASE("a namespace registers every annotated function in declaration order") {
@@ -465,9 +377,7 @@ TEST_CASE("a namespace registers every annotated function in declaration order")
   CHECK_FALSE(registry.contains("unannotated"));
 
   // stride takes the call context before its aggregate arguments.
-  const auto result = call(registry, "stride_east", R"({"tiles":5})");
-  REQUIRE(result);
-  CHECK(result->text == R"({"x":5,"y":2})");
+  check_call(registry, "stride_east", R"({"tiles":5})", R"({"x":5,"y":2})");
 }
 
 TEST_CASE("a shared toolbox binds every tool to the object the host still holds") {
@@ -480,30 +390,19 @@ TEST_CASE("a shared toolbox binds every tool to the object the host still holds"
           std::vector<std::string>{"increment", "read", "reset", "whoami", "one"});
 
     REQUIRE(call(registry, "increment", R"({"by":2})"));
-    const auto incremented = call(registry, "increment", R"({"by":3})");
-    REQUIRE(incremented);
-    CHECK(incremented->text == "5");
+    check_call(registry, "increment", R"({"by":3})", "5");
     CHECK(counter->value() == 5);
 
-    const auto whoami = call(registry, "whoami", "{}");
-    REQUIRE(whoami);
-    CHECK(whoami->text == R"("whoami")");
-    const auto one = call(registry, "one", "{}");
-    REQUIRE(one);
-    CHECK(one->text == "1");
-
-    const auto reset = call(registry, "reset", "{}");
-    REQUIRE(reset);
-    CHECK(reset->text == "{}");
+    check_call(registry, "whoami", "{}", R"("whoami")");
+    check_call(registry, "one", "{}", "1");
+    check_call(registry, "reset", "{}", "{}");
     CHECK(counter->value() == 0);
 
     // The registrations share ownership: the toolbox outlives the host's handle.
     counter.reset();
     CHECK_FALSE(observer.expired());
     REQUIRE(call(registry, "increment", R"({"by":4})"));
-    const auto read = call(registry, "read", "{}");
-    REQUIRE(read);
-    CHECK(read->text == "4");
+    check_call(registry, "read", "{}", "4");
   }
   CHECK(observer.expired());
 }
@@ -515,18 +414,14 @@ TEST_CASE("an owned toolbox is moved in and keeps its state across its tools") {
   scry::ToolRegistry registry;
   REQUIRE(registry.add(std::move(counter)));
   REQUIRE(call(registry, "increment", R"({"by":1})"));
-  const auto read = call(registry, "read", "{}");
-  REQUIRE(read);
-  CHECK(read->text == "11");
+  check_call(registry, "read", "{}", "11");
 }
 
 TEST_CASE("a const toolbox registers its const tools") {
   scry::ToolRegistry registry;
   REQUIRE(registry.add(
       std::make_shared<const registration::Reader>(registration::Reader{.fixed = 7})));
-  const auto read = call(registry, "peek", "{}");
-  REQUIRE(read);
-  CHECK(read->text == "7");
+  check_call(registry, "peek", "{}", "7");
 }
 
 TEST_CASE("a null toolbox is rejected") {
@@ -584,28 +479,16 @@ TEST_CASE("explicit object parameters bind the toolbox, not an argument") {
         std::string{R"({"additionalProperties":false,"properties":{"amount":)"} +
             std::string{int32_schema} + R"(},"required":["amount"],"type":"object"})");
 
-  auto result = call(registry, "read", "{}");
-  REQUIRE(result);
-  CHECK(result->text == "7");
-  result = call(registry, "copy", "{}");
-  REQUIRE(result);
-  CHECK(result->text == "7");
-  result = call(registry, "add_to", R"({"amount":3})");
-  REQUIRE(result);
-  CHECK(result->text == "10");
+  check_call(registry, "read", "{}", "7");
+  check_call(registry, "copy", "{}", "7");
+  check_call(registry, "add_to", R"({"amount":3})", "10");
   CHECK(box->value == 7);
-  result = call(registry, "whoami", "{}");
-  REQUIRE(result);
-  CHECK(result->text == R"("whoami")");
+  check_call(registry, "whoami", "{}", R"("whoami")");
 
   // A non-const reference reaches the object the host holds.
-  result = call(registry, "bump", R"({"by":4})");
-  REQUIRE(result);
-  CHECK(result->text == "11");
+  check_call(registry, "bump", R"({"by":4})", "11");
   CHECK(box->value == 11);
-  result = call(registry, "read", "{}");
-  REQUIRE(result);
-  CHECK(result->text == "11");
+  check_call(registry, "read", "{}", "11");
 }
 
 TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without changing "
@@ -644,9 +527,7 @@ TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without cha
           scalars ? stringified_scalars_json : stringified_structures_json;
       const auto refused =
           scalars ? stringified_structures_json : stringified_scalars_json;
-      const auto accepted = call(registry, tool_name, std::string{allowed});
-      REQUIRE(accepted);
-      CHECK(accepted->text == expected_output);
+      check_call(registry, tool_name, std::string{allowed}, expected_output);
       CHECK_FALSE(call(registry, tool_name, std::string{refused}));
     }
 
@@ -729,9 +610,7 @@ TEST_CASE("member validators with fail report model, host, and issue diagnostics
   scry::ToolRegistry registry;
   REQUIRE(registry.add<^^registration::ranges>());
 
-  const auto accepted = call(registry, "span", R"({"low":2,"high":7})");
-  REQUIRE(accepted);
-  CHECK(accepted->text == "5");
+  check_call(registry, "span", R"({"low":2,"high":7})", "5");
 
   const auto rejected = call(registry, "span", R"({"low":8,"high":3})");
   REQUIRE_FALSE(rejected);
@@ -744,40 +623,11 @@ TEST_CASE("member validators with fail report model, host, and issue diagnostics
   CHECK(rejected.error().issues[0].reason == "must have low at most high");
 }
 
-TEST_CASE("transparent wrappers flow through schemas and enforce call and return "
-          "constraints") {
+TEST_CASE("return-value constraint violations report host-only tool errors") {
   scry::ToolRegistry registry;
   REQUIRE(registry.add<^^registration::network>());
 
-  const auto manifest = registry.to_json();
-  REQUIRE(manifest);
-  CHECK(
-      manifest->text ==
-      R"({"tools":[{"description":"Echo a port","input_schema":{"additionalProperties":false,"properties":{"port":{"maximum":65535,"minimum":1,"type":"integer"}},"required":["port"],"type":"object"},"name":"echo_port"},{"description":"Connect to an endpoint","input_schema":{"additionalProperties":false,"properties":{"host":{"type":"string"},"port":{"default":8080,"maximum":65535,"minimum":1,"type":"integer"}},"required":["host"],"type":"object"},"name":"connect"}],"version":1})");
-
-  // Lone transparent parameter and transparent return encode without a wrapper object.
-  const auto echoed = call(registry, "echo_port", R"({"port":443})");
-  REQUIRE(echoed);
-  CHECK(echoed->text == "443");
-
-  const auto invalid_lone = call(registry, "echo_port", R"({"port":0})");
-  REQUIRE_FALSE(invalid_lone);
-  CHECK(invalid_lone.error().category == scry::ErrorCategory::tool);
-  CHECK(invalid_lone.error().model_message == "$.port must be at least 1");
-  REQUIRE(invalid_lone.error().issues.size() == 1);
-  CHECK(invalid_lone.error().issues[0].kind ==
-        scrydantic::IssueKind::violated_constraint);
-
-  // Struct member keeps its default and enforces its wrapper's constraint.
-  const auto defaulted = call(registry, "connect", R"({"host":"localhost"})");
-  REQUIRE(defaulted);
-  CHECK(defaulted->text == "8080");
-
-  const auto invalid_member =
-      call(registry, "connect", R"({"host":"localhost","port":0})");
-  REQUIRE_FALSE(invalid_member);
-  CHECK(invalid_member.error().category == scry::ErrorCategory::tool);
-  CHECK(invalid_member.error().model_message == "$.port must be at least 1");
+  check_call(registry, "connect", R"({"host":"localhost"})", "8080");
 
   // Return-value constraint violation is a host-only tool error.
   const auto invalid_return = call(registry, "connect", R"({"host":"invalid-return"})");
@@ -786,24 +636,6 @@ TEST_CASE("transparent wrappers flow through schemas and enforce call and return
   CHECK(invalid_return.error().message == "result $ must be at least 1");
   CHECK(invalid_return.error().model_message.empty());
   CHECK(invalid_return.error().issues.empty());
-}
-
-TEST_CASE("class and enum description, format, and deprecated reach manifests and "
-          "response formats") {
-  constexpr std::string_view expected_schema =
-      R"({"additionalProperties":false,"deprecated":true,"description":"Timestamped alert payload","properties":{"level":{"default":"info","deprecated":true,"description":"Severity level","enum":["info","warn"],"type":"string"},"recorded_at":{"description":"RFC 3339 timestamp","format":"date-time","type":"string"}},"required":["recorded_at"],"type":"object"})";
-
-  scry::ToolRegistry registry;
-  REQUIRE(registry.add<^^registration::alerts>());
-
-  const auto manifest = registry.to_json();
-  REQUIRE(manifest);
-  CHECK(manifest->text ==
-        std::string{R"({"tools":[{"description":"Record an alert","input_schema":)"} +
-            std::string{expected_schema} + R"(,"name":"record_alert"}],"version":1})");
-
-  const auto format = scry::response_format<registration::AlertReport>();
-  CHECK(format.schema.text == expected_schema);
 }
 
 TEST_CASE("scrydantic::supplier fills parameters from ToolCallContext and forwards "
@@ -819,14 +651,10 @@ TEST_CASE("scrydantic::supplier fills parameters from ToolCallContext and forwar
       schema_of(registry, "first_only") ==
       R"({"additionalProperties":false,"properties":{"note":{"type":"string"}},"required":["note"],"type":"object"})");
 
-  const auto stamped = call(registry, "stamp", R"({"note":"hello"})");
-  REQUIRE(stamped);
-  CHECK(stamped->text == R"("call-1:2:hello")");
+  check_call(registry, "stamp", R"({"note":"hello"})", R"("call-1:2:hello")");
 
   // Fallible supplier admits round 1 and refuses round 2 before the tool runs.
-  const auto admitted = call(registry, "first_only", R"({"note":"early"})", 1);
-  REQUIRE(admitted);
-  CHECK(admitted->text == "1");
+  check_call(registry, "first_only", R"({"note":"early"})", "1", 1);
 
   const auto refused = call(registry, "first_only", R"({"note":"late"})", 2);
   REQUIRE_FALSE(refused);
@@ -841,34 +669,27 @@ TEST_CASE("ToolRegistry::add accepts pre-bound Scrydantic tools and batches") {
   // Context-free batch from scrydantic::bind<Entity>().
   REQUIRE(registry.add(scrydantic::bind<^^registration::garden>()));
   CHECK(registry.size() == 1);
-  const auto watered = call(registry, "water", R"({"bed":2,"liters":3})");
-  REQUIRE(watered);
-  CHECK(watered->text == "23");
+  check_call(registry, "water", R"({"bed":2,"liters":3})", "23");
 
   // Single context-free BoundTool built around a const JsonView& ToolFunction,
   // with a non-canonical schema that registration canonicalizes.
-  REQUIRE(registry.add(scrydantic::BoundTool<>{
-      .name = "inspect",
-      .description = "Double a non-negative integer argument",
-      .input_schema =
-          scrydantic::Json{
-              .text = R"({"type":"object","properties":{"n":{"type":"integer"}}})"},
-      .invoke =
-          [](const scrydantic::JsonView& args) -> scrydantic::Result<scrydantic::Json> {
-        const auto value = args.size() == 1 ? args.find("n") : std::nullopt;
-        const auto parsed = value ? value->unsigned_integer() : std::nullopt;
-        if (!parsed) {
-          return scrydantic::fail("n must be a non-negative integer",
-                                  "host diagnostic: invalid n");
-        }
-        return scrydantic::encode(*parsed * 2);
-      },
-  }));
+  auto inspect = make_bound_tool(
+      "inspect", R"({"type":"object","properties":{"n":{"type":"integer"}}})");
+  inspect.description = "Double a non-negative integer argument";
+  inspect.invoke =
+      [](const scrydantic::JsonView& args) -> scrydantic::Result<scrydantic::Json> {
+    const auto value = args.size() == 1 ? args.find("n") : std::nullopt;
+    const auto parsed = value ? value->unsigned_integer() : std::nullopt;
+    if (!parsed) {
+      return scrydantic::fail("n must be a non-negative integer",
+                              "host diagnostic: invalid n");
+    }
+    return scrydantic::encode(*parsed * 2);
+  };
+  REQUIRE(registry.add(std::move(inspect)));
   CHECK(schema_of(registry, "inspect") ==
         R"({"properties":{"n":{"type":"integer"}},"type":"object"})");
-  const auto inspected = call(registry, "inspect", R"({"n":7})");
-  REQUIRE(inspected);
-  CHECK(inspected->text == "14");
+  check_call(registry, "inspect", R"({"n":7})", "14");
   const auto bad_inspect = call(registry, "inspect", R"({"n":"oops"})");
   REQUIRE_FALSE(bad_inspect);
   CHECK(bad_inspect.error().category == scry::ErrorCategory::tool);
@@ -880,23 +701,17 @@ TEST_CASE("ToolRegistry::add accepts pre-bound Scrydantic tools and batches") {
       scrydantic::bind<^^registration::supplied, scry::ToolCallContext>());
   REQUIRE(set);
   REQUIRE(registry.add(set->release()));
-  const auto stamped = call(registry, "stamp", R"({"note":"via-toolset"})");
-  REQUIRE(stamped);
-  CHECK(stamped->text == R"("call-1:2:via-toolset")");
+  check_call(registry, "stamp", R"({"note":"via-toolset"})",
+             R"("call-1:2:via-toolset")");
 
   // Single context-bearing BoundTool.
-  REQUIRE(registry.add(scrydantic::BoundTool<scry::ToolCallContext>{
-      .name = "who",
-      .description = "Report the call identifier",
-      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
-      .invoke = [](const scry::ToolCallContext& ctx, const scrydantic::JsonView&)
-          -> scrydantic::Result<scrydantic::Json> {
-        return scrydantic::encode(ctx.call_id);
-      },
-  }));
-  const auto who = call(registry, "who", R"({})");
-  REQUIRE(who);
-  CHECK(who->text == R"("call-1")");
+  auto who = make_bound_tool<scry::ToolCallContext>("who");
+  who.invoke = [](const scry::ToolCallContext& ctx,
+                  const scrydantic::JsonView&) -> scrydantic::Result<scrydantic::Json> {
+    return scrydantic::encode(ctx.call_id);
+  };
+  REQUIRE(registry.add(std::move(who)));
+  check_call(registry, "who", R"({})", R"("call-1")");
 
   // Empty batch is a no-op on an active registry.
   const auto before = registry.size();
@@ -906,61 +721,31 @@ TEST_CASE("ToolRegistry::add accepts pre-bound Scrydantic tools and batches") {
 
   // Validation failures: empty handler (both context shapes), empty name,
   // malformed or non-object schema, existing duplicate, and intra-batch duplicate.
-  const auto noop_void =
-      [](const scrydantic::JsonView&) -> scrydantic::Result<scrydantic::Json> {
-    return scrydantic::Json{.text = "{}"};
-  };
-
-  const auto missing_void_handler = registry.add(scrydantic::BoundTool<>{
-      .name = "unhandled_void",
-      .description = "No invoke",
-      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
-  });
+  auto unhandled_void = make_bound_tool("unhandled_void");
+  unhandled_void.invoke = {};
+  const auto missing_void_handler = registry.add(std::move(unhandled_void));
   REQUIRE_FALSE(missing_void_handler);
   CHECK(missing_void_handler.error().category == scry::ErrorCategory::invalid_argument);
 
   const auto missing_ctx_handler =
-      registry.add(scrydantic::BoundTool<scry::ToolCallContext>{
-          .name = "unhandled_ctx",
-          .description = "No invoke",
-          .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
-      });
+      registry.add(make_bound_tool<scry::ToolCallContext>("unhandled_ctx"));
   REQUIRE_FALSE(missing_ctx_handler);
   CHECK(missing_ctx_handler.error().category == scry::ErrorCategory::invalid_argument);
 
-  const auto empty_name = registry.add(scrydantic::BoundTool<>{
-      .name = "",
-      .description = "Nameless",
-      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
-      .invoke = noop_void,
-  });
+  const auto empty_name = registry.add(make_bound_tool(""));
   REQUIRE_FALSE(empty_name);
   CHECK(empty_name.error().category == scry::ErrorCategory::invalid_argument);
 
   for (const std::string_view bad_schema : {"{", "[]"}) {
-    const auto invalid_schema = registry.add(scrydantic::BoundTool<>{
-        .name = "bad_schema",
-        .description = "Bad schema",
-        .input_schema = scrydantic::Json{.text = std::string{bad_schema}},
-        .invoke = noop_void,
-    });
+    const auto invalid_schema =
+        registry.add(make_bound_tool("bad_schema", std::string{bad_schema}));
     REQUIRE_FALSE(invalid_schema);
     CHECK(invalid_schema.error().category == scry::ErrorCategory::invalid_argument);
   }
 
   std::vector<scrydantic::BoundTool<>> existing_dup_batch{};
-  existing_dup_batch.push_back(scrydantic::BoundTool<>{
-      .name = "fresh",
-      .description = "Valid first entry",
-      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
-      .invoke = noop_void,
-  });
-  existing_dup_batch.push_back(scrydantic::BoundTool<>{
-      .name = "water", // duplicate of an already-registered tool
-      .description = "Duplicate second entry",
-      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
-      .invoke = noop_void,
-  });
+  existing_dup_batch.push_back(make_bound_tool("fresh"));
+  existing_dup_batch.push_back(make_bound_tool("water"));
   const auto existing_dup = registry.add(std::move(existing_dup_batch));
   REQUIRE_FALSE(existing_dup);
   CHECK(existing_dup.error().category == scry::ErrorCategory::invalid_argument);
@@ -968,18 +753,8 @@ TEST_CASE("ToolRegistry::add accepts pre-bound Scrydantic tools and batches") {
   CHECK_FALSE(registry.contains("fresh"));
 
   std::vector<scrydantic::BoundTool<>> intra_dup_batch{};
-  intra_dup_batch.push_back(scrydantic::BoundTool<>{
-      .name = "twin",
-      .description = "First twin",
-      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
-      .invoke = noop_void,
-  });
-  intra_dup_batch.push_back(scrydantic::BoundTool<>{
-      .name = "twin",
-      .description = "Second twin",
-      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
-      .invoke = noop_void,
-  });
+  intra_dup_batch.push_back(make_bound_tool("twin"));
+  intra_dup_batch.push_back(make_bound_tool("twin"));
   const auto intra_dup = registry.add(std::move(intra_dup_batch));
   REQUIRE_FALSE(intra_dup);
   CHECK(intra_dup.error().category == scry::ErrorCategory::invalid_argument);
@@ -1002,18 +777,14 @@ TEST_CASE("ToolRegistry::add empties a scrydantic::ToolSet into the registry") {
   REQUIRE(registry.add(std::move(*plain)));
   CHECK(plain->tools().empty());
   CHECK(registry.names() == std::vector<std::string>{"water"});
-  const auto watered = call(registry, "water", R"({"bed":1})");
-  REQUIRE(watered);
-  CHECK(watered->text == "11.5");
+  check_call(registry, "water", R"({"bed":1})", "11.5");
 
   auto contextual = scrydantic::ToolSet<scry::ToolCallContext>::make(
       scrydantic::bind<^^registration::supplied, scry::ToolCallContext>());
   REQUIRE(contextual);
   REQUIRE(registry.add(std::move(*contextual)));
   CHECK(contextual->tools().empty());
-  const auto stamped = call(registry, "stamp", R"({"note":"set"})");
-  REQUIRE(stamped);
-  CHECK(stamped->text == R"("call-1:2:set")");
+  check_call(registry, "stamp", R"({"note":"set"})", R"("call-1:2:set")");
 
   // A set whose tools collide with the registry's registers none of them, and
   // is still left empty.

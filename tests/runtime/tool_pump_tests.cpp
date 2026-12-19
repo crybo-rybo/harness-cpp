@@ -11,32 +11,29 @@ using namespace scry::test_support;
 
 TEST_CASE("pump queues a tool result before notifying the ToolCall observer") {
   PumpFixture fixture;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast", [](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        return scrydantic::Json{.text = R"({"ok":true})"};
-      })};
   std::size_t queued_when_observed = 0;
   std::string observed_id;
   scrydantic::Json observed_result{};
   bool observed_is_error = true;
-  const auto route = fixture.add(302, {
-                                          .tools = frozen_tools(tools),
-                                          .callbacks =
-                                              {
-                                                  .on_tool_call =
-                                                      [&](const scry::ToolCall& call) {
-                                                        queued_when_observed =
-                                                            fixture.commands->size();
-                                                        observed_id = call.id;
-                                                        observed_result = call.result;
-                                                        observed_is_error =
-                                                            call.is_error;
-                                                      },
-                                              },
-                                      });
-  REQUIRE(fixture.events->push(tool_event(route->id()), 1024));
-
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  const auto route = fixture.add(
+      302,
+      {
+          .tools = one_tool("forecast",
+                            [](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                              return scrydantic::Json{.text = R"({"ok":true})"};
+                            }),
+          .callbacks =
+              {
+                  .on_tool_call =
+                      [&](const scry::ToolCall& call) {
+                        queued_when_observed = fixture.commands->size();
+                        observed_id = call.id;
+                        observed_result = call.result;
+                        observed_is_error = call.is_error;
+                      },
+              },
+      });
+  CHECK(fixture.push_and_update(tool_event(route->id())).callbacks_delivered == 1);
 
   CHECK(queued_when_observed == 1);
   CHECK(observed_id == "call-1");
@@ -55,24 +52,23 @@ TEST_CASE("the observed ToolCall carries every field of the call it answers") {
   std::uint32_t handler_round{};
   std::uint32_t handler_index{};
   std::string handler_arguments;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast",
-      [&](const scry::ToolCallContext& context,
-          scrydantic::Json arguments) -> scry::Result<scrydantic::Json> {
-        handler_turn = context.turn_id;
-        handler_call_id = context.call_id;
-        handler_tool_name = context.tool_name;
-        handler_round = context.round;
-        handler_index = context.index;
-        handler_arguments = arguments.text;
-        return scrydantic::Json{.text = R"({"ok":true})"};
-      })};
   std::string admitted_call_id;
   std::string admitted_arguments;
   std::optional<scry::ToolCall> observed;
   const auto route = fixture.add(
       312, {
-               .tools = frozen_tools(tools),
+               .tools = one_tool(
+                   "forecast",
+                   [&](const scry::ToolCallContext& context,
+                       scrydantic::Json arguments) -> scry::Result<scrydantic::Json> {
+                     handler_turn = context.turn_id;
+                     handler_call_id = context.call_id;
+                     handler_tool_name = context.tool_name;
+                     handler_round = context.round;
+                     handler_index = context.index;
+                     handler_arguments = arguments.text;
+                     return scrydantic::Json{.text = R"({"ok":true})"};
+                   }),
                .callbacks = {
                    .on_tool_request = [&](const scry::ToolRequest& request)
                        -> std::optional<scry::ToolRejection> {
@@ -87,9 +83,7 @@ TEST_CASE("the observed ToolCall carries every field of the call it answers") {
   auto event = tool_event(route->id(), "forecast", "call-77");
   event.round = 3;
   event.index = 2;
-  REQUIRE(fixture.events->push(event, 1024));
-
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(fixture.push_and_update(std::move(event)).callbacks_delivered == 1);
 
   // The admission hook and the handler borrow the live call, so both still see
   // it whole; the observation owns what the event no longer needs.
@@ -145,10 +139,9 @@ TEST_CASE("cancellation during a handler suppresses its result and later calls")
                                            const scry::ToolCall&) { ++observer_calls; },
                    },
            });
-  REQUIRE(fixture.events->push(tool_event(route->id(), "first", "call-1"), 1024));
-  REQUIRE(fixture.events->push(tool_event(route->id(), "second", "call-2"), 1024));
-
-  const auto stats = fixture.pump.update({});
+  REQUIRE(fixture.push(tool_event(route->id(), "first", "call-1")));
+  const auto stats =
+      fixture.push_and_update(tool_event(route->id(), "second", "call-2"));
 
   CHECK(stats.events_remaining == 0);
   CHECK(cancellation_requested);
@@ -181,10 +174,9 @@ TEST_CASE("fatal tool result failure suppresses every later handler") {
   };
   const auto route =
       fixture.add(306, {.tools = frozen_tools(tools), .max_tool_result_bytes = 2});
-  REQUIRE(fixture.events->push(tool_event(route->id(), "first", "call-1"), 1024));
-  REQUIRE(fixture.events->push(tool_event(route->id(), "second", "call-2"), 1024));
-
-  const auto stats = fixture.pump.update({});
+  REQUIRE(fixture.push(tool_event(route->id(), "first", "call-1")));
+  const auto stats =
+      fixture.push_and_update(tool_event(route->id(), "second", "call-2"));
 
   CHECK(stats.events_remaining == 0);
   CHECK(first_calls == 1);
@@ -211,14 +203,12 @@ TEST_CASE("cumulative result failure suppresses remaining calls in the batch") {
   };
   const auto route = fixture.add(307, {.tools = frozen_tools(tools)});
   constexpr std::size_t two_results_minus_one = 17;
-  REQUIRE(fixture.events->push(
-      tool_event(route->id(), "first", "call-1", two_results_minus_one), 1024));
-  REQUIRE(fixture.events->push(
-      tool_event(route->id(), "second", "call-2", two_results_minus_one), 1024));
-  REQUIRE(fixture.events->push(
-      tool_event(route->id(), "third", "call-3", two_results_minus_one), 1024));
-
-  const auto stats = fixture.pump.update({});
+  REQUIRE(
+      fixture.push(tool_event(route->id(), "first", "call-1", two_results_minus_one)));
+  REQUIRE(
+      fixture.push(tool_event(route->id(), "second", "call-2", two_results_minus_one)));
+  const auto stats = fixture.push_and_update(
+      tool_event(route->id(), "third", "call-3", two_results_minus_one));
 
   CHECK(stats.events_remaining == 0);
   CHECK(calls == std::array<std::size_t, 3>{1, 1, 0});
@@ -230,16 +220,16 @@ TEST_CASE("cumulative result failure suppresses remaining calls in the batch") {
 TEST_CASE("detached routes continue dispatching tool calls") {
   PumpFixture fixture;
   std::size_t handler_calls = 0;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast", [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        ++handler_calls;
-        return scrydantic::Json{.text = R"({"ok":true})"};
-      })};
-  const auto route = fixture.add(304, {.tools = frozen_tools(tools)});
+  const auto route = fixture.add(
+      304, {.tools = one_tool(
+                "forecast",
+                [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                  ++handler_calls;
+                  return scrydantic::Json{.text = R"({"ok":true})"};
+                })});
   route->detach();
-  REQUIRE(fixture.events->push(tool_event(route->id()), 1024));
 
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(fixture.push_and_update(tool_event(route->id())).callbacks_delivered == 1);
 
   CHECK(handler_calls == 1);
   CHECK(pop_tool_result(fixture));
@@ -250,28 +240,28 @@ TEST_CASE("a terminal route suppresses a previously buffered tool call") {
   std::size_t handler_calls = 0;
   std::size_t observer_calls = 0;
   bool completed = false;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast", [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        ++handler_calls;
-        return scrydantic::Json{.text = R"({"ok":true})"};
-      })};
   const auto route = fixture.add(
-      305, {
-               .tools = frozen_tools(tools),
-               .callbacks = {
-                   .on_tool_call =
-                       [&observer_calls](const scry::ToolCall&) { ++observer_calls; },
-                   .on_finished =
-                       [&completed](scry::Result<scry::Completion> done) {
-                         completed = done.has_value();
-                       },
-               },
-           });
-  REQUIRE(fixture.events->push(tool_event(route->id()), 1024));
-  CHECK(fixture.pump.update({.max_callbacks = 0}).events_remaining == 1);
-  REQUIRE(fixture.events->push(completion_event(route->id()), 1024));
+      305,
+      {
+          .tools = one_tool(
+              "forecast",
+              [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                ++handler_calls;
+                return scrydantic::Json{.text = R"({"ok":true})"};
+              }),
+          .callbacks = {
+              .on_tool_call =
+                  [&observer_calls](const scry::ToolCall&) { ++observer_calls; },
+              .on_finished =
+                  [&completed](scry::Result<scry::Completion> done) {
+                    completed = done.has_value();
+                  },
+          },
+      });
+  CHECK(fixture.push_and_update(tool_event(route->id()), 1024, {.max_callbacks = 0})
+            .events_remaining == 1);
 
-  const auto terminal = fixture.pump.update({});
+  const auto terminal = fixture.push_and_update(completion_event(route->id()));
 
   CHECK(terminal.callbacks_delivered == 1);
   CHECK(terminal.events_remaining == 0);
@@ -292,36 +282,35 @@ TEST_CASE("an admission hook refuses one call and lets the next through") {
   std::string second_request_arguments;
   std::vector<bool> observed_errors;
   std::vector<std::string> observed_results;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast", [&](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        ++handler_calls;
-        return scrydantic::Json{.text = R"({"ok":true})"};
-      })};
   const auto route = fixture.add(
-      310, {
-               .tools = frozen_tools(tools),
-               .callbacks = {
-                   .on_tool_request = [&](const scry::ToolRequest& request)
-                       -> std::optional<scry::ToolRejection> {
-                     if (++admissions == 1) {
-                       return std::nullopt;
-                     }
-                     second_request_call_id = std::string{request.context.call_id};
-                     second_request_tool_name = std::string{request.context.tool_name};
-                     second_request_arguments = request.arguments.text;
-                     return scry::ToolRejection{.model_message = "one call is enough"};
-                   },
-                   .on_tool_call =
-                       [&](const scry::ToolCall& call) {
-                         observed_errors.push_back(call.is_error);
-                         observed_results.push_back(call.result.text);
-                       },
-               },
-           });
-  REQUIRE(fixture.events->push(tool_event(route->id(), "forecast", "call-1"), 1024));
-  REQUIRE(fixture.events->push(tool_event(route->id(), "forecast", "call-2"), 1024));
-
-  CHECK(fixture.pump.update({}).events_remaining == 0);
+      310,
+      {
+          .tools = one_tool("forecast",
+                            [&](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                              ++handler_calls;
+                              return scrydantic::Json{.text = R"({"ok":true})"};
+                            }),
+          .callbacks = {
+              .on_tool_request = [&](const scry::ToolRequest& request)
+                  -> std::optional<scry::ToolRejection> {
+                if (++admissions == 1) {
+                  return std::nullopt;
+                }
+                second_request_call_id = std::string{request.context.call_id};
+                second_request_tool_name = std::string{request.context.tool_name};
+                second_request_arguments = request.arguments.text;
+                return scry::ToolRejection{.model_message = "one call is enough"};
+              },
+              .on_tool_call =
+                  [&](const scry::ToolCall& call) {
+                    observed_errors.push_back(call.is_error);
+                    observed_results.push_back(call.result.text);
+                  },
+          },
+      });
+  REQUIRE(fixture.push(tool_event(route->id(), "forecast", "call-1")));
+  CHECK(fixture.push_and_update(tool_event(route->id(), "forecast", "call-2"))
+            .events_remaining == 0);
 
   CHECK(admissions == 2);
   CHECK(handler_calls == 1);
@@ -347,31 +336,31 @@ TEST_CASE("the per-turn call limit refuses calls past it without failing the tur
   std::size_t handler_calls = 0;
   std::size_t admissions = 0;
   std::vector<std::string> observed_results;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast", [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        ++handler_calls;
-        return scrydantic::Json{.text = R"({"ok":true})"};
-      })};
   const auto route = fixture.add(
-      311, {
-               .tools = frozen_tools(tools),
-               .max_tool_calls = 1,
-               .callbacks = {
-                   .on_tool_request = [&admissions](const scry::ToolRequest&)
-                       -> std::optional<scry::ToolRejection> {
-                     ++admissions;
-                     return std::nullopt;
-                   },
-                   .on_tool_call =
-                       [&observed_results](const scry::ToolCall& call) {
-                         observed_results.push_back(call.result.text);
-                       },
-               },
-           });
-  REQUIRE(fixture.events->push(tool_event(route->id(), "forecast", "call-1"), 1024));
-  REQUIRE(fixture.events->push(tool_event(route->id(), "forecast", "call-2"), 1024));
-
-  CHECK(fixture.pump.update({}).events_remaining == 0);
+      311,
+      {
+          .tools = one_tool(
+              "forecast",
+              [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                ++handler_calls;
+                return scrydantic::Json{.text = R"({"ok":true})"};
+              }),
+          .max_tool_calls = 1,
+          .callbacks = {
+              .on_tool_request = [&admissions](const scry::ToolRequest&)
+                  -> std::optional<scry::ToolRejection> {
+                ++admissions;
+                return std::nullopt;
+              },
+              .on_tool_call =
+                  [&observed_results](const scry::ToolCall& call) {
+                    observed_results.push_back(call.result.text);
+                  },
+          },
+      });
+  REQUIRE(fixture.push(tool_event(route->id(), "forecast", "call-1")));
+  CHECK(fixture.push_and_update(tool_event(route->id(), "forecast", "call-2"))
+            .events_remaining == 0);
 
   CHECK(handler_calls == 1);
   // The limit is checked before the hook, so the refused call never reaches it.
@@ -389,31 +378,30 @@ TEST_CASE("an unknown tool spends the call limit without consulting the hook") {
   std::size_t admissions = 0;
   std::vector<bool> observed_errors;
   std::vector<std::string> observed_results;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast", [](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        return scrydantic::Json{.text = R"({"ok":true})"};
-      })};
   const auto route = fixture.add(
-      312, {
-               .tools = frozen_tools(tools),
-               .max_tool_calls = 1,
-               .callbacks = {
-                   .on_tool_request = [&admissions](const scry::ToolRequest&)
-                       -> std::optional<scry::ToolRejection> {
-                     ++admissions;
-                     return std::nullopt;
-                   },
-                   .on_tool_call =
-                       [&](const scry::ToolCall& call) {
-                         observed_errors.push_back(call.is_error);
-                         observed_results.push_back(call.result.text);
-                       },
-               },
-           });
-  REQUIRE(fixture.events->push(tool_event(route->id(), "absent_tool", "call-1"), 1024));
-  REQUIRE(fixture.events->push(tool_event(route->id(), "forecast", "call-2"), 1024));
-
-  CHECK(fixture.pump.update({}).events_remaining == 0);
+      312,
+      {
+          .tools = one_tool("forecast",
+                            [](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                              return scrydantic::Json{.text = R"({"ok":true})"};
+                            }),
+          .max_tool_calls = 1,
+          .callbacks = {
+              .on_tool_request = [&admissions](const scry::ToolRequest&)
+                  -> std::optional<scry::ToolRejection> {
+                ++admissions;
+                return std::nullopt;
+              },
+              .on_tool_call =
+                  [&](const scry::ToolCall& call) {
+                    observed_errors.push_back(call.is_error);
+                    observed_results.push_back(call.result.text);
+                  },
+          },
+      });
+  REQUIRE(fixture.push(tool_event(route->id(), "absent_tool", "call-1")));
+  CHECK(fixture.push_and_update(tool_event(route->id(), "forecast", "call-2"))
+            .events_remaining == 0);
 
   CHECK(admissions == 0);
   CHECK(observed_errors == std::vector<bool>{true, true});
@@ -434,29 +422,29 @@ TEST_CASE("a throwing admission hook refuses the call and the turn continues") {
   PumpFixture fixture;
   std::size_t handler_calls = 0;
   std::vector<std::string> observed_results;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast", [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        ++handler_calls;
-        return scrydantic::Json{.text = R"({"ok":true})"};
-      })};
-  const auto route =
-      fixture.add(313, {
-                           .tools = frozen_tools(tools),
-                           .callbacks = {
-                               .on_tool_request = [](const scry::ToolRequest&)
-                                   -> std::optional<scry::ToolRejection> {
-                                 throw std::runtime_error{"policy exploded"};
-                               },
-                               .on_tool_call =
-                                   [&observed_results](const scry::ToolCall& call) {
-                                     observed_results.push_back(call.result.text);
-                                   },
-                           },
-                       });
-  REQUIRE(fixture.events->push(tool_event(route->id(), "forecast", "call-1"), 1024));
-  REQUIRE(fixture.events->push(tool_event(route->id(), "forecast", "call-2"), 1024));
-
-  CHECK(fixture.pump.update({}).events_remaining == 0);
+  const auto route = fixture.add(
+      313,
+      {
+          .tools = one_tool(
+              "forecast",
+              [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                ++handler_calls;
+                return scrydantic::Json{.text = R"({"ok":true})"};
+              }),
+          .callbacks = {
+              .on_tool_request =
+                  [](const scry::ToolRequest&) -> std::optional<scry::ToolRejection> {
+                throw std::runtime_error{"policy exploded"};
+              },
+              .on_tool_call =
+                  [&observed_results](const scry::ToolCall& call) {
+                    observed_results.push_back(call.result.text);
+                  },
+          },
+      });
+  REQUIRE(fixture.push(tool_event(route->id(), "forecast", "call-1")));
+  CHECK(fixture.push_and_update(tool_event(route->id(), "forecast", "call-2"))
+            .events_remaining == 0);
 
   CHECK(handler_calls == 0);
   // The documented contract: the model is told exactly what a throwing handler
@@ -472,14 +460,13 @@ TEST_CASE("an admission hook that disconnects suppresses its own observation") {
   std::shared_ptr<scry::detail::TurnRoute> route;
   std::size_t observer_calls = 0;
   bool disconnected = false;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast", [](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        return scrydantic::Json{.text = R"({"ok":true})"};
-      })};
   route = fixture.add(
       314,
       {
-          .tools = frozen_tools(tools),
+          .tools = one_tool("forecast",
+                            [](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                              return scrydantic::Json{.text = R"({"ok":true})"};
+                            }),
           .callbacks = {
               .on_tool_request =
                   [&](const scry::ToolRequest&) -> std::optional<scry::ToolRejection> {
@@ -490,9 +477,8 @@ TEST_CASE("an admission hook that disconnects suppresses its own observation") {
                   [&observer_calls](const scry::ToolCall&) { ++observer_calls; },
           },
       });
-  REQUIRE(fixture.events->push(tool_event(route->id(), "forecast", "call-1"), 1024));
-
-  CHECK(fixture.pump.update({}).events_remaining == 0);
+  CHECK(fixture.push_and_update(tool_event(route->id(), "forecast", "call-1"))
+            .events_remaining == 0);
 
   CHECK(disconnected);
   CHECK(observer_calls == 0);
@@ -511,15 +497,15 @@ TEST_CASE("an admission hook that cancels stops the call it admitted") {
   std::size_t handler_calls = 0;
   std::size_t observer_calls = 0;
   bool cancellation_requested = false;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast", [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        ++handler_calls;
-        return scrydantic::Json{.text = R"({"ok":true})"};
-      })};
   route = fixture.add(
       315,
       {
-          .tools = frozen_tools(tools),
+          .tools = one_tool(
+              "forecast",
+              [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                ++handler_calls;
+                return scrydantic::Json{.text = R"({"ok":true})"};
+              }),
           .callbacks = {
               .on_tool_request =
                   [&](const scry::ToolRequest&) -> std::optional<scry::ToolRejection> {
@@ -530,9 +516,8 @@ TEST_CASE("an admission hook that cancels stops the call it admitted") {
                   [&observer_calls](const scry::ToolCall&) { ++observer_calls; },
           },
       });
-  REQUIRE(fixture.events->push(tool_event(route->id(), "forecast", "call-1"), 1024));
-
-  CHECK(fixture.pump.update({}).events_remaining == 0);
+  CHECK(fixture.push_and_update(tool_event(route->id(), "forecast", "call-1"))
+            .events_remaining == 0);
 
   CHECK(cancellation_requested);
   // Admitting a call the host then cancelled is not permission to run it: the

@@ -1,24 +1,26 @@
 // Typed turns end to end: the real worker, provider encoders and decoders, turn
 // machine, pump, and HTTP transport, against a scripted server. Like the rest of
 // this suite it reaches Scry through the installed public surface alone.
+#include "support/harness_test_support.hpp"
+
 #include <catch2/catch_test_macros.hpp>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <optional>
 #include <scry/scry.hpp>
 #include <scry/testing/scripted_server.hpp>
 #include <scry/testing/streams.hpp>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
 
-using namespace std::chrono_literals;
-using scry::testing::ScriptedResponse;
+using scry::test_support::pump_until;
+using scry::test_support::scripted_response;
+using scry::test_support::start_server;
+using scry::test_support::test_config;
+using scry::test_support::unwrap;
 using scry::testing::ScriptedServer;
 
 namespace {
@@ -79,37 +81,18 @@ constexpr std::string_view valid_answer =
 constexpr std::string_view canonical_answer =
     R"({"reason":"It is rock.","supported":false})";
 
-[[nodiscard]] scry::Config anthropic_config(const ScriptedServer& server) {
-  auto config = scry::Config{
-      .base_url = server.url(),
-      .api_key = "sanitized-test-key",
-      .model = "test-model",
-  };
-  config.retry.max_attempts = 1;
-  config.retry.jitter_ratio = 0.0;
+[[nodiscard]] scry::Config
+server_config(const ScriptedServer& server,
+              const scry::ProviderDialect dialect = scry::ProviderDialect::anthropic) {
+  auto config = test_config();
+  config.base_url = server.url();
+  config.dialect = dialect;
   return config;
-}
-
-[[nodiscard]] scry::Config openai_config(const ScriptedServer& server) {
-  auto config = anthropic_config(server);
-  config.dialect = scry::ProviderDialect::openai_compatible;
-  return config;
-}
-
-[[nodiscard]] ScriptedResponse scripted(std::string body) {
-  return {.body_chunks = {std::move(body)}};
 }
 
 [[nodiscard]] scry::testing::ToolUseBlock respond(const std::string_view id,
                                                   const std::string_view arguments) {
   return {.id = id, .name = "respond", .arguments = arguments};
-}
-
-// Scry's own results and Scrydantic's alike.
-template <typename Value, typename Error>
-[[nodiscard]] Value unwrap(std::expected<Value, Error> result) {
-  REQUIRE(result);
-  return std::move(*result);
 }
 
 [[nodiscard]] bool contains(const std::string& text, const std::string_view needle) {
@@ -121,20 +104,6 @@ template <typename Value, typename Error>
 [[nodiscard]] std::string escaped(const std::string_view json) {
   auto quoted = scrydantic::escape_json_string(json);
   return quoted.substr(1, quoted.size() - 2);
-}
-
-template <typename Predicate>
-[[nodiscard]] bool pump_until(scry::Harness& harness, Predicate&& predicate) {
-  constexpr auto deadline = 10s;
-  const auto start = std::chrono::steady_clock::now();
-  while (std::chrono::steady_clock::now() - start < deadline) {
-    static_cast<void>(harness.update());
-    if (predicate()) {
-      return true;
-    }
-    std::this_thread::sleep_for(1ms);
-  }
-  return false;
 }
 
 // The committed history holds no block that names the response tool, so the
@@ -156,11 +125,12 @@ void require_answer_only_as_text(const scry::Conversation& conversation) {
 } // namespace
 
 TEST_CASE("ask decodes an Anthropic answer and the next turn re-encodes it") {
-  auto server = unwrap(ScriptedServer::create());
-  server.enqueue(scripted(scry::testing::anthropic_text_tool_stream(
+  auto server = start_server();
+  server.enqueue(scripted_response(scry::testing::anthropic_text_tool_stream(
       "Checked the almanac.", {respond("toolu_1", valid_answer)})));
-  server.enqueue(scripted(scry::testing::anthropic_text_stream("Anything else?")));
-  auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+  server.enqueue(
+      scripted_response(scry::testing::anthropic_text_stream("Anything else?")));
+  auto harness = unwrap(scry::Harness::create(server_config(server)));
   auto conversation = unwrap(scry::Conversation::create());
 
   auto answered =
@@ -197,12 +167,14 @@ TEST_CASE("ask decodes an Anthropic answer and the next turn re-encodes it") {
 }
 
 TEST_CASE("send<T> completes an OpenAI-compatible answer that persists and replays") {
-  auto server = unwrap(ScriptedServer::create());
+  auto server = start_server();
   // A server forcing a tool call may finish with `stop` rather than `tool_calls`.
-  server.enqueue(scripted(scry::testing::openai_text_tool_stream(
+  server.enqueue(scripted_response(scry::testing::openai_text_tool_stream(
       "Checked.", {respond("call_1", valid_answer)}, "chatcmpl-answer", "stop")));
-  server.enqueue(scripted(scry::testing::openai_text_stream("Anything else?")));
-  auto harness = unwrap(scry::Harness::create(openai_config(server)));
+  server.enqueue(
+      scripted_response(scry::testing::openai_text_stream("Anything else?")));
+  auto harness = unwrap(scry::Harness::create(
+      server_config(server, scry::ProviderDialect::openai_compatible)));
   auto conversation = unwrap(scry::Conversation::create());
 
   std::string streamed;
@@ -244,13 +216,13 @@ TEST_CASE("send<T> completes an OpenAI-compatible answer that persists and repla
 }
 
 TEST_CASE("an invalid answer goes back to the model, which corrects it") {
-  auto server = unwrap(ScriptedServer::create());
-  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+  auto server = start_server();
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream(
       {respond("toolu_1", R"({"supported":"no","reason":"It is rock."})")},
       "msg_first")));
-  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream(
       {respond("toolu_2", valid_answer)}, "msg_second")));
-  auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+  auto harness = unwrap(scry::Harness::create(server_config(server)));
   auto conversation = unwrap(scry::Conversation::create());
 
   const auto answered =
@@ -273,13 +245,13 @@ TEST_CASE("an invalid answer goes back to the model, which corrects it") {
 
 TEST_CASE("an answer's constraints and validators reach the model, and ask runs "
           "them once per candidate") {
-  auto server = unwrap(ScriptedServer::create());
-  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+  auto server = start_server();
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream(
       {respond("toolu_1", R"({"supported":false,"reason":"cheese","confidence":9})")},
       "msg_first")));
-  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream(
       {respond("toolu_2", valid_answer)}, "msg_second")));
-  auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+  auto harness = unwrap(scry::Harness::create(server_config(server)));
   auto conversation = unwrap(scry::Conversation::create());
   reason_checks = 0;
 
@@ -302,13 +274,13 @@ TEST_CASE("an answer's constraints and validators reach the model, and ask runs 
 
 TEST_CASE("send<T> delivers the answer its validator kept, so validators run once "
           "per candidate") {
-  auto server = unwrap(ScriptedServer::create());
-  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+  auto server = start_server();
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream(
       {respond("toolu_1", R"({"supported":false,"reason":"cheese","confidence":9})")},
       "msg_first")));
-  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream(
       {respond("toolu_2", valid_answer)}, "msg_second")));
-  auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+  auto harness = unwrap(scry::Harness::create(server_config(server)));
   auto conversation = unwrap(scry::Conversation::create());
   reason_checks = 0;
 
@@ -336,10 +308,11 @@ TEST_CASE("send<T> delivers the answer its validator kept, so validators run onc
 }
 
 TEST_CASE("send<T> delivers a failed typed turn as its error") {
-  auto server = unwrap(ScriptedServer::create());
+  auto server = start_server();
   // A reply that calls no tool fails a typed turn.
-  server.enqueue(scripted(scry::testing::anthropic_text_stream("It is rock.")));
-  auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+  server.enqueue(
+      scripted_response(scry::testing::anthropic_text_stream("It is rock.")));
+  auto harness = unwrap(scry::Harness::create(server_config(server)));
   auto conversation = unwrap(scry::Conversation::create());
 
   std::optional<scry::Result<scry::Answered<Verdict>>> finished;
@@ -371,12 +344,12 @@ TEST_CASE("a typed answer's validator error lists its issues") {
 
 TEST_CASE("ask retries a member validator rejection and runs it once for the accepted "
           "answer") {
-  auto server = unwrap(ScriptedServer::create());
-  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+  auto server = start_server();
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream(
       {respond("toolu_1", R"({"supported":false,"reason":"cheese"})")}, "msg_first")));
-  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream(
       {respond("toolu_2", valid_answer)}, "msg_second")));
-  auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+  auto harness = unwrap(scry::Harness::create(server_config(server)));
   auto conversation = unwrap(scry::Conversation::create());
   member_verdict_checks = 0;
 
@@ -402,15 +375,16 @@ TEST_CASE("ask retries a member validator rejection and runs it once for the acc
 // answer. The Messages API takes one message per role turn, so the next request
 // must merge the two.
 TEST_CASE("an Anthropic follow-up after a rejected answer alternates roles") {
-  auto server = unwrap(ScriptedServer::create());
-  server.enqueue(scripted(scry::testing::anthropic_text_tool_stream(
+  auto server = start_server();
+  server.enqueue(scripted_response(scry::testing::anthropic_text_tool_stream(
       "Let me answer.",
       {respond("toolu_1", R"({"supported":"no","reason":"It is rock."})")},
       "msg_first")));
-  server.enqueue(scripted(scry::testing::anthropic_text_tool_stream(
+  server.enqueue(scripted_response(scry::testing::anthropic_text_tool_stream(
       "Checked the almanac.", {respond("toolu_2", valid_answer)}, "msg_second")));
-  server.enqueue(scripted(scry::testing::anthropic_text_stream("Anything else?")));
-  auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+  server.enqueue(
+      scripted_response(scry::testing::anthropic_text_stream("Anything else?")));
+  auto harness = unwrap(scry::Harness::create(server_config(server)));
   auto conversation = unwrap(scry::Conversation::create());
 
   const auto answered =
@@ -422,9 +396,9 @@ TEST_CASE("an Anthropic follow-up after a rejected answer alternates roles") {
 
   static_cast<void>(unwrap(harness.send_and_wait(conversation, "Thanks.")));
   const auto follow_up = server.requests().back().body;
-  const auto body =
-      unwrap(scrydantic::JsonView::parse(scrydantic::Json{.text = follow_up}));
-  const auto messages = body.find("messages");
+  const auto body = scrydantic::JsonView::parse(scrydantic::Json{.text = follow_up});
+  REQUIRE(body);
+  const auto messages = body->find("messages");
   REQUIRE(messages);
   std::vector<std::string> roles;
   for (std::size_t index = 0; index < messages->size(); ++index) {
@@ -444,19 +418,19 @@ TEST_CASE("an Anthropic follow-up after a rejected answer alternates roles") {
 // so the refusal names that tool. A dynamic format with its own name and host
 // validator shows the name is the turn's; ask<T> reaches the same path.
 TEST_CASE("the per-turn call limit tells a typed turn to finish on its response tool") {
-  auto server = unwrap(ScriptedServer::create());
-  server.enqueue(scripted(scry::testing::openai_tool_stream({
+  auto server = start_server();
+  server.enqueue(scripted_response(scry::testing::openai_tool_stream({
       {.id = "call_first", .name = "lookup", .arguments = R"({"topic":"moon"})"},
       {.id = "call_second", .name = "lookup", .arguments = R"({"topic":"rock"})"},
   })));
-  server.enqueue(scripted(scry::testing::openai_tool_stream(
+  server.enqueue(scripted_response(scry::testing::openai_tool_stream(
       {{.id = "call_answer", .name = "verdict", .arguments = valid_answer}},
       "chatcmpl-answer")));
   scry::ToolRegistry tools;
   REQUIRE(tools.add<LookupArguments>(
       {.name = "lookup", .description = "Look a topic up"},
       [](LookupArguments arguments) { return "notes on " + arguments.topic; }));
-  auto config = openai_config(server);
+  auto config = server_config(server, scry::ProviderDialect::openai_compatible);
   config.max_tool_calls_per_turn = 1;
   auto harness = unwrap(scry::Harness::create(config, std::move(tools)));
   auto conversation = unwrap(scry::Conversation::create());
@@ -491,20 +465,20 @@ TEST_CASE("the per-turn call limit tells a typed turn to finish on its response 
 }
 
 TEST_CASE("Anthropic typed turns past max_tool_calls_per_turn keep tool_choice any") {
-  auto server = unwrap(ScriptedServer::create());
-  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+  auto server = start_server();
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream(
       {
           {.id = "toolu_first", .name = "lookup", .arguments = R"({"topic":"moon"})"},
           {.id = "toolu_second", .name = "lookup", .arguments = R"({"topic":"rock"})"},
       },
       "msg_tools")));
-  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream(
       {respond("toolu_answer", valid_answer)}, "msg_answer")));
   scry::ToolRegistry tools;
   REQUIRE(tools.add<LookupArguments>(
       {.name = "lookup", .description = "Look a topic up"},
       [](LookupArguments arguments) { return "notes on " + arguments.topic; }));
-  auto config = anthropic_config(server);
+  auto config = server_config(server);
   config.max_tool_calls_per_turn = 1;
   auto harness = unwrap(scry::Harness::create(config, std::move(tools)));
   auto conversation = unwrap(scry::Conversation::create());
@@ -524,12 +498,11 @@ TEST_CASE("Anthropic typed turns past max_tool_calls_per_turn keep tool_choice a
 }
 
 TEST_CASE("send_structured rejects a response format that cannot be offered") {
-  auto server = unwrap(ScriptedServer::create());
+  auto server = start_server();
   scry::ToolRegistry tools;
   REQUIRE(tools.add<LookupArguments>({.name = "lookup", .description = "Look it up"},
                                      [](LookupArguments) { return 1; }));
-  auto harness =
-      unwrap(scry::Harness::create(anthropic_config(server), std::move(tools)));
+  auto harness = unwrap(scry::Harness::create(server_config(server), std::move(tools)));
   auto conversation = unwrap(scry::Conversation::create());
 
   const auto rejected = [&](scry::ResponseFormat format) {
@@ -547,7 +520,7 @@ TEST_CASE("send_structured rejects a response format that cannot be offered") {
         "response format schema must be a valid JSON object");
   // Nothing was accepted, so the Conversation is free and nothing was sent.
   CHECK(server.requests().empty());
-  server.enqueue(scripted(
+  server.enqueue(scripted_response(
       scry::testing::anthropic_tool_stream({respond("toolu_1", valid_answer)})));
   CHECK(harness.ask<Verdict>(conversation, "Is the moon made of cheese?"));
 }
@@ -556,10 +529,10 @@ TEST_CASE("ask<T> honors DecodeOptions without changing the response schema") {
   constexpr std::string_view coerced_json =
       R"({"supported":"false","reason":"It is rock.","confidence":"4","sources":"[\"almanac\"]"})";
 
-  auto server = unwrap(ScriptedServer::create());
-  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+  auto server = start_server();
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream(
       {respond("toolu_1", coerced_json)}, "msg_first")));
-  auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+  auto harness = unwrap(scry::Harness::create(server_config(server)));
   auto conversation = unwrap(scry::Conversation::create());
   reason_checks = 0;
 
@@ -591,12 +564,13 @@ TEST_CASE("send<T> honors DecodeOptions for coerced answers") {
 
   // Default options stay strict and reject stringified answers until corrected.
   {
-    auto server = unwrap(ScriptedServer::create());
-    server.enqueue(scripted(scry::testing::openai_tool_stream(
+    auto server = start_server();
+    server.enqueue(scripted_response(scry::testing::openai_tool_stream(
         {respond("call_1", coerced_json)}, "chatcmpl-1")));
-    server.enqueue(scripted(scry::testing::openai_tool_stream(
+    server.enqueue(scripted_response(scry::testing::openai_tool_stream(
         {respond("call_2", strict_json)}, "chatcmpl-2")));
-    auto harness = unwrap(scry::Harness::create(openai_config(server)));
+    auto harness = unwrap(scry::Harness::create(
+        server_config(server, scry::ProviderDialect::openai_compatible)));
     auto conversation = unwrap(scry::Conversation::create());
 
     std::optional<scry::Result<scry::Answered<CoercedVerdict>>> finished;
@@ -614,10 +588,11 @@ TEST_CASE("send<T> honors DecodeOptions for coerced answers") {
 
   // Forwarded DecodeOptions accept stringified answers on the first attempt.
   {
-    auto server = unwrap(ScriptedServer::create());
-    server.enqueue(scripted(scry::testing::openai_tool_stream(
+    auto server = start_server();
+    server.enqueue(scripted_response(scry::testing::openai_tool_stream(
         {respond("call_1", coerced_json)}, "chatcmpl-1")));
-    auto harness = unwrap(scry::Harness::create(openai_config(server)));
+    auto harness = unwrap(scry::Harness::create(
+        server_config(server, scry::ProviderDialect::openai_compatible)));
     auto conversation = unwrap(scry::Conversation::create());
     reason_checks = 0;
 

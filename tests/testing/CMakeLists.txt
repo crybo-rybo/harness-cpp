@@ -5,6 +5,10 @@ add_executable(
   scripted_server_tests.cpp
   typed_answer_tests.cpp
 )
+target_include_directories(
+  scry_testing_tests
+  PRIVATE "${PROJECT_SOURCE_DIR}/tests"
+)
 target_link_libraries(
   scry_testing_tests
   PRIVATE

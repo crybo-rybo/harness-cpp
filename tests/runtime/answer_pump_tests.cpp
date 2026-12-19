@@ -1,5 +1,6 @@
 #include "runtime_test_support.hpp"
 
+#include <catch2/generators/catch_generators.hpp>
 #include <cstddef>
 #include <expected>
 #include <memory>
@@ -71,9 +72,9 @@ TEST_CASE("the answer validator runs on the update thread and accepts the answer
                  return {};
                },
            });
-  REQUIRE(fixture.events->push(answer_event(route->id()), 1024));
+  REQUIRE(fixture.push(answer_event(route->id())));
 
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(fixture.update().callbacks_delivered == 1);
 
   CHECK(validator_thread == std::this_thread::get_id());
   CHECK(validated == R"({"supported":true})");
@@ -89,9 +90,7 @@ TEST_CASE("the answer validator runs on the update thread and accepts the answer
 TEST_CASE("an empty validator accepts any answer") {
   PumpFixture fixture;
   const auto route = fixture.add(402);
-  REQUIRE(fixture.events->push(answer_event(route->id()), 1024));
-
-  static_cast<void>(fixture.pump.update({}));
+  static_cast<void>(fixture.push_and_update(answer_event(route->id())));
 
   CHECK(pop_acceptance(fixture).call_id == "answer-1");
 }
@@ -104,9 +103,7 @@ TEST_CASE("a rejected answer gives the model the validator's model_message") {
                .callbacks = counting_hooks(hooks),
                .validate_answer = rejecting("$.supported is a required member"),
            });
-  REQUIRE(fixture.events->push(answer_event(route->id()), 1024));
-
-  static_cast<void>(fixture.pump.update({}));
+  static_cast<void>(fixture.push_and_update(answer_event(route->id())));
 
   const auto result = pop_tool_result(fixture);
   REQUIRE(result);
@@ -117,28 +114,22 @@ TEST_CASE("a rejected answer gives the model the validator's model_message") {
 }
 
 TEST_CASE("a validator that publishes nothing or throws is answered like a handler") {
-  SECTION("an error without a model_message") {
-    PumpFixture fixture;
-    const auto route = fixture.add(404, {.validate_answer = rejecting("")});
-    REQUIRE(fixture.events->push(answer_event(route->id()), 1024));
-    static_cast<void>(fixture.pump.update({}));
-    const auto result = pop_tool_result(fixture);
-    REQUIRE(result);
-    CHECK(result->result.text == R"({"error":"tool handler returned an error"})");
-  }
-  SECTION("a throw") {
-    PumpFixture fixture;
-    const auto route = fixture.add(
-        405, {.validate_answer = [](const scrydantic::Json&) -> scry::Status {
-          throw std::runtime_error{"secret detail"};
-        }});
-    REQUIRE(fixture.events->push(answer_event(route->id()), 1024));
-    static_cast<void>(fixture.pump.update({}));
-    const auto result = pop_tool_result(fixture);
-    REQUIRE(result);
-    CHECK(result->is_error);
-    CHECK(result->result.text == R"({"error":"tool handler returned an error"})");
-  }
+  const bool throws = GENERATE(false, true);
+  PumpFixture fixture;
+  const auto route = fixture.add(
+      404,
+      {.validate_answer =
+           throws ? scry::AnswerValidator{[](const scrydantic::Json&) -> scry::Status {
+             throw std::runtime_error{"secret detail"};
+           }}
+                  : rejecting("")});
+
+  static_cast<void>(fixture.push_and_update(answer_event(route->id())));
+
+  const auto result = pop_tool_result(fixture);
+  REQUIRE(result);
+  CHECK(result->is_error);
+  CHECK(result->result.text == R"({"error":"tool handler returned an error"})");
 }
 
 TEST_CASE("a misplaced answer is refused without its validator or the call limit") {
@@ -146,15 +137,15 @@ TEST_CASE("a misplaced answer is refused without its validator or the call limit
   HookCounts hooks;
   std::size_t validations = 0;
   std::size_t handler_calls = 0;
-  const scry::detail::ToolSnapshot tools{registered_tool(
-      "forecast", [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        ++handler_calls;
-        return scrydantic::Json{.text = "{}"};
-      })};
   const auto route = fixture.add(
       406,
       {
-          .tools = frozen_tools(tools),
+          .tools = one_tool(
+              "forecast",
+              [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+                ++handler_calls;
+                return scrydantic::Json{.text = "{}"};
+              }),
           .max_tool_calls = 1,
           .callbacks = counting_hooks(hooks),
           .validate_answer = [&validations](const scrydantic::Json&) -> scry::Status {
@@ -162,11 +153,10 @@ TEST_CASE("a misplaced answer is refused without its validator or the call limit
             return {};
           },
       });
-  REQUIRE(fixture.events->push(
-      answer_event(route->id(), ToolCallRole::misplaced_answer, "answer-1"), 1024));
-  REQUIRE(fixture.events->push(tool_event(route->id(), "forecast", "call-2"), 1024));
-
-  static_cast<void>(fixture.pump.update({}));
+  REQUIRE(fixture.push(
+      answer_event(route->id(), ToolCallRole::misplaced_answer, "answer-1")));
+  static_cast<void>(
+      fixture.push_and_update(tool_event(route->id(), "forecast", "call-2")));
 
   const auto refusal = pop_tool_result(fixture);
   REQUIRE(refusal);
@@ -193,9 +183,7 @@ TEST_CASE("a validator that cancels the turn posts no verdict") {
         static_cast<void>(route->cancel());
         return {};
       }});
-  REQUIRE(fixture.events->push(answer_event(route->id()), 1024));
-
-  static_cast<void>(fixture.pump.update({}));
+  static_cast<void>(fixture.push_and_update(answer_event(route->id())));
 
   // The cancellation itself is the only command: no verdict follows it.
   auto command = fixture.commands->try_pop();
@@ -220,11 +208,8 @@ TEST_CASE("an answer of a turn cancelled from a callback is never validated") {
             return {};
           },
       });
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "thinking"}, 1024));
-  REQUIRE(fixture.events->push(answer_event(route->id()), 1024));
-
-  static_cast<void>(fixture.pump.update({}));
+  REQUIRE(fixture.push_delta(route->id(), "thinking"));
+  static_cast<void>(fixture.push_and_update(answer_event(route->id())));
 
   CHECK(validations == 0);
   auto command = fixture.commands->try_pop();
@@ -236,9 +221,7 @@ TEST_CASE("an answer of a turn cancelled from a callback is never validated") {
 // Disconnecting stops delivery, not the turn: whether a callback or the validator
 // itself disconnects, the answer is still checked and its verdict posted.
 TEST_CASE("a disconnected turn still validates its answer and posts the verdict") {
-  bool from_validator = false;
-  SECTION("from a callback") {}
-  SECTION("from the validator") { from_validator = true; }
+  const bool from_validator = GENERATE(false, true);
   PumpFixture fixture;
   std::shared_ptr<scry::detail::TurnRoute> route;
   std::size_t validations = 0;
@@ -258,11 +241,8 @@ TEST_CASE("a disconnected turn still validates its answer and posts the verdict"
             return {};
           },
       });
-  REQUIRE(fixture.events->push(
-      scry::detail::TextDeltaEvent{.turn_id = route->id(), .text = "thinking"}, 1024));
-  REQUIRE(fixture.events->push(answer_event(route->id()), 1024));
-
-  static_cast<void>(fixture.pump.update({}));
+  REQUIRE(fixture.push_delta(route->id(), "thinking"));
+  static_cast<void>(fixture.push_and_update(answer_event(route->id())));
 
   CHECK(validations == 1);
   CHECK(pop_acceptance(fixture).call_id == "answer-1");
@@ -281,9 +261,7 @@ TEST_CASE("an answered completion carries the answer apart from the prose") {
       scry::TextBlock{.text = R"({"supported":true})"});
   completion.answered = true;
   completion.answer_attempt_count = 2;
-  REQUIRE(fixture.events->push(std::move(completion), 4096));
-
-  static_cast<void>(fixture.pump.update({}));
+  static_cast<void>(fixture.push_and_update(std::move(completion), 4096));
 
   REQUIRE(finished);
   REQUIRE(*finished);
@@ -308,9 +286,7 @@ TEST_CASE("an unanswered completion carries no structured answer") {
       {.callbacks = {.on_finished = [&finished](scry::Result<scry::Completion> result) {
          finished = std::move(result);
        }}});
-  REQUIRE(fixture.events->push(completion_event(route->id()), 4096));
-
-  static_cast<void>(fixture.pump.update({}));
+  static_cast<void>(fixture.push_and_update(completion_event(route->id()), 4096));
 
   REQUIRE(finished);
   REQUIRE(*finished);

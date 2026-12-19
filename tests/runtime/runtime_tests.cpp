@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -29,9 +30,8 @@ TEST_CASE("a turn with empty callbacks still commits its history") {
   PumpFixture fixture;
   const auto route = fixture.add(9);
 
-  REQUIRE(
-      fixture.events->push(completion_event(route->id(), {.text = "answer"}), 1024));
-  const auto stats = fixture.pump.update({});
+  const auto stats =
+      fixture.push_and_update(completion_event(route->id(), {.text = "answer"}));
   CHECK(stats.callbacks_delivered == 0);
   // No callback can ever consume the completion, so the pump releases its bytes
   // on arrival rather than holding them for a registration that cannot happen.
@@ -43,49 +43,38 @@ TEST_CASE("a turn with empty callbacks still commits its history") {
 
 TEST_CASE("text deltas arrive in order and coalesce within each pump") {
   constexpr auto deltas = std::array<std::string_view, 4>{"one", "-", "two", "-three"};
-  for (std::size_t split = 0; split <= deltas.size(); ++split) {
-    PumpFixture fixture;
-    std::string received;
-    std::size_t callback_count = 0;
-    const auto route = fixture.add(
-        100 + split,
-        {
-            .callbacks =
-                {
-                    .on_text_delta =
-                        [&received, &callback_count](const std::string_view delta) {
-                          received.append(delta);
-                          ++callback_count;
-                        },
-                },
-        });
+  const auto split = GENERATE(std::size_t{0}, 1, 2, 3, 4);
+  PumpFixture fixture;
+  std::string received;
+  std::size_t callback_count = 0;
+  const auto route = fixture.add(
+      100 + split,
+      {
+          .callbacks =
+              {
+                  .on_text_delta =
+                      [&received, &callback_count](const std::string_view delta) {
+                        received.append(delta);
+                        ++callback_count;
+                      },
+              },
+      });
 
-    for (std::size_t index = 0; index < split; ++index) {
-      REQUIRE(fixture.events->push(
-          scry::detail::TextDeltaEvent{
-              .turn_id = route->id(),
-              .text = std::string{deltas[index]},
-          },
-          1024));
-    }
-    static_cast<void>(fixture.pump.update({}));
-    for (std::size_t index = split; index < deltas.size(); ++index) {
-      REQUIRE(fixture.events->push(
-          scry::detail::TextDeltaEvent{
-              .turn_id = route->id(),
-              .text = std::string{deltas[index]},
-          },
-          1024));
-    }
-    static_cast<void>(fixture.pump.update({}));
-
-    CHECK(received == "one-two-three");
-    // Each pump coalesces everything the queue held for the turn into one call,
-    // so only a pump that found deltas delivered any.
-    const auto expected = static_cast<std::size_t>(split > 0) +
-                          static_cast<std::size_t>(split < deltas.size());
-    CHECK(callback_count == expected);
+  for (std::size_t index = 0; index < split; ++index) {
+    REQUIRE(fixture.push_delta(route->id(), std::string{deltas[index]}));
   }
+  static_cast<void>(fixture.update());
+  for (std::size_t index = split; index < deltas.size(); ++index) {
+    REQUIRE(fixture.push_delta(route->id(), std::string{deltas[index]}));
+  }
+  static_cast<void>(fixture.update());
+
+  CHECK(received == "one-two-three");
+  // Each pump coalesces everything the queue held for the turn into one call,
+  // so only a pump that found deltas delivered any.
+  const auto expected = static_cast<std::size_t>(split > 0) +
+                        static_cast<std::size_t>(split < deltas.size());
+  CHECK(callback_count == expected);
 }
 
 TEST_CASE("callback exceptions consume the event and leave the pump valid") {
@@ -100,15 +89,13 @@ TEST_CASE("callback exceptions consume the event and leave the pump valid") {
                                       },
                               },
                       });
-  REQUIRE(fixture.events->push(
-      scry::detail::ErrorEvent{
-          .turn_id = route->id(),
-          .error = {.category = scry::ErrorCategory::network},
-      },
-      1024));
+  REQUIRE(fixture.push(scry::detail::ErrorEvent{
+      .turn_id = route->id(),
+      .error = {.category = scry::ErrorCategory::network},
+  }));
 
-  CHECK_THROWS_AS(fixture.pump.update({}), std::runtime_error);
-  CHECK(fixture.pump.update({}).callbacks_delivered == 0);
+  CHECK_THROWS_AS(fixture.update(), std::runtime_error);
+  CHECK(fixture.update().callbacks_delivered == 0);
 }
 
 TEST_CASE("pump budget is a soft deadline between callbacks") {
@@ -129,15 +116,14 @@ TEST_CASE("pump budget is a soft deadline between callbacks") {
                                   .on_finished = [](scry::Result<scry::Completion>) {},
                               },
                       });
-  REQUIRE(fixture.events->push(completion_event(first->id(), {.text = "first"}), 1024));
-  REQUIRE(
-      fixture.events->push(completion_event(second->id(), {.text = "second"}), 1024));
+  REQUIRE(fixture.push(completion_event(first->id(), {.text = "first"})));
+  REQUIRE(fixture.push(completion_event(second->id(), {.text = "second"})));
 
-  const auto stats = fixture.pump.update({.time_budget = 1ms});
+  const auto stats = fixture.update({.time_budget = 1ms});
   CHECK(stats.callbacks_delivered == 1);
   CHECK(stats.events_remaining == 1);
   CHECK(stats.budget_exhausted);
-  CHECK(fixture.pump.update({}).callbacks_delivered == 1);
+  CHECK(fixture.update().callbacks_delivered == 1);
 }
 
 TEST_CASE("an already-expired positive budget still makes one unit of progress per "
@@ -160,52 +146,33 @@ TEST_CASE("an already-expired positive budget still makes one unit of progress p
                         [&completed](scry::Result<scry::Completion>) { ++completed; },
                 },
         });
-    REQUIRE(
-        fixture.events->push(completion_event(route->id(), {.text = "done"}), 1024));
+    REQUIRE(fixture.push(completion_event(route->id(), {.text = "done"})));
   }
 
   // The budget expires on the very first clock sample, yet each call still
   // ingests one event and delivers one callback.
-  const auto first = fixture.pump.update({.time_budget = 1us});
-  CHECK(first.callbacks_delivered == 1);
-  CHECK(first.events_remaining == 2);
-  CHECK(first.budget_exhausted);
+  for (std::size_t remaining = 2; remaining > 0; --remaining) {
+    const auto step = fixture.update({.time_budget = 1us});
+    CHECK(step.callbacks_delivered == 1);
+    CHECK(step.events_remaining == remaining);
+    CHECK(step.budget_exhausted);
+  }
 
-  const auto second = fixture.pump.update({.time_budget = 1us});
-  CHECK(second.callbacks_delivered == 1);
-  CHECK(second.events_remaining == 1);
-  CHECK(second.budget_exhausted);
-
-  const auto third = fixture.pump.update({.time_budget = 1us});
+  const auto third = fixture.update({.time_budget = 1us});
   CHECK(third.callbacks_delivered == 1);
   CHECK(third.events_remaining == 0);
   CHECK(completed == 3);
 }
 
-TEST_CASE("turn cancellation sets the atomic and queues a command once") {
+TEST_CASE("turn cancellation sets the atomic, queues once, and stays safe if expired") {
+  const bool live_queue = GENERATE(true, false);
   PumpFixture fixture;
   auto cancelled = std::make_shared<std::atomic<bool>>(false);
   const auto route = std::make_shared<scry::detail::TurnRoute>(
-      scry::TurnId{.value = 14}, cancelled, fixture.commands, fixture.conversation,
-      scry::detail::TurnRouteOptions{
-          .max_tool_result_bytes = 1024,
-      });
-  CHECK(route->cancel());
-  CHECK_FALSE(route->cancel());
-  CHECK(cancelled->load(std::memory_order_relaxed));
-
-  const auto command = fixture.commands->try_pop();
-  REQUIRE(command);
-  CHECK(std::get<scry::detail::CancelTurnCommand>(*command).turn_id == route->id());
-  CHECK_FALSE(fixture.commands->try_pop());
-}
-
-TEST_CASE("turn cancellation stays safe after its command queue expires") {
-  auto conversation = std::make_shared<scry::detail::ConversationState>();
-  auto cancelled = std::make_shared<std::atomic<bool>>(false);
-  const auto route = std::make_shared<scry::detail::TurnRoute>(
-      scry::TurnId{.value = 221}, cancelled,
-      std::weak_ptr<scry::detail::CommandQueue>{}, conversation,
+      scry::TurnId{.value = live_queue ? 14U : 221U}, cancelled,
+      live_queue ? std::weak_ptr<scry::detail::CommandQueue>{fixture.commands}
+                 : std::weak_ptr<scry::detail::CommandQueue>{},
+      fixture.conversation,
       scry::detail::TurnRouteOptions{
           .max_tool_result_bytes = 1024,
       });
@@ -213,4 +180,11 @@ TEST_CASE("turn cancellation stays safe after its command queue expires") {
   CHECK(route->cancel());
   CHECK_FALSE(route->cancel());
   CHECK(cancelled->load(std::memory_order_relaxed));
+
+  if (live_queue) {
+    const auto command = fixture.commands->try_pop();
+    REQUIRE(command);
+    CHECK(std::get<scry::detail::CancelTurnCommand>(*command).turn_id == route->id());
+    CHECK_FALSE(fixture.commands->try_pop());
+  }
 }
