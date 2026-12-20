@@ -7,13 +7,13 @@
 
 **harnesscpp is a C++26 library for building LLM agents.**
 
-- **Tool calling.** Register your C++ functions as tools. When the model
-  requests a tool, harnesscpp calls the function for you. It sends the result
-  back to the model automatically.
-- **Structured outputs.** Use `ask<T>()` to get the model's final answer as a
-  validated C++ struct.
-- **Streaming.** Receive text as it arrives in your application's main loop.
+- **Tool calling.** Register a C++ function once. When the model requests it,
+  harnesscpp runs it for you. You don't need to write a tool loop.
+- **Structured outputs.** Get the model's answer as a validated C++ struct
+  without parsing JSON yourself.
+- **Streaming.** Display text as it arrives in your existing UI loop.
 - **Conversation history.** Save a conversation and resume it later.
+- **Offline testing.** Test your application without a model or an API key.
 
 Connect to Anthropic or an OpenAI-compatible Chat Completions server.
 Local options include Ollama, vLLM and llama.cpp.
@@ -22,10 +22,11 @@ Local options include Ollama, vLLM and llama.cpp.
 [Guide](docs/guide.md) · [Cookbook](docs/cookbook.md) ·
 [Providers](docs/providers.md) · [Migrating from Scry](docs/migration.md)
 
-## Run C++ tools automatically
+## Let an LLM use your C++ functions
 
-A greenhouse controller can read the water level in a tank. Annotate the
-function so the model knows what it does.
+Suppose you want users to ask how much water is left in a greenhouse tank.
+Start with the function your application already uses to read the sensor.
+Add a short description for the model.
 
 ```cpp
 [[= schemacpp::tool{"Read the available water in liters"}]]
@@ -33,8 +34,7 @@ double water_left() { return 5.0; }  // Replace with a sensor reading.
 ```
 
 Register the function on a [configured harness](#quickstart-with-ollama).
-[schemacpp](https://github.com/crybo-rybo/schemacpp) generates the tool's
-JSON schema from the function signature using C++26 static reflection (P2996).
+You can now ask about the tank with `send_and_wait()`.
 
 ```cpp
 auto added = harness->tools().add<^^water_left>();
@@ -51,17 +51,18 @@ if (!reply) {
 std::cout << reply->text << '\n';
 ```
 
-When the model requests `water_left`, harnesscpp checks the arguments.
-It runs the function on your application thread and sends the reading back
-to the model. If the model requests another tool, harnesscpp repeats the
-process. `send_and_wait()` returns the final text reply.
-
+Read the final answer from `reply->text`. If the model requests `water_left`,
+harnesscpp runs the function and sends the reading back automatically.
 You can [refuse a call before the function runs](docs/guide.md#refuse-or-limit-tool-calls).
 
-## Get a structured answer
+You don't have to write a JSON schema for the tool.
+[schemacpp](https://github.com/crybo-rybo/schemacpp) derives it from the
+function signature using C++26 static reflection (P2996).
 
-Use `ask<T>()` when your code needs specific fields from the final answer.
-Here the model uses the previous reading to make a watering plan.
+## Get the answer as a C++ struct
+
+Your UI can use a Boolean to decide whether to show a low-water warning.
+Define the fields you need in a struct. Pass that type to `ask<T>()`.
 
 ```cpp
 struct WateringPlan {
@@ -78,15 +79,14 @@ if (!plan) {
 std::cout << std::boolalpha << plan->value.enough_water;  // expected: false
 ```
 
-harnesscpp validates the fields and their types against `WateringPlan`.
-Your code can read the result directly from `plan->value`.
-You can also [request a struct without registering any tools](examples/typed_answer.cpp).
+On success, `plan->value` contains a validated `WateringPlan`. You can use
+`enough_water` directly in an `if` statement. You can also
+[request a struct without registering any tools](examples/typed_answer.cpp).
 
 ## Stream a reply in your main loop
 
-Call `send()` once to start a turn. A worker thread handles network I/O.
-Call `update()` each frame to deliver new text to `on_text_delta`.
-Tools and callbacks run on the thread that calls `update()`.
+Use `send()` to start a request without waiting for a reply. Call `update()`
+each frame. Use `on_text_delta` to append new text to your UI.
 
 ```cpp
 auto turn = harness->send(*conversation, "How much water should I add?", {
@@ -101,9 +101,12 @@ if (!turn) {
 harness->update({.time_budget = std::chrono::milliseconds{2}});
 ```
 
-The time budget cannot interrupt a running tool.
-The [full example](examples/main_loop.cpp) shows how to handle completion
-and errors. See [how a turn works](docs/architecture.md) for more on threading.
+Tools and callbacks run on the thread where you call `update()`. Keep your
+tools short so they don't stall a frame. The time budget cannot interrupt
+a running tool.
+
+See the [full frame loop](examples/main_loop.cpp) for error handling.
+The [architecture guide](docs/architecture.md) explains the threading model.
 
 ## Choose an API
 
@@ -129,9 +132,8 @@ cmake -S . -B build/quickstart -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" \
 cmake --build build/quickstart --target harnesscpp_quickstart_example harnesscpp_scripted_testing_example
 ```
 
-**Try it offline** first. The scripted example checks that harnesscpp called
-the tool. It also checks that the next request contains the tool's result.
-It prints `passed` on success.
+**Try it offline** first. Run a complete tool call without starting Ollama.
+The test prints `passed` when the scripted server receives the tool result.
 
 ```sh
 ./build/quickstart/examples/harnesscpp_scripted_testing_example
