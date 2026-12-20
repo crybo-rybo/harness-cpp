@@ -48,6 +48,7 @@ int main() {
     return 1;
   }
 
+  int exit_code = 0;
   harnesscpp::TurnCallbacks callbacks;
   callbacks.on_text_delta = [](std::string_view text) {
     std::cout << text << std::flush;
@@ -55,12 +56,15 @@ int main() {
   callbacks.on_tool_call = [](const harnesscpp::ToolCall& call) {
     std::cout << '[' << call.name << " -> " << call.result.text << "]\n";
   };
-  callbacks.on_finished = [](const harnesscpp::Result<harnesscpp::Completion>& result) {
-    if (!result) {
-      std::cerr << result.error().message;
-    }
-    std::cout << '\n';
-  };
+  callbacks.on_finished =
+      [&exit_code](const harnesscpp::Result<harnesscpp::Completion>& result) {
+        if (!result) {
+          std::cerr << result.error().message << '\n';
+          exit_code = 1;
+          return;
+        }
+        std::cout << '\n';
+      };
 
   const std::string question = "How is the player doing?";
   auto turn = harness->send(*conversation, question, std::move(callbacks));
@@ -76,4 +80,5 @@ int main() {
     harness->update(options);
     std::this_thread::sleep_for(std::chrono::milliseconds{16}); // the rest of the frame
   }
+  return exit_code;
 }

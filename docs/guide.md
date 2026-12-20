@@ -200,8 +200,8 @@ cancelled.
 
 ```cpp
 struct Verdict {
-  [[= schemacpp::description{"Is the claim true?"}]] bool supported{};
-  [[= schemacpp::description{"One sentence explaining why"}]] std::string reason{};
+  [[= schemacpp::description{"Is the claim true?"}]] bool supported;
+  [[= schemacpp::description{"One sentence explaining why"}]] std::string reason;
 };
 
 const std::string question = "Is the moon made of cheese?";

@@ -65,16 +65,18 @@ function signature using C++26 static reflection (P2996).
 ## Get the answer as a C++ struct
 
 Your UI can use a Boolean to decide whether to show a low-water warning.
-Define the fields you need in a struct. Pass that type to `ask<T>()`.
+Define the fields you need in a struct. Leave off default initializers so
+the model must supply both fields. Pass the type to `ask<T>()`.
 
 ```cpp
 struct WateringPlan {
-    bool enough_water{};
-    double liters_needed{};
+    bool enough_water;
+    double liters_needed;
 };
 
 const std::string request =
-    "Can I give 3 beds 2 liters each with the water left in the tank?";
+    "How many liters in total do 3 beds need at 2 liters each? "
+    "Is there enough water in the tank?";
 const auto plan = harness->ask<WateringPlan>(*conversation, request);
 if (!plan) {
     std::cerr << plan.error().message << '\n';
