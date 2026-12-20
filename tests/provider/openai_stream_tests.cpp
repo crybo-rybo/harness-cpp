@@ -415,6 +415,12 @@ TEST_CASE("OpenAI stream error descriptors map recognized, fallback, and unsafe 
       std::pair{R"({"error":{"type":"unsafe-token"}})", "openai:unknown_error"},
       std::pair{R"({"error":{}})", "openai:unknown_error"},
       std::pair{R"({"error":[]})", "openai:unknown_error"},
+      // Each identifier is read on its own: one of the wrong kind reads as
+      // absent without hiding the other.
+      std::pair{R"({"error":{"type":7,"code":"future_code"}})", "openai:future_code"},
+      std::pair{R"({"error":{"type":"future_error","code":[]}})",
+                "openai:future_error"},
+      std::pair{R"({"error":{"code":-1}})", "openai:unknown_error"},
   };
   for (const auto& [body, detail] : fallback) {
     INFO(body);

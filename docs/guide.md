@@ -90,7 +90,8 @@ Take one struct instead when the model should see the defaults, which the schema
 shows for a member's initializer but not for a default argument, or when a tool
 has several optional arguments: a C++ call can leave out only its last
 arguments, so a tool with two optional parameters rejects a call that gives the
-second without the first.
+second without the first. Its schema tells the model so, with
+`"dependentRequired"`.
 
 ```cpp
 struct WaterArguments {

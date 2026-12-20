@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <scrydantic/annotations.hpp>
@@ -210,6 +209,8 @@ struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]]
   std::vector<AnthropicContent> content;
   std::optional<std::string> stop_reason;
   AnthropicUsage usage{};
+  // A diagnostic, read best-effort: one of the wrong kind reads as absent.
+  [[= scrydantic::default_on_error]] std::optional<std::string> request_id;
 };
 
 struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]]
@@ -271,8 +272,15 @@ struct[[ = scrydantic::tag{"message_delta"}, = scrydantic::ignore_unknown ]]
 struct[[ = scrydantic::tag{"message_stop"}, = scrydantic::ignore_unknown ]]
     AnthropicMessageStop {};
 
-struct[[ = scrydantic::tag{"error"}, = scrydantic::ignore_unknown ]]
-    AnthropicErrorEvent {};
+// Only the error's identifiers are read, each best-effort; the provider's message
+// and the raw body are never surfaced.
+struct[[
+  = scrydantic::tag{"error"}, = scrydantic::ignore_unknown, = scrydantic::skip_null,
+  = scrydantic::default_on_error
+]] AnthropicErrorEvent {
+  std::optional<ProviderErrorBody> error;
+  std::optional<std::string> request_id;
+};
 
 struct[[ = scrydantic::tag{"ping"}, = scrydantic::ignore_unknown ]] AnthropicPing {};
 
@@ -357,17 +365,10 @@ void apply_anthropic_usage(const AnthropicUsage& reported, Usage& usage) {
 }
 
 struct EventContext {
-  const scrydantic::JsonView& root;
   ProviderDecodeState& state;
   AnthropicProviderDecodeState& decode;
   std::vector<ProviderEvent>& out;
 };
-
-[[nodiscard]] std::string
-request_identifier(const scrydantic::JsonView& root,
-                   const std::initializer_list<std::string_view> path) {
-  return std::string{string_at(root, path).value_or("")};
-}
 
 // Appends a decoded block to the response, publishing any text it starts with.
 // A skipped thinking block only counts toward the next block's index.
@@ -406,8 +407,7 @@ void apply_stop_reason(const std::optional<std::string>& reason,
   }
   auto& message = event.message;
   if (context.state.response.provider_request_id.empty()) {
-    context.state.response.provider_request_id =
-        request_identifier(context.root, {"message", "request_id"});
+    context.state.response.provider_request_id = message.request_id.value_or("");
   }
   apply_anthropic_usage(message.usage, context.state.response.usage);
   apply_stop_reason(message.stop_reason, context);
@@ -554,13 +554,12 @@ void apply_stop_reason(const std::optional<std::string>& reason,
   return {};
 }
 
-// The provider's message and the raw body are never surfaced: only the
-// sanitized `error.type` token and the request identifier are read.
-[[nodiscard]] Status handle(const AnthropicErrorEvent&, EventContext& context) {
-  const auto type = error_token(context.root, "type").value_or("unknown_error");
+// Only the sanitized `error.type` token and the request identifier are surfaced.
+[[nodiscard]] Status handle(AnthropicErrorEvent& event, EventContext&) {
+  const auto type = error_type(event.error).value_or("unknown_error");
   Error error = provider_error(
       error_category(type), "Anthropic stream returned an error", "anthropic:" + type);
-  error.provider_request_id = request_identifier(context.root, {"request_id"});
+  error.provider_request_id = std::move(event.request_id).value_or("");
   return std::unexpected(std::move(error));
 }
 
@@ -624,8 +623,7 @@ public:
           }
           return decode_payload<AnthropicEvent>(*root, "Anthropic")
               .and_then([&](AnthropicEvent event) {
-                EventContext context{
-                    .root = *root, .state = state, .decode = *decode, .out = out};
+                EventContext context{.state = state, .decode = *decode, .out = out};
                 return std::visit(
                     [&context](auto& payload) { return handle(payload, context); },
                     event);

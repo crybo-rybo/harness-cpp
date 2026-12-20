@@ -65,6 +65,17 @@ namespace garden {
 
 } // namespace garden
 
+// A C++ call can leave out only its last arguments, so each defaulted parameter
+// after the first requires the one before it.
+namespace planting {
+
+[[= scrydantic::tool{"Plant seeds"}]] inline std::int32_t
+    plant(std::int32_t rows = 1, std::int32_t per_row = 4) {
+  return rows * per_row;
+}
+
+} // namespace planting
+
 class Counter {
 public:
   [[= scrydantic::tool{"Add to the counter"}]] std::int32_t increment(std::int32_t by) {
@@ -349,8 +360,8 @@ make_bound_tool(std::string name, std::string schema = R"({"type":"object"})") {
 
 constexpr std::string_view empty_object_schema =
     R"({"additionalProperties":false,"properties":{},"required":[],"type":"object"})";
-constexpr std::string_view int32_schema =
-    R"({"maximum":2147483647,"minimum":-2147483648,"type":"integer"})";
+// Scrydantic leaves out the bounds a type's width implies.
+constexpr std::string_view int32_schema = R"({"type":"integer"})";
 
 } // namespace
 
@@ -378,6 +389,21 @@ TEST_CASE("a namespace registers every annotated function in declaration order")
 
   // stride takes the call context before its aggregate arguments.
   check_call(registry, "stride_east", R"({"tiles":5})", R"({"x":5,"y":2})");
+}
+
+TEST_CASE("a tool with several defaulted parameters states their order in its schema") {
+  scry::ToolRegistry registry;
+  REQUIRE(registry.add<^^registration::planting::plant>());
+  CHECK(
+      schema_of(registry, "plant") ==
+      std::string{
+          R"({"additionalProperties":false,"dependentRequired":{"per_row":["rows"]},"properties":{"per_row":)"} +
+          std::string{int32_schema} + R"(,"rows":)" + std::string{int32_schema} +
+          R"(},"required":[],"type":"object"})");
+  check_call(registry, "plant", "{}", "4");
+  check_call(registry, "plant", R"({"rows":2})", "8");
+  check_call(registry, "plant", R"({"per_row":3,"rows":2})", "6");
+  CHECK_FALSE(call(registry, "plant", R"({"per_row":3})"));
 }
 
 TEST_CASE("a shared toolbox binds every tool to the object the host still holds") {

@@ -163,6 +163,20 @@ TEST_CASE("Anthropic stream start handles initial content and rejects bad envelo
   REQUIRE(result->size() == 1);
   CHECK(std::get<ProviderTextDelta>(result->front()).text == "initial");
   CHECK(state.response.provider_request_id == "header-id");
+  // Without a header, the body's request id is used; one of the wrong kind is
+  // a diagnostic read as absent, and does not fail the event.
+  ProviderDecodeState from_body;
+  REQUIRE(decode(
+      *adapter, "message_start",
+      R"({"type":"message_start","message":{"type":"message","request_id":"body-id","content":[],"stop_reason":null,"usage":{}}})",
+      from_body));
+  CHECK(from_body.response.provider_request_id == "body-id");
+  ProviderDecodeState malformed_id;
+  REQUIRE(decode(
+      *adapter, "message_start",
+      R"({"type":"message_start","message":{"type":"message","request_id":["x"],"content":[],"stop_reason":null,"usage":{}}})",
+      malformed_id));
+  CHECK(malformed_id.response.provider_request_id.empty());
   require_protocol(decode(
       *adapter, "message_start",
       R"({"type":"message_start","message":{"type":"message","content":[]}})", state));
@@ -397,4 +411,18 @@ TEST_CASE("Anthropic stream envelopes and provider errors cover safe categories"
     REQUIRE_FALSE(result);
     CHECK(result.error().provider_detail == "anthropic:unknown_error");
   }
+  // Each identifier is read on its own: one of the wrong kind reads as absent
+  // without hiding the other.
+  auto bad_type =
+      decode(*adapter, "error",
+             R"({"type":"error","error":{"type":7},"request_id":"id"})", state);
+  REQUIRE_FALSE(bad_type);
+  CHECK(bad_type.error().provider_detail == "anthropic:unknown_error");
+  CHECK(bad_type.error().provider_request_id == "id");
+  auto bad_id = decode(
+      *adapter, "error",
+      R"({"type":"error","error":{"type":"overloaded_error"},"request_id":9})", state);
+  REQUIRE_FALSE(bad_id);
+  CHECK(bad_id.error().provider_detail == "anthropic:overloaded_error");
+  CHECK(bad_id.error().provider_request_id.empty());
 }

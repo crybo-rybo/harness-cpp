@@ -18,11 +18,12 @@
 #include "kernel/transport/transport.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
-#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <scry/config.hpp>
+#include <scrydantic/annotations.hpp>
 #include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
@@ -221,37 +222,22 @@ template <typename Payload>
   return std::move(*decoded);
 }
 
-// The value at a member path, or nullopt when a step is missing or not an
-// object. Provider error bodies and request identifiers are diagnostics read
-// best-effort: each value is independently optional, and one of the wrong type
-// reads as absent without failing its event or hiding its siblings. The codec
-// decodes an object all or nothing, so these few reads use the view directly.
-[[nodiscard]] inline std::optional<scrydantic::JsonView>
-member_at(const scrydantic::JsonView& root,
-          const std::initializer_list<std::string_view> path) {
-  std::optional<scrydantic::JsonView> value{root};
-  for (const auto key : path) {
-    value = value->find(key);
-    if (!value) {
-      break;
-    }
-  }
-  return value;
-}
+// The identifiers of a provider's `error` object. Provider error bodies and
+// request identifiers are diagnostics read best-effort: default_on_error makes
+// each member independently optional, so one of the wrong kind reads as absent
+// without failing its event or hiding its siblings. `code` is a string token or,
+// from some OpenAI-compatible servers, a number.
+struct[[
+  = scrydantic::ignore_unknown, = scrydantic::skip_null, = scrydantic::default_on_error
+]] ProviderErrorBody {
+  std::optional<std::string> type;
+  std::optional<std::variant<std::string, std::uint64_t>> code;
+};
 
-// The string at a member path, or nullopt when it is absent or not a string.
-[[nodiscard]] inline std::optional<std::string_view>
-string_at(const scrydantic::JsonView& root,
-          const std::initializer_list<std::string_view> path) {
-  const auto value = member_at(root, path);
-  return value ? value->string() : std::nullopt;
-}
-
-// The sanitized string at `root.error.<field>`, or nullopt when it is absent,
-// not a string, or unsafe.
+// The sanitized `type` of an error body, or nullopt when it is absent or unsafe.
 [[nodiscard]] inline std::optional<std::string>
-error_token(const scrydantic::JsonView& root, const std::string_view field) {
-  return string_at(root, {"error", field}).and_then(sanitize_error_token);
+error_type(const std::optional<ProviderErrorBody>& error) {
+  return error && error->type ? sanitize_error_token(*error->type) : std::nullopt;
 }
 
 // The error types both dialects share. A dialect with its own aliases checks

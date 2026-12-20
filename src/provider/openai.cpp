@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <scrydantic/annotations.hpp>
+#include <scrydantic/codec.hpp>
 #include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
@@ -373,6 +374,14 @@ openai_error_category(const std::string_view token) noexcept {
   return error_category(token);
 }
 
+// A payload that carries an `error` member. Only the error's identifiers are read;
+// a payload whose error cannot be read at all reads as one without them.
+struct[[
+  = scrydantic::ignore_unknown, = scrydantic::skip_null, = scrydantic::default_on_error
+]] OpenAiErrorPayload {
+  std::optional<ProviderErrorBody> error;
+};
+
 // Picks the token that names the error. A "type" or "code" string that maps to a
 // specific category wins, type first; otherwise the first of the two that is
 // present labels a protocol error, and a numeric "code" is the last resort. The
@@ -380,8 +389,16 @@ openai_error_category(const std::string_view token) noexcept {
 [[nodiscard]] Error stream_error(const scrydantic::JsonView& root) {
   constexpr auto message =
       std::string_view{"OpenAI-compatible stream returned an error"};
-  const auto type = error_token(root, "type");
-  const auto code = error_token(root, "code");
+  const auto error =
+      scrydantic::decode<OpenAiErrorPayload>(root).value_or(OpenAiErrorPayload{}).error;
+  const auto* const code_value = error && error->code ? &*error->code : nullptr;
+  const auto* const code_text =
+      code_value != nullptr ? std::get_if<std::string>(code_value) : nullptr;
+  const auto* const numeric =
+      code_value != nullptr ? std::get_if<std::uint64_t>(code_value) : nullptr;
+  const auto type = error_type(error);
+  const auto code =
+      code_text != nullptr ? sanitize_error_token(*code_text) : std::nullopt;
   for (const auto* token : {&type, &code}) {
     if (*token) {
       const auto category = openai_error_category(**token);
@@ -391,11 +408,7 @@ openai_error_category(const std::string_view token) noexcept {
     }
   }
   std::string token = type ? *type : code.value_or("unknown_error");
-  const auto numeric = member_at(root, {"error", "code"})
-                           .and_then([](const scrydantic::JsonView& value) {
-                             return value.unsigned_integer();
-                           });
-  if (!type && !code && numeric) {
+  if (!type && !code && numeric != nullptr) {
     token = std::to_string(*numeric);
   }
   return provider_error(ErrorCategory::protocol, message, "openai:" + token);

@@ -202,7 +202,7 @@ TEST_CASE("Conversation::from_json reports which part of the document it rejecte
        "Conversation document: JSON text is not valid: expected ':' at line 1, column "
        "32"},
       {R"({"messages":[],"system_prompt":"","version":-1})",
-       "Conversation document at $.version is outside the integer range"},
+       "Conversation document at $.version must be at least 0"},
       {R"({"messages":[],"system_prompt":"","version":2})",
        "Conversation document version is not supported"},
       // The version is read first, so another version's shape is not reported.

@@ -21,9 +21,8 @@ namespace {
                                         const std::string& parameter) {
   return R"({"tools":[{"description":")" + description +
          R"(","input_schema":{"additionalProperties":false,"properties":{")" +
-         parameter +
-         R"(":{"maximum":2147483647,"minimum":-2147483648,"type":"integer"}},"required":[")" +
-         parameter + R"("],"type":"object"},"name":"echo"}],"version":1})";
+         parameter + R"(":{"type":"integer"}},"required":[")" + parameter +
+         R"("],"type":"object"},"name":"echo"}],"version":1})";
 }
 
 [[nodiscard]] bool manifest_is(const scry::ToolRegistry& registry,
