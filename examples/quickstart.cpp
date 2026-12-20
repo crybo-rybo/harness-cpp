@@ -3,14 +3,17 @@
 #include <string>
 #include <utility>
 
-// Replace this fixed reading with a call to your weather service.
-[[= schemacpp::tool{"Get the weather"}]] std::string weather(std::string city) {
-  return city + ": 18C and sunny";
+// Replace this sample order with a lookup in your database.
+[[= schemacpp::tool{"Track an order"}]] std::string order_status(int order_id) {
+  if (order_id == 1042) {
+    return "Out for delivery. Expected by 6 PM.";
+  }
+  return "Order not found.";
 }
 
 int main() {
   harnesscpp::ToolRegistry tools;
-  const auto added = tools.add<^^weather>();
+  const auto added = tools.add<^^order_status>();
   if (!added) {
     std::cerr << added.error().message << '\n';
     return 1;
@@ -34,7 +37,7 @@ int main() {
     return 1;
   }
 
-  const std::string question = "Do I need an umbrella in Oslo today?";
+  const std::string question = "Where is order 1042?";
   const auto reply = harness->send_and_wait(*conversation, question);
   if (!reply) {
     std::cerr << reply.error().message << '\n';
