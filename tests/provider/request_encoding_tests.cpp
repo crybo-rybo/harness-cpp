@@ -353,6 +353,7 @@ TEST_CASE("request encoders validate embedded JSON before splicing it") {
       {"empty", "", false, false},
       {"whitespace only", "  \n", false, false},
       {"array root", "[1]", false, true},
+      {"null root", "null", false, true},
       {"scalar root", R"("abc")", false, true},
       {"object with surrounding whitespace", " {\"a\":1} \n", true, true},
       {"canonical object", R"({"a":1})", true, true},
@@ -362,6 +363,11 @@ TEST_CASE("request encoders validate embedded JSON before splicing it") {
       INFO(config.model << ": " << item.name);
       CHECK(encodes(config, request_embedding(Embedded::schema, item.text)) ==
             item.object_accepted);
+      auto response = request_embedding(Embedded::schema, item.text);
+      response.response_tool =
+          std::make_shared<const ToolDefinition>(response.tools->front());
+      response.tools.reset();
+      CHECK(encodes(config, response) == item.object_accepted);
       CHECK(encodes(config, request_embedding(Embedded::arguments, item.text)) ==
             item.object_accepted);
       CHECK(encodes(config, request_embedding(Embedded::result, item.text)) ==

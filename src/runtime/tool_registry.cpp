@@ -240,8 +240,10 @@ Result<schemacpp::Json> ToolRegistry::to_json() const {
         .input_schema = definition.input_schema,
     });
   }
-  // The public codec validates each schema and canonicalizes the whole manifest.
-  auto encoded = schemacpp::encode(manifest);
+  // validate_entry canonicalizes every schema before registration. Verbatim
+  // still checks JSON syntax and depth inside the manifest.
+  auto encoded =
+      schemacpp::encode(manifest, {.json = schemacpp::JsonSpelling::verbatim});
   if (!encoded) {
     return std::unexpected(detail::make_error(
         ErrorCategory::invalid_state,

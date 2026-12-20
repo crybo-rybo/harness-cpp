@@ -83,6 +83,27 @@ TEST_CASE("a JSON text rejection locates the fault and repeats none of the text"
                                     "expected ':' at line 2, column 6");
 }
 
+TEST_CASE("a valid non-object needs no parse diagnostic, a malformed one does") {
+  std::string array = "[0";
+  for (int i = 0; i < 65535; ++i) {
+    array += ",0";
+  }
+  array += ']';
+  const auto wrong_root =
+      harnesscpp::detail::validate_json_object(array, category, failure);
+  REQUIRE_FALSE(wrong_root);
+  check_rejection(wrong_root.error(), failure);
+  CHECK_FALSE(wrong_root.error().json_location);
+
+  const auto malformed =
+      harnesscpp::detail::validate_json_object("[1,\n]", category, failure);
+  REQUIRE_FALSE(malformed);
+  CHECK(malformed.error().category == category);
+  REQUIRE(malformed.error().json_location);
+  CHECK(malformed.error().json_location->line == 2);
+  CHECK(malformed.error().json_location->column == 1);
+}
+
 TEST_CASE("json_root_is_object reads only the first byte after whitespace") {
   CHECK(harnesscpp::detail::json_root_is_object("{"));
   CHECK(harnesscpp::detail::json_root_is_object(" \t\n\r{\"a\":1}"));
