@@ -3,11 +3,11 @@
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <schemacpp/json.hpp>
 #include <scry/config.hpp>
 #include <scry/events.hpp>
 #include <scry/message.hpp>
 #include <scry/tool.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <variant>
 #include <vector>

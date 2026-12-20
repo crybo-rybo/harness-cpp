@@ -1,16 +1,16 @@
 #include <catch2/catch_test_macros.hpp>
+#include <schemacpp/codec.hpp>
+#include <schemacpp/json.hpp>
 #include <scry/message.hpp>
-#include <scrydantic/codec.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <variant>
 #include <vector>
 
-static_assert(scrydantic::Encodable<scry::Message>);
-static_assert(scrydantic::Decodable<scry::Message>);
-static_assert(scrydantic::Encodable<scry::ContentBlock>);
+static_assert(schemacpp::Encodable<scry::Message>);
+static_assert(schemacpp::Decodable<scry::Message>);
+static_assert(schemacpp::Encodable<scry::ContentBlock>);
 
-TEST_CASE("the public message model round-trips through Scrydantic") {
+TEST_CASE("the public message model round-trips through schemacpp") {
   const std::vector<scry::Message> messages{
       scry::Message{.role = scry::Role::user,
                     .content = {scry::TextBlock{.text = "Weather in \"Paris\"?"}}},
@@ -22,18 +22,18 @@ TEST_CASE("the public message model round-trips through Scrydantic") {
                   scry::ToolCallBlock{
                       .id = "call-1",
                       .name = "weather",
-                      .arguments = scrydantic::Json{.text = R"({"city":"Paris"})"},
+                      .arguments = schemacpp::Json{.text = R"({"city":"Paris"})"},
                   },
               }},
       scry::Message{.role = scry::Role::user,
                     .content = {scry::ToolResultBlock{
                         .tool_call_id = "call-1",
-                        .result = scrydantic::Json{.text = R"({"high":21})"},
+                        .result = schemacpp::Json{.text = R"({"high":21})"},
                         .is_error = true,
                     }}},
   };
 
-  const auto encoded = scrydantic::encode(messages);
+  const auto encoded = schemacpp::encode(messages);
   REQUIRE(encoded);
   CHECK(
       encoded->text ==
@@ -43,7 +43,7 @@ TEST_CASE("the public message model round-trips through Scrydantic") {
       R"({"content":[{"is_error":true,"result":{"high":21},"tool_call_id":"call-1",)"
       R"("type":"tool_result"}],"role":"user"}])");
 
-  const auto decoded = scrydantic::decode<std::vector<scry::Message>>(*encoded);
+  const auto decoded = schemacpp::decode<std::vector<scry::Message>>(*encoded);
   REQUIRE(decoded);
   REQUIRE(decoded->size() == 3);
   CHECK((*decoded)[0].role == scry::Role::user);
@@ -58,7 +58,7 @@ TEST_CASE("the public message model round-trips through Scrydantic") {
   CHECK(result.result.text == R"({"high":21})");
   CHECK(result.is_error);
 
-  const auto reencoded = scrydantic::encode(*decoded);
+  const auto reencoded = schemacpp::encode(*decoded);
   REQUIRE(reencoded);
   CHECK(reencoded->text == encoded->text);
 }

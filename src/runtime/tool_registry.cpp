@@ -1,13 +1,12 @@
-#include "core/scrydantic.hpp"
+#include "core/schemacpp.hpp"
 #include "kernel/error.hpp"
 #include "kernel/json_text.hpp"
 #include "runtime/tool_registry_impl.hpp"
 
 #include <algorithm>
-#include <cstdint>
 #include <iterator>
 #include <memory>
-#include <scrydantic/codec.hpp>
+#include <schemacpp/codec.hpp>
 #include <span>
 #include <string>
 #include <string_view>
@@ -28,18 +27,16 @@ const RegisteredTool* find_tool(const ToolSnapshot& tools,
 namespace scry {
 namespace {
 
-constexpr std::uint64_t tool_manifest_version = 1;
-
 // The ToolRegistry::to_json() document, borrowed from the registered definitions.
 struct ToolManifestEntry {
   std::string_view name;
   std::string_view description;
-  const scrydantic::Json& input_schema;
+  const schemacpp::Json& input_schema;
 };
 
 struct ToolManifest {
   std::vector<ToolManifestEntry> tools;
-  std::uint64_t version;
+  schemacpp::literal<1> version{};
 };
 
 [[nodiscard]] Error inactive_registry() {
@@ -69,10 +66,10 @@ struct ToolManifest {
   return {};
 }
 
-// Lowers one pre-bound Scrydantic tool into a RegisteredTool.
+// Lowers one pre-bound schemacpp tool into a RegisteredTool.
 template <typename Context>
 [[nodiscard]] detail::RegisteredTool
-to_registered_tool(scrydantic::BoundTool<Context> tool) {
+to_registered_tool(schemacpp::BoundTool<Context> tool) {
   return detail::RegisteredTool{
       .definition =
           ToolDefinition{
@@ -94,14 +91,14 @@ to_registered_tool(scrydantic::BoundTool<Context> tool) {
 
 template <typename Context>
 [[nodiscard]] Status add_bound_tool(auto* const impl,
-                                    scrydantic::BoundTool<Context> tool) {
+                                    schemacpp::BoundTool<Context> tool) {
   auto entry = to_registered_tool(std::move(tool));
   return add_entries(impl, std::span{&entry, 1});
 }
 
 template <typename Context>
-[[nodiscard]] Status
-add_bound_tools(auto* const impl, std::vector<scrydantic::BoundTool<Context>> tools) {
+[[nodiscard]] Status add_bound_tools(auto* const impl,
+                                     std::vector<schemacpp::BoundTool<Context>> tools) {
   std::vector<detail::RegisteredTool> entries{};
   entries.reserve(tools.size());
   for (auto& tool : tools) {
@@ -184,25 +181,25 @@ Status ToolRegistry::add_dynamic(ToolDefinition definition,
   return add_entries(impl_.get(), std::span{&entry, 1});
 }
 
-Status ToolRegistry::add(scrydantic::BoundTool<>&& tool) {
+Status ToolRegistry::add(schemacpp::BoundTool<>&& tool) {
   return add_bound_tool(impl_.get(), std::move(tool));
 }
 
-Status ToolRegistry::add(std::vector<scrydantic::BoundTool<>>&& tools) {
+Status ToolRegistry::add(std::vector<schemacpp::BoundTool<>>&& tools) {
   return add_bound_tools(impl_.get(), std::move(tools));
 }
 
-Status ToolRegistry::add(scrydantic::ToolSet<>&& set) { return add(set.release()); }
+Status ToolRegistry::add(schemacpp::ToolSet<>&& set) { return add(set.release()); }
 
-Status ToolRegistry::add(scrydantic::BoundTool<ToolCallContext>&& tool) {
+Status ToolRegistry::add(schemacpp::BoundTool<ToolCallContext>&& tool) {
   return add_bound_tool(impl_.get(), std::move(tool));
 }
 
-Status ToolRegistry::add(std::vector<scrydantic::BoundTool<ToolCallContext>>&& tools) {
+Status ToolRegistry::add(std::vector<schemacpp::BoundTool<ToolCallContext>>&& tools) {
   return add_bound_tools(impl_.get(), std::move(tools));
 }
 
-Status ToolRegistry::add(scrydantic::ToolSet<ToolCallContext>&& set) {
+Status ToolRegistry::add(schemacpp::ToolSet<ToolCallContext>&& set) {
   return add(set.release());
 }
 
@@ -228,12 +225,12 @@ std::vector<std::string> ToolRegistry::names() const {
   return registered;
 }
 
-Result<scrydantic::Json> ToolRegistry::to_json() const {
+Result<schemacpp::Json> ToolRegistry::to_json() const {
   if (impl_ == nullptr) {
     return std::unexpected(inactive_registry());
   }
 
-  ToolManifest manifest{.tools = {}, .version = tool_manifest_version};
+  ToolManifest manifest{};
   manifest.tools.reserve(impl_->entries().size());
   for (const auto& entry : impl_->entries()) {
     const auto& definition = entry->definition;
@@ -244,7 +241,7 @@ Result<scrydantic::Json> ToolRegistry::to_json() const {
     });
   }
   // The public codec validates each schema and canonicalizes the whole manifest.
-  auto encoded = scrydantic::encode(manifest);
+  auto encoded = schemacpp::encode(manifest);
   if (!encoded) {
     return std::unexpected(detail::make_error(
         ErrorCategory::invalid_state,

@@ -2,9 +2,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <schemacpp/json.hpp>
 #include <scry/conversation.hpp>
 #include <scry/harness.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>

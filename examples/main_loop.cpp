@@ -11,7 +11,7 @@
 
 class Game {
 public:
-  [[= scrydantic::tool{"Read the player's score"}]] int score() const { return score_; }
+  [[= schemacpp::tool{"Read the player's score"}]] int score() const { return score_; }
 
   void tick() { ++score_; }
 

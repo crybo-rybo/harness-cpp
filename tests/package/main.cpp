@@ -1,5 +1,5 @@
+#include <schemacpp/schemacpp.hpp>
 #include <scry/scry.hpp>
-#include <scrydantic/scrydantic.hpp>
 #include <string>
 
 #ifdef TESTING_SUPPORT
@@ -8,7 +8,7 @@
 #endif
 
 namespace tools {
-[[= scrydantic::tool{"Echo a label"}]] std::string echo(std::string label) {
+[[= schemacpp::tool{"Echo a label"}]] std::string echo(std::string label) {
   return label;
 }
 } // namespace tools
@@ -23,17 +23,17 @@ int main() {
     return 1;
   }
   auto manifest = registry.to_json();
-  if (!manifest || !scrydantic::JsonView::parse(*manifest)) {
+  if (!manifest || !schemacpp::JsonView::parse(*manifest)) {
     return 2;
   }
-  auto bound = scrydantic::bind<^^tools>();
+  auto bound = schemacpp::bind<^^tools>();
   auto echoed = bound.front().invoke(R"({"label":"ok"})");
   if (!echoed || echoed->text != R"("ok")") {
     return 3;
   }
   auto format = scry::response_format<Answer>();
-  if (!format.validate(scrydantic::Json{.text = R"({"label":"ok"})"}) ||
-      format.validate(scrydantic::Json{.text = R"({"label":1})"})) {
+  if (!format.validate(schemacpp::Json{.text = R"({"label":"ok"})"}) ||
+      format.validate(schemacpp::Json{.text = R"({"label":1})"})) {
     return 4;
   }
   auto conversation = scry::Conversation::create();

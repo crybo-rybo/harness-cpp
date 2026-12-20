@@ -102,12 +102,12 @@ static_assert(!std::is_copy_constructible_v<scry::TurnCallbacks>);
 // each lambda shape has to reach exactly one of them. A converting constructor that
 // did not constrain on invocability would make both of these ambiguous.
 using PlainToolLambda =
-    decltype([](scrydantic::Json input) -> scry::Result<scrydantic::Json> {
+    decltype([](schemacpp::Json input) -> scry::Result<schemacpp::Json> {
       return input;
     });
 using ContextualToolLambda =
     decltype([](const scry::ToolCallContext&,
-                scrydantic::Json input) -> scry::Result<scrydantic::Json> {
+                schemacpp::Json input) -> scry::Result<schemacpp::Json> {
       return input;
     });
 static_assert(std::is_constructible_v<scry::ToolHandler, PlainToolLambda>);
@@ -126,10 +126,10 @@ struct Verdict {
   bool supported{};
 };
 
-[[= scrydantic::tool{"Echo a flag"}]] inline bool echo(bool flag) { return flag; }
+[[= schemacpp::tool{"Echo a flag"}]] inline bool echo(bool flag) { return flag; }
 
 struct Toolbox {
-  [[= scrydantic::tool{"Echo a flag"}]] bool echo(bool flag) const { return flag; }
+  [[= schemacpp::tool{"Echo a flag"}]] bool echo(bool flag) const { return flag; }
 };
 } // namespace contract
 static_assert(requires(scry::Harness& harness, scry::Conversation& conversation,
@@ -137,7 +137,7 @@ static_assert(requires(scry::Harness& harness, scry::Conversation& conversation,
                        std::shared_ptr<contract::Toolbox> shared_toolbox) {
   { scry::response_format<contract::Verdict>() } -> std::same_as<scry::ResponseFormat>;
   {
-    scry::response_format<contract::Verdict>(scrydantic::DecodeOptions{})
+    scry::response_format<contract::Verdict>(schemacpp::DecodeOptions{})
   } -> std::same_as<scry::ResponseFormat>;
   {
     scry::response_format<contract::Verdict>({.coerce_scalars = true})
@@ -182,19 +182,17 @@ static_assert(requires(scry::Harness& harness, scry::Conversation& conversation,
   {
     registry.add(contract::Toolbox{}, {.coerce_scalars = true})
   } -> std::same_as<scry::Status>;
-  { registry.add(scrydantic::BoundTool<>{}) } -> std::same_as<scry::Status>;
+  { registry.add(schemacpp::BoundTool<>{}) } -> std::same_as<scry::Status>;
+  { registry.add(std::vector<schemacpp::BoundTool<>>{}) } -> std::same_as<scry::Status>;
   {
-    registry.add(std::vector<scrydantic::BoundTool<>>{})
+    registry.add(schemacpp::BoundTool<scry::ToolCallContext>{})
   } -> std::same_as<scry::Status>;
   {
-    registry.add(scrydantic::BoundTool<scry::ToolCallContext>{})
+    registry.add(std::vector<schemacpp::BoundTool<scry::ToolCallContext>>{})
   } -> std::same_as<scry::Status>;
+  { registry.add(schemacpp::ToolSet<>{}) } -> std::same_as<scry::Status>;
   {
-    registry.add(std::vector<scrydantic::BoundTool<scry::ToolCallContext>>{})
-  } -> std::same_as<scry::Status>;
-  { registry.add(scrydantic::ToolSet<>{}) } -> std::same_as<scry::Status>;
-  {
-    registry.add(scrydantic::ToolSet<scry::ToolCallContext>{})
+    registry.add(schemacpp::ToolSet<scry::ToolCallContext>{})
   } -> std::same_as<scry::Status>;
 });
 
@@ -203,24 +201,24 @@ static_assert(requires(scry::Harness& harness, scry::Conversation& conversation,
 template <typename Arg>
 concept registry_accepts_add =
     requires(scry::ToolRegistry& registry, Arg arg) { registry.add(std::move(arg)); };
-static_assert(!registry_accepts_add<scrydantic::BoundTool<int>>);
-static_assert(!registry_accepts_add<std::vector<scrydantic::BoundTool<int>>>);
-static_assert(!registry_accepts_add<scrydantic::ToolSet<int>>);
+static_assert(!registry_accepts_add<schemacpp::BoundTool<int>>);
+static_assert(!registry_accepts_add<std::vector<schemacpp::BoundTool<int>>>);
+static_assert(!registry_accepts_add<schemacpp::ToolSet<int>>);
 
 // Pre-bound tools are adopted, never copied: an lvalue or a const one matches only
 // the deleted overload that tells the caller to std::move it in.
 template <typename Arg>
 concept registry_accepts_add_lvalue =
     requires(scry::ToolRegistry& registry, Arg& arg) { registry.add(arg); };
-static_assert(!registry_accepts_add_lvalue<scrydantic::BoundTool<>>);
-static_assert(!registry_accepts_add_lvalue<const scrydantic::BoundTool<>>);
-static_assert(!registry_accepts_add_lvalue<std::vector<scrydantic::BoundTool<>>>);
-static_assert(!registry_accepts_add_lvalue<scrydantic::ToolSet<>>);
+static_assert(!registry_accepts_add_lvalue<schemacpp::BoundTool<>>);
+static_assert(!registry_accepts_add_lvalue<const schemacpp::BoundTool<>>);
+static_assert(!registry_accepts_add_lvalue<std::vector<schemacpp::BoundTool<>>>);
+static_assert(!registry_accepts_add_lvalue<schemacpp::ToolSet<>>);
 static_assert(
-    !registry_accepts_add_lvalue<scrydantic::BoundTool<scry::ToolCallContext>>);
+    !registry_accepts_add_lvalue<schemacpp::BoundTool<scry::ToolCallContext>>);
 static_assert(!registry_accepts_add_lvalue<
-              std::vector<scrydantic::BoundTool<scry::ToolCallContext>>>);
-static_assert(!registry_accepts_add_lvalue<scrydantic::ToolSet<scry::ToolCallContext>>);
+              std::vector<schemacpp::BoundTool<scry::ToolCallContext>>>);
+static_assert(!registry_accepts_add_lvalue<schemacpp::ToolSet<scry::ToolCallContext>>);
 
 // The structured sends have their own names, so `{}` as the third argument of
 // send() names the callbacks and is not ambiguous.
@@ -400,10 +398,10 @@ int main() {
       split.message != "rejected move west") {
     return 1;
   }
-  const auto forwarded = scry::tool_error(scrydantic::Error{
+  const auto forwarded = scry::tool_error(schemacpp::Error{
       .message = "$.bed has no row in beds",
       .model_message = "$.bed must be a known bed",
-      .issues = {{.kind = scrydantic::IssueKind::failed_check,
+      .issues = {{.kind = schemacpp::IssueKind::failed_check,
                   .path = {std::string{"bed"}},
                   .reason = "must be a known bed"}},
   });

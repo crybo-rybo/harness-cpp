@@ -54,13 +54,13 @@ constexpr auto almanac_schema = std::string_view{
                           .id = "call-a",
                           .name = "weather",
                           .arguments =
-                              scrydantic::Json{.text = std::string{weather_arguments}},
+                              schemacpp::Json{.text = std::string{weather_arguments}},
                       },
                       ToolCallBlock{
                           .id = "call-b",
                           .name = "almanac",
                           .arguments =
-                              scrydantic::Json{.text = std::string{almanac_arguments}},
+                              schemacpp::Json{.text = std::string{almanac_arguments}},
                       },
                   }},
           Message{.role = Role::user,
@@ -69,12 +69,12 @@ constexpr auto almanac_schema = std::string_view{
                           ToolResultBlock{
                               .tool_call_id = "call-a",
                               .result =
-                                  scrydantic::Json{.text = std::string{weather_result}},
+                                  schemacpp::Json{.text = std::string{weather_result}},
                           },
                           ToolResultBlock{
                               .tool_call_id = "call-b",
                               .result =
-                                  scrydantic::Json{.text = std::string{almanac_result}},
+                                  schemacpp::Json{.text = std::string{almanac_result}},
                               .is_error = true,
                           },
                       }},
@@ -89,12 +89,12 @@ constexpr auto almanac_schema = std::string_view{
               ToolDefinition{
                   .name = "weather",
                   .description = "Get weather",
-                  .input_schema = scrydantic::Json{.text = std::string{weather_schema}},
+                  .input_schema = schemacpp::Json{.text = std::string{weather_schema}},
               },
               ToolDefinition{
                   .name = "almanac",
                   .description = "",
-                  .input_schema = scrydantic::Json{.text = std::string{almanac_schema}},
+                  .input_schema = schemacpp::Json{.text = std::string{almanac_schema}},
               },
           }),
       .sampling =
@@ -188,7 +188,7 @@ TEST_CASE("request encoders offer a response tool last and require a tool call")
   request.response_tool = std::make_shared<const ToolDefinition>(ToolDefinition{
       .name = "respond",
       .description = "Give the \"final\" answer",
-      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+      .input_schema = schemacpp::Json{.text = R"({"type":"object"})"},
   });
 
   const auto anthropic = json_view(encoded_body(anthropic_config(), request));
@@ -252,7 +252,7 @@ TEST_CASE("request encoders emit tool_choice none only when tools are offered on
     request.response_tool = std::make_shared<const ToolDefinition>(ToolDefinition{
         .name = "respond",
         .description = "Give the answer",
-        .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+        .input_schema = schemacpp::Json{.text = R"({"type":"object"})"},
     });
 
     const auto anthropic = json_view(encoded_body(anthropic_config(), request));
@@ -284,7 +284,7 @@ enum class Embedded { schema, arguments, result };
       std::vector<ToolDefinition>{ToolDefinition{
           .name = "lookup",
           .description = "Look a value up",
-          .input_schema = scrydantic::Json{.text = std::move(schema)},
+          .input_schema = schemacpp::Json{.text = std::move(schema)},
       }});
   request.messages = {
       Message{.role = Role::user, .content = {TextBlock{.text = "go"}}},
@@ -292,11 +292,11 @@ enum class Embedded { schema, arguments, result };
               .content = {ToolCallBlock{
                   .id = "call-a",
                   .name = "lookup",
-                  .arguments = scrydantic::Json{.text = std::move(arguments)}}}},
+                  .arguments = schemacpp::Json{.text = std::move(arguments)}}}},
       Message{.role = Role::user,
               .content = {ToolResultBlock{
                   .tool_call_id = "call-a",
-                  .result = scrydantic::Json{.text = std::move(result)}}}},
+                  .result = schemacpp::Json{.text = std::move(result)}}}},
   };
   return request;
 }
@@ -311,7 +311,7 @@ enum class Embedded { schema, arguments, result };
     return false;
   }
   // Whatever was spliced, the body itself must still be one JSON document.
-  CHECK(scrydantic::JsonView::parse(scrydantic::Json{.text = encoded->body}));
+  CHECK(schemacpp::JsonView::parse(schemacpp::Json{.text = encoded->body}));
   return true;
 }
 
@@ -389,8 +389,8 @@ TEST_CASE("the deepest tool arguments the turn accepts fit an Anthropic body") {
       .content = {ToolCallBlock{
           .id = "call-1",
           .name = "tool",
-          .arguments = scrydantic::Json{.text = "{\"a\":" + std::string(250, '[') +
-                                                std::string(250, ']') + "}"},
+          .arguments = schemacpp::Json{.text = "{\"a\":" + std::string(250, '[') +
+                                               std::string(250, ']') + "}"},
       }},
   });
   const auto config = anthropic_config();

@@ -1,11 +1,11 @@
 #include <scry/tool_registry.hpp>
 
 namespace lamp_tools {
-[[= scrydantic::tool{"Switch the lamp on"}]] inline bool switch_on() { return true; }
+[[= schemacpp::tool{"Switch the lamp on"}]] inline bool switch_on() { return true; }
 
 // The annotation applies to functions; a variable carrying it is a mistake the
 // namespace walk reports rather than skips.
-[[= scrydantic::tool{"Brightness"}]] inline int brightness = 3;
+[[= schemacpp::tool{"Brightness"}]] inline int brightness = 3;
 } // namespace lamp_tools
 
 void register_tools(scry::ToolRegistry& registry) {

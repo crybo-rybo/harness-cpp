@@ -1,5 +1,5 @@
 // The text-level entry points in kernel/json_text.hpp are thin layers over
-// Scrydantic's public JSON core, whose own tests hold it to the golden fixtures. So
+// schemacpp's public JSON core, whose own tests hold it to the golden fixtures. So
 // each entry point must give the core's verdict and canonical text, and report a
 // rejection as a Scry Error under the caller's category and message, followed by the
 // core's reason when the text is not JSON. The helpers
@@ -8,8 +8,8 @@
 #include "kernel/json_text.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <schemacpp/json.hpp>
 #include <scry/error.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
 
@@ -39,11 +39,11 @@ TEST_CASE("the JSON text helpers give the core's verdict under the caller's "
            " \n\t[]",
        }) {
     INFO(input);
-    const scrydantic::Json text{.text = std::string{input}};
-    const auto view = scrydantic::JsonView::parse(text);
-    const bool valid = scrydantic::is_valid_json(input);
+    const schemacpp::Json text{.text = std::string{input}};
+    const auto view = schemacpp::JsonView::parse(text);
+    const bool valid = schemacpp::is_valid_json(input);
     REQUIRE(view.has_value() == valid);
-    const bool object = valid && view->kind() == scrydantic::JsonKind::object;
+    const bool object = valid && view->kind() == schemacpp::JsonKind::object;
 
     const auto validated = scry::detail::validate_json(input, category, failure);
     REQUIRE(validated.has_value() == valid);
@@ -83,6 +83,9 @@ TEST_CASE("a JSON text rejection locates the fault and repeats none of the text"
   const auto rejected =
       scry::detail::validate_json("{\"secret\":1,\n \"b\" 2}", category, failure);
   REQUIRE_FALSE(rejected);
+  REQUIRE(rejected.error().json_location);
+  CHECK(rejected.error().json_location->line == 2);
+  CHECK(rejected.error().json_location->column == 6);
   check_rejection(rejected.error(), "test JSON is not valid: JSON text is not valid: "
                                     "expected ':' at line 2, column 6");
 }

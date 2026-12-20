@@ -10,10 +10,10 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <schemacpp/json.hpp>
 #include <scry/error.hpp>
 #include <scry/events.hpp>
 #include <scry/tool_registry.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <utility>
 #include <variant>

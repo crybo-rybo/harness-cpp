@@ -4,8 +4,8 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <schemacpp/error.hpp>
 #include <scry/turn_id.hpp>
-#include <scrydantic/error.hpp>
 #include <string>
 #include <vector>
 
@@ -72,25 +72,29 @@ struct Error {
   /// Text a tool handler wants the model to see. Empty means the model receives
   /// Scry's fixed diagnostic, "tool handler returned an error". Bounded by
   /// ResourceLimits::max_tool_result_bytes; a value too large for it is replaced by
-  /// the generic "tool execution failed". Scrydantic fills it for schema-derived
+  /// the generic "tool execution failed". schemacpp fills it for schema-derived
   /// decode failures; Scry never fills it from exception text or from `message`.
   std::string model_message{};
-  /// What a strict decode of model output found wrong, as data: one
-  /// scrydantic::Issue for each problem with a reflected tool's arguments or a
-  /// typed answer, each with its kind, JSON path, and reason, at most
-  /// scrydantic::max_issues. A rejection by a constraint, a scrydantic::check
-  /// validator, or a [[= scrydantic::validator]] member function is an issue
-  /// too. Empty for every other failure.
-  std::vector<scrydantic::Issue> issues{};
+  /// Decode and validation diagnostics forwarded from schemacpp, up to
+  /// schemacpp::max_issues. These can describe a tool's private data when
+  /// tool_stage is handler or supplier. Only model_message is for the model.
+  /// Use schemacpp::json_pointer(issue.path) for an RFC 6901 pointer.
+  std::vector<schemacpp::Issue> issues{};
+  /// Bound tool invocation stage, or unspecified for other failures.
+  schemacpp::ErrorStage tool_stage{};
+  /// True when schemacpp omitted additional issues from the report.
+  bool issues_truncated{};
+  /// Parser error position relative to the JSON input being parsed, if available.
+  std::optional<schemacpp::JsonLocation> json_location{};
 };
 
 /// Builds an ErrorCategory::tool error whose message reaches the model.
 ///
 /// This is for the callables that return a scry::Result: a dynamic tool's handler
 /// and a hand-written AnswerValidator. A reflected tool or a validator
-/// (scrydantic::check or a [[= scrydantic::validator]] member function) returns a
-/// scrydantic::Result instead, and refuses with `return scrydantic::fail(...)`,
-/// which wraps scrydantic::tool_error() / scrydantic::rejection() in
+/// (schemacpp::check or a [[= schemacpp::validator]] member function) returns a
+/// schemacpp::Result instead, and refuses with `return schemacpp::fail(...)`,
+/// which wraps schemacpp::tool_error() / schemacpp::rejection() in
 /// `std::unexpected`. It takes the same two texts as this one, and Scry gives its
 /// error a category.
 ///
@@ -103,18 +107,18 @@ struct Error {
 [[nodiscard]] Error tool_error(std::string model_message,
                                std::string host_message = {});
 
-/// Reports a Scrydantic failure as an ErrorCategory::tool error.
+/// Reports a schemacpp failure as an ErrorCategory::tool error.
 ///
-/// A scrydantic::Error has no category. This keeps its `message`, its
-/// `model_message`, and its `issues`, and files it as a tool error, which is what
+/// This preserves both messages, issues, stage, truncation flag and input
+/// location, and files the failure as a tool error, which is what
 /// Scry does with the failure of a reflected tool. Use it in a callable that
-/// returns a scry::Result and calls Scrydantic itself: a dynamic tool's handler,
+/// returns a scry::Result and calls schemacpp itself: a dynamic tool's handler,
 /// or a hand-written AnswerValidator, that decodes its JSON with
-/// scrydantic::decode<T>() forwards a failure in one line, and the model reads
+/// schemacpp::decode<T>() forwards a failure in one line, and the model reads
 /// the same path-and-reason lines that a reflected tool would have given it.
-/// @param error Failure of a Scrydantic operation, such as a strict decode.
+/// @param error Failure of a schemacpp operation, such as a strict decode.
 /// @return An ErrorCategory::tool error carrying the same texts and issues.
-[[nodiscard]] Error tool_error(scrydantic::Error error);
+[[nodiscard]] Error tool_error(schemacpp::Error error);
 
 /// Result of a fallible Scry operation.
 template <typename T> using Result = std::expected<T, Error>;

@@ -1,10 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <schemacpp/json.hpp>
 #include <scry/error.hpp>
 #include <scry/turn_id.hpp>
 #include <scry/unique_function.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
 
@@ -18,7 +18,7 @@ struct ToolDefinition {
   /// Human-readable description exposed to the model.
   std::string description{};
   /// JSON Schema object describing the tool's arguments.
-  scrydantic::Json input_schema{};
+  schemacpp::Json input_schema{};
 };
 
 /// Provider-visible name and description of a tool registered with
@@ -57,15 +57,15 @@ struct ToolCallContext {
 /// handler owns that check, and returning scry::tool_error() tells the model what was
 /// wrong so it can correct the call. A successful return must contain valid JSON.
 /// Reflected tools, registered through ToolRegistry::add(), instead get a generated
-/// decoder that enforces the schema it generates, unless a scrydantic::DecodeOptions
+/// decoder that enforces the schema it generates, unless a schemacpp::DecodeOptions
 /// given at registration lets it accept more than the schema states.
-using ToolHandler = UniqueFunction<Result<scrydantic::Json>(scrydantic::Json)>;
+using ToolHandler = UniqueFunction<Result<schemacpp::Json>(schemacpp::Json)>;
 
 /// Move-only type-erased dynamic tool handler that also receives its call identity.
 ///
 /// Identical to ToolHandler apart from the leading ToolCallContext, whose string
 /// views are borrowed for the invocation only.
 using ContextualToolHandler =
-    UniqueFunction<Result<scrydantic::Json>(const ToolCallContext&, scrydantic::Json)>;
+    UniqueFunction<Result<schemacpp::Json>(const ToolCallContext&, schemacpp::Json)>;
 
 } // namespace scry

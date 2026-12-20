@@ -1,9 +1,10 @@
 #pragma once
 
-// Scry's public API, and Scrydantic's with it: a program that declares tools or
-// typed answers needs the scrydantic:: annotations, scrydantic::Json, and the
+// Scry's public API, and schemacpp's with it: a program that declares tools or
+// typed answers needs the schemacpp:: annotations, schemacpp::Json, and the
 // codec, so this one include supplies both libraries.
 
+#include <schemacpp/schemacpp.hpp>
 #include <scry/config.hpp>
 #include <scry/conversation.hpp>
 #include <scry/error.hpp>
@@ -17,4 +18,3 @@
 #include <scry/turn_id.hpp>
 #include <scry/unique_function.hpp>
 #include <scry/version.hpp>
-#include <scrydantic/scrydantic.hpp>

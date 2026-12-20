@@ -4,7 +4,7 @@
 // independent; only the pieces that are byte-for-byte identical live here.
 //
 // Request wire structs. Each request encoder describes its body as reflected
-// aggregates and encodes them with Scrydantic, which writes keys in
+// aggregates and encodes them with schemacpp, which writes keys in
 // canonical order whatever the declaration order and strings with the canonical
 // escapes. The structs borrow every byte they write: text through
 // std::string_view, and stored JSON payloads through `const Json&` members, which
@@ -12,7 +12,7 @@
 // borrowed Config, ModelRequest, and literals all outlive the encode.
 
 #include "core/provider.hpp"
-#include "core/scrydantic.hpp"
+#include "core/schemacpp.hpp"
 #include "kernel/error.hpp"
 #include "kernel/json_text.hpp"
 #include "kernel/transport/transport.hpp"
@@ -22,9 +22,10 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <schemacpp/annotations.hpp>
+#include <schemacpp/codec.hpp>
+#include <schemacpp/json.hpp>
 #include <scry/config.hpp>
-#include <scrydantic/annotations.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -174,13 +175,14 @@ transport_request(const Config& config, std::string url,
 template <typename Body>
 [[nodiscard]] Result<std::string> encode_request_body(const Body& body,
                                                       const std::string_view dialect) {
-  auto encoded = encode_text(body);
+  std::string text;
+  const auto encoded = schemacpp::encode_verbatim_into(body, text);
   if (!encoded) {
     return err(
         ErrorCategory::invalid_config,
         describe_codec_failure(std::string{dialect} + " request", encoded.error()));
   }
-  return std::move(*encoded);
+  return text;
 }
 
 // Provider error identifiers reach Error::provider_detail, so only a bounded token
@@ -196,24 +198,26 @@ sanitize_error_token(const std::string_view value) {
 
 // Parses one SSE `data` payload. A rejection says why and where reading stopped, in
 // the parser's fixed words and a position, so it holds no provider text.
-[[nodiscard]] inline Result<scrydantic::JsonView>
+[[nodiscard]] inline Result<schemacpp::JsonView>
 parse_payload(const std::string_view data, const std::string_view dialect) {
-  auto root = scrydantic::JsonView::parse(data);
+  auto root = schemacpp::JsonView::parse(data);
   if (!root) {
-    return err(
+    auto error = make_error(
         ErrorCategory::protocol,
         describe_codec_failure(std::string{dialect} + " SSE data", root.error()));
+    error.json_location = root.error().location;
+    return std::unexpected(std::move(error));
   }
   return std::move(*root);
 }
 
-// Decodes a provider payload with Scrydantic. A shape its codec rejects
+// Decodes a provider payload with schemacpp. A shape its codec rejects
 // is a protocol error naming the path; the path holds only declared keys and
 // indices, never provider text.
 template <typename Payload>
-[[nodiscard]] Result<Payload> decode_payload(const scrydantic::JsonView& view,
+[[nodiscard]] Result<Payload> decode_payload(const schemacpp::JsonView& view,
                                              const std::string_view dialect) {
-  auto decoded = scrydantic::decode<Payload>(view);
+  auto decoded = schemacpp::decode<Payload>(view);
   if (!decoded) {
     return err(
         ErrorCategory::protocol,
@@ -228,7 +232,7 @@ template <typename Payload>
 // without failing its event or hiding its siblings. `code` is a string token or,
 // from some OpenAI-compatible servers, a number.
 struct[[
-  = scrydantic::ignore_unknown, = scrydantic::skip_null, = scrydantic::default_on_error
+  = schemacpp::ignore_unknown, = schemacpp::skip_null, = schemacpp::default_on_error
 ]] ProviderErrorBody {
   std::optional<std::string> type;
   std::optional<std::variant<std::string, std::uint64_t>> code;

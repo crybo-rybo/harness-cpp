@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <format>
 #include <initializer_list>
-#include <scrydantic/json.hpp>
+#include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 
@@ -51,14 +51,14 @@ anthropic_message_start(const std::string_view message_id,
   const auto req = request_id.empty()
                        ? std::string{}
                        : std::format(R"(,"request_id":{})",
-                                     scrydantic::escape_json_string(request_id));
+                                     schemacpp::escape_json_string(request_id));
   return std::format(
       "event: message_start\n"
       R"(data: {{"type":"message_start","message":{{"id":{}{},"type":"message",)"
       R"("role":"assistant","content":[],"model":"test-model","stop_reason":null,)"
       R"("usage":{{"input_tokens":{},"output_tokens":0}}}}}})"
       "\n\n",
-      scrydantic::escape_json_string(message_id), req, input_tokens);
+      schemacpp::escape_json_string(message_id), req, input_tokens);
 }
 
 [[nodiscard]] inline std::string
@@ -71,7 +71,7 @@ anthropic_message_end(const std::string_view stop_reason,
       "event: message_stop\n"
       R"(data: {{"type":"message_stop"}})"
       "\n\n",
-      scrydantic::escape_json_string(stop_reason), output_tokens);
+      schemacpp::escape_json_string(stop_reason), output_tokens);
 }
 
 [[nodiscard]] inline std::string anthropic_text_block(const std::size_t index,
@@ -86,7 +86,7 @@ anthropic_message_end(const std::string_view stop_reason,
       "event: content_block_stop\n"
       R"(data: {{"type":"content_block_stop","index":{0}}})"
       "\n\n",
-      index, scrydantic::escape_json_string(text));
+      index, schemacpp::escape_json_string(text));
 }
 
 [[nodiscard]] inline std::string
@@ -101,7 +101,7 @@ anthropic_tool_blocks(std::size_t start_index,
                   "event: content_block_delta\n"
                   R"(data: {{"type":"content_block_delta","index":{},"delta":{{"type":"input_json_delta","partial_json":{}}}}})"
                   "\n\n",
-                  start_index, scrydantic::escape_json_string(block.arguments));
+                  start_index, schemacpp::escape_json_string(block.arguments));
     events += std::format(
         "event: content_block_start\n"
         R"(data: {{"type":"content_block_start","index":{0},"content_block":{{"type":"tool_use","id":{1},"name":{2},"input":{{}}}}}})"
@@ -110,8 +110,8 @@ anthropic_tool_blocks(std::size_t start_index,
         "event: content_block_stop\n"
         R"(data: {{"type":"content_block_stop","index":{0}}})"
         "\n\n",
-        start_index, scrydantic::escape_json_string(block.id),
-        scrydantic::escape_json_string(block.name), delta);
+        start_index, schemacpp::escape_json_string(block.id),
+        schemacpp::escape_json_string(block.name), delta);
     ++start_index;
   }
   return events;
@@ -120,7 +120,7 @@ anthropic_tool_blocks(std::size_t start_index,
 // Everything each OpenAI-compatible chunk repeats before its choices array.
 [[nodiscard]] inline std::string openai_chunk_prefix(const std::string_view id) {
   return std::format(R"(data: {{"id":{},"object":"chat.completion.chunk","choices":)",
-                     scrydantic::escape_json_string(id));
+                     schemacpp::escape_json_string(id));
 }
 
 // The finish chunk, the usage chunk, and the terminating sentinel.
@@ -134,7 +134,7 @@ openai_stream_end(const std::string_view prefix, const std::string_view finish_r
       R"({0}[],"usage":{{"prompt_tokens":{2},"completion_tokens":{3},"total_tokens":{4}}}}})"
       "\n\n"
       "data: [DONE]\n\n",
-      prefix, scrydantic::escape_json_string(finish_reason), prompt_tokens,
+      prefix, schemacpp::escape_json_string(finish_reason), prompt_tokens,
       completion_tokens, prompt_tokens + completion_tokens);
 }
 
@@ -148,9 +148,9 @@ openai_tool_calls_json(const std::initializer_list<ToolUseBlock> blocks) {
     }
     json += std::format(
         R"({{"index":{},"id":{},"type":"function","function":{{"name":{},"arguments":{}}}}})",
-        index, scrydantic::escape_json_string(block.id),
-        scrydantic::escape_json_string(block.name),
-        scrydantic::escape_json_string(block.arguments));
+        index, schemacpp::escape_json_string(block.id),
+        schemacpp::escape_json_string(block.name),
+        schemacpp::escape_json_string(block.arguments));
     ++index;
   }
   return json;
@@ -238,7 +238,7 @@ anthropic_text_tool_stream(const std::string_view text,
       "\n\n"
       R"({0}[{{"index":0,"delta":{{"content":{1}}},"finish_reason":null}}]}})"
       "\n\n{2}",
-      prefix, scrydantic::escape_json_string(text),
+      prefix, schemacpp::escape_json_string(text),
       stream_frames::openai_stream_end(prefix, "stop", prompt_tokens,
                                        completion_tokens));
 }
@@ -293,7 +293,7 @@ openai_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
       "\n\n"
       R"({0}[{{"index":0,"delta":{{"tool_calls":[{2}]}},"finish_reason":null}}]}})"
       "\n\n{3}",
-      prefix, scrydantic::escape_json_string(text),
+      prefix, schemacpp::escape_json_string(text),
       stream_frames::openai_tool_calls_json(blocks),
       stream_frames::openai_stream_end(prefix, finish_reason, prompt_tokens,
                                        completion_tokens));
@@ -313,7 +313,7 @@ openai_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
                                                    const std::string_view type) {
   return std::format(
       R"({{"error":{{"message":"scripted error","type":{},"code":{}}}}})",
-      scrydantic::escape_json_string(type), status);
+      schemacpp::escape_json_string(type), status);
 }
 
 /// Builds the JSON body Anthropic returns with a non-2xx status.
@@ -327,7 +327,7 @@ openai_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
 [[nodiscard]] inline std::string anthropic_error_body(const std::string_view type) {
   return std::format(
       R"({{"type":"error","error":{{"type":{},"message":"scripted error"}}}})",
-      scrydantic::escape_json_string(type));
+      schemacpp::escape_json_string(type));
 }
 
 } // namespace scry::testing

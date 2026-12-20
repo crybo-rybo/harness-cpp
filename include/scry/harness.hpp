@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <optional>
+#include <schemacpp/decode_options.hpp>
 #include <scry/config.hpp>
 #include <scry/conversation.hpp>
 #include <scry/error.hpp>
@@ -10,7 +11,6 @@
 #include <scry/tool_registry.hpp>
 #include <scry/turn.hpp>
 #include <scry/turn_id.hpp>
-#include <scrydantic/decode_options.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -133,21 +133,22 @@ public:
   /// Accepts an asynchronous user turn that must end with an `Answer`.
   ///
   /// This is the main-loop form of ask<Answer>(). The turn runs as
-  /// send_structured() with scry::response_format<Answer>(options) runs it: the
+  /// send_structured() with scry::response_format<Answer, Mode>(options) runs it: the
   /// response tool's schema is generated from `Answer`, and each candidate answer
   /// is decoded on the host thread under `options` (strict by default; `options`
   /// never changes the generated schema). AnswerCallbacks::on_finished then
   /// receives the accepted value beside its Completion, so the host does not
   /// decode Completion::structured, and the validators of `Answer`
-  /// (scrydantic::check and scrydantic::validator) run once for each candidate and
+  /// (schemacpp::check and schemacpp::validator) run once for each candidate and
   /// never again after the turn has committed.
   ///
   /// `Answer` cannot be deduced, so a call without it is always the plain send().
-  /// To receive the answer as JSON only, pass scry::response_format<Answer>(options)
-  /// to send_structured().
+  /// To receive the answer as JSON only, pass scry::response_format<Answer,
+  /// Mode>(options) to send_structured().
   /// @tparam Answer Reflected answer aggregate satisfying
-  /// scrydantic::ToolArguments; any other type fails to compile with the
+  /// schemacpp::ToolArguments; any other type fails to compile with the
   /// offending member and the reason.
+  /// @tparam Mode Schema mode for the response tool.
   /// @param conversation Conversation that receives the exchange on successful
   /// completion.
   /// @param user_message User text appended transactionally if the turn succeeds.
@@ -155,10 +156,11 @@ public:
   /// @param options What answer decoding accepts beyond strict rules; strict by
   /// default. Does not change the generated schema.
   /// @return A controllable Turn handle, or an immediate admission error.
-  template <typename Answer>
+  template <typename Answer,
+            schemacpp::SchemaMode Mode = schemacpp::SchemaMode::standard>
   [[nodiscard]] Result<Turn> send(Conversation& conversation, std::string user_message,
                                   AnswerCallbacks<Answer> callbacks = {},
-                                  scrydantic::DecodeOptions options = {});
+                                  schemacpp::DecodeOptions options = {});
 
   /// Requests cooperative cancellation of one accepted turn by identifier.
   ///
@@ -217,23 +219,25 @@ public:
 
   /// Asks one question synchronously and decodes the model's typed answer.
   ///
-  /// Runs send_and_wait_structured() with scry::response_format<Answer>(options),
+  /// Runs send_and_wait_structured() with scry::response_format<Answer, Mode>(options),
   /// so it shares that call's rules: it pumps update() for every accepted turn and is
   /// rejected from inside a callback. The completion is returned beside the value
   /// because it carries what the answer alone does not: any prose the model gave
   /// with it, usage, attempts, and tool-round counts.
   /// @tparam Answer Reflected answer aggregate satisfying
-  /// scrydantic::ToolArguments; any other type fails to compile with the
+  /// schemacpp::ToolArguments; any other type fails to compile with the
   /// offending member and the reason.
+  /// @tparam Mode Schema mode for the response tool.
   /// @param conversation Conversation that receives the exchange on success.
   /// @param user_message User text sent to the configured model.
   /// @param options What answer decoding accepts beyond strict rules; strict by
   /// default. Does not change the generated schema.
   /// @return The decoded answer and its completion, or the terminal error.
-  template <typename Answer>
+  template <typename Answer,
+            schemacpp::SchemaMode Mode = schemacpp::SchemaMode::standard>
   [[nodiscard]] Result<Answered<Answer>> ask(Conversation& conversation,
                                              std::string user_message,
-                                             scrydantic::DecodeOptions options = {});
+                                             schemacpp::DecodeOptions options = {});
 
   /// Pumps queued events, app-thread tool handlers, and callbacks on the calling
   /// thread.
@@ -263,11 +267,11 @@ private:
   friend class detail::HarnessTestAccess;
 };
 
-template <typename Answer>
+template <typename Answer, schemacpp::SchemaMode Mode>
 Result<Turn> Harness::send(Conversation& conversation, std::string user_message,
                            AnswerCallbacks<Answer> callbacks,
-                           scrydantic::DecodeOptions options) {
-  constexpr std::string_view problem = scrydantic::tool_arguments_diagnostic<Answer>();
+                           schemacpp::DecodeOptions options) {
+  constexpr std::string_view problem = schemacpp::tool_arguments_diagnostic<Answer>();
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
     return std::unexpected(Error{});
@@ -287,17 +291,18 @@ Result<Turn> Harness::send(Conversation& conversation, std::string user_message,
         finished(detail::answered<Answer>(std::move(completion), *accepted, options));
       };
     }
-    return send_structured(conversation, std::move(user_message),
-                           detail::keeping_response_format<Answer>(accepted, options),
-                           std::move(plain));
+    return send_structured(
+        conversation, std::move(user_message),
+        detail::keeping_response_format<Answer, Mode>(accepted, options),
+        std::move(plain));
   }
 }
 
-template <typename Answer>
+template <typename Answer, schemacpp::SchemaMode Mode>
 Result<Answered<Answer>> Harness::ask(Conversation& conversation,
                                       std::string user_message,
-                                      scrydantic::DecodeOptions options) {
-  constexpr std::string_view problem = scrydantic::tool_arguments_diagnostic<Answer>();
+                                      schemacpp::DecodeOptions options) {
+  constexpr std::string_view problem = schemacpp::tool_arguments_diagnostic<Answer>();
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
     return std::unexpected(Error{});
@@ -306,7 +311,7 @@ Result<Answered<Answer>> Harness::ask(Conversation& conversation,
     return detail::answered<Answer>(
         send_and_wait_structured(
             conversation, std::move(user_message),
-            detail::keeping_response_format<Answer>(accepted, options)),
+            detail::keeping_response_format<Answer, Mode>(accepted, options)),
         *accepted, options);
   }
 }

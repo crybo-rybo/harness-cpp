@@ -8,11 +8,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <inplace_vector>
 #include <memory>
 #include <optional>
-#include <scrydantic/annotations.hpp>
-#include <scrydantic/codec.hpp>
-#include <scrydantic/json.hpp>
+#include <schemacpp/annotations.hpp>
+#include <schemacpp/codec.hpp>
+#include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -35,16 +36,16 @@ struct OpenAiCallFunction {
 
 struct OpenAiToolCall {
   std::string_view id;
-  std::string_view type;
+  schemacpp::literal<"function"> type{};
   OpenAiCallFunction function;
 };
 
 // An assistant message with tool calls and no text sends `"content": null`, a
 // distinct wire value from an omitted member, so `content` keeps its null while
 // the class omits the others when they are disengaged.
-struct[[= scrydantic::skip_null]] OpenAiMessage {
+struct[[= schemacpp::skip_null]] OpenAiMessage {
   std::string_view role;
-  [[= scrydantic::emit_null]] std::optional<std::string_view> content;
+  [[= schemacpp::emit_null]] std::optional<std::string_view> content;
   std::optional<std::string_view> tool_call_id;
   std::optional<std::vector<OpenAiToolCall>> tool_calls;
 };
@@ -52,32 +53,32 @@ struct[[= scrydantic::skip_null]] OpenAiMessage {
 struct OpenAiToolFunction {
   std::string_view name;
   std::string_view description;
-  const scrydantic::Json& parameters;
+  const schemacpp::Json& parameters;
 };
 
 struct OpenAiTool {
-  std::string_view type;
+  schemacpp::literal<"function"> type{};
   OpenAiToolFunction function;
 };
 
 struct OpenAiStreamOptions {
-  bool include_usage;
+  schemacpp::literal<true> include_usage{};
 };
 
-struct[[= scrydantic::skip_null]] OpenAiBody {
+struct[[= schemacpp::skip_null]] OpenAiBody {
   std::string_view model;
   std::vector<OpenAiMessage> messages;
   std::optional<std::vector<OpenAiTool>> tools;
   // "required" makes the model call one of the offered tools on a typed turn;
   // "none" disables further calls once an untyped turn spends its call budget.
   std::optional<std::string_view> tool_choice;
-  std::optional<scrydantic::Json> temperature;
-  std::optional<scrydantic::Json> top_p;
+  std::optional<schemacpp::Json> temperature;
+  std::optional<schemacpp::Json> top_p;
   std::optional<std::uint32_t> max_tokens;
   std::optional<std::uint32_t> seed;
   std::optional<std::string_view> reasoning_effort;
-  bool stream;
-  OpenAiStreamOptions stream_options;
+  schemacpp::literal<true> stream{};
+  OpenAiStreamOptions stream_options{};
 };
 
 // Text joined from several blocks, owned for the length of one encode. A deque
@@ -122,7 +123,6 @@ using JoinedText = std::deque<std::string>;
       .transform([&call] {
         return OpenAiToolCall{
             .id = call.id,
-            .type = "function",
             .function =
                 OpenAiCallFunction{.name = call.name, .arguments = call.arguments.text},
         };
@@ -227,7 +227,6 @@ using JoinedText = std::deque<std::string>;
                               "OpenAI tool schema must be a JSON object")
       .transform([&] {
         encoded.push_back(OpenAiTool{
-            .type = "function",
             .function =
                 OpenAiToolFunction{
                     .name = tool.name,
@@ -277,8 +276,6 @@ using JoinedText = std::deque<std::string>;
             .reasoning_effort = config.reasoning_mode == ReasoningMode::disabled
                                     ? std::optional<std::string_view>{"none"}
                                     : std::nullopt,
-            .stream = true,
-            .stream_options = OpenAiStreamOptions{.include_usage = true},
         };
         return encode_request_body(body, "OpenAI");
       });
@@ -288,46 +285,41 @@ using JoinedText = std::deque<std::string>;
 // Stream wire types and decoding
 // ---------------------------------------------------------------------------
 
-enum class OpenAiToolType : std::uint8_t { function };
-
-enum class OpenAiRole : std::uint8_t { assistant };
-
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]]
-    OpenAiFunctionFragment {
-  [[= scrydantic::length{.min = 1}]] std::optional<std::string> name;
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiFunctionFragment {
+  [[= schemacpp::length{.min = 1}]] std::optional<std::string> name;
   std::optional<std::string> arguments;
 };
 
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]] OpenAiToolFragment {
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiToolFragment {
   std::size_t index;
-  [[= scrydantic::length{.min = 1}]] std::optional<std::string> id;
-  std::optional<OpenAiToolType> type;
+  [[= schemacpp::length{.min = 1}]] std::optional<std::string> id;
+  std::optional<schemacpp::literal<"function">> type;
   std::optional<OpenAiFunctionFragment> function;
 };
 
 // `function_call` is the deprecated legacy field: any value but null is refused.
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]] OpenAiDelta {
-  std::optional<OpenAiRole> role;
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiDelta {
+  std::optional<schemacpp::literal<"assistant">> role;
   std::optional<std::string> content;
   std::optional<std::vector<OpenAiToolFragment>> tool_calls;
-  std::optional<scrydantic::Json> function_call;
+  std::optional<schemacpp::Json> function_call;
 };
 
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]] OpenAiChoice {
-  [[= scrydantic::range{.max = 0}]] std::uint64_t index;
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiChoice {
+  schemacpp::literal<0> index;
   OpenAiDelta delta;
   std::optional<std::string> finish_reason;
 };
 
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]] OpenAiUsage {
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiUsage {
   std::optional<std::uint64_t> prompt_tokens;
   std::optional<std::uint64_t> completion_tokens;
 };
 
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]] OpenAiChunk {
-  [[= scrydantic::length{.min = 1}]] std::string id;
-  std::string object;
-  [[= scrydantic::items{.max = 1}]] std::vector<OpenAiChoice> choices;
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiChunk {
+  [[= schemacpp::length{.min = 1}]] std::string id;
+  schemacpp::literal<"chat.completion.chunk"> object;
+  std::inplace_vector<OpenAiChoice, 1> choices;
   std::optional<OpenAiUsage> usage;
 };
 
@@ -377,7 +369,7 @@ openai_error_category(const std::string_view token) noexcept {
 // A payload that carries an `error` member. Only the error's identifiers are read;
 // a payload whose error cannot be read at all reads as one without them.
 struct[[
-  = scrydantic::ignore_unknown, = scrydantic::skip_null, = scrydantic::default_on_error
+  = schemacpp::ignore_unknown, = schemacpp::skip_null, = schemacpp::default_on_error
 ]] OpenAiErrorPayload {
   std::optional<ProviderErrorBody> error;
 };
@@ -386,11 +378,11 @@ struct[[
 // specific category wins, type first; otherwise the first of the two that is
 // present labels a protocol error, and a numeric "code" is the last resort. The
 // provider's message and the raw body are never surfaced.
-[[nodiscard]] Error stream_error(const scrydantic::JsonView& root) {
+[[nodiscard]] Error stream_error(const schemacpp::JsonView& root) {
   constexpr auto message =
       std::string_view{"OpenAI-compatible stream returned an error"};
   const auto error =
-      scrydantic::decode<OpenAiErrorPayload>(root).value_or(OpenAiErrorPayload{}).error;
+      schemacpp::decode<OpenAiErrorPayload>(root).value_or(OpenAiErrorPayload{}).error;
   const auto* const code_value = error && error->code ? &*error->code : nullptr;
   const auto* const code_text =
       code_value != nullptr ? std::get_if<std::string>(code_value) : nullptr;
@@ -495,7 +487,7 @@ struct Decoder {
       state.response.content.push_back(ToolCallBlock{
           .id = std::move(tool.id),
           .name = std::move(tool.name),
-          .arguments = scrydantic::Json{.text = std::move(tool.arguments)},
+          .arguments = schemacpp::Json{.text = std::move(tool.arguments)},
       });
       ++expected_index;
     }
@@ -556,10 +548,6 @@ struct Decoder {
   }
 
   [[nodiscard]] Status apply_chunk(OpenAiChunk& chunk) {
-    if (chunk.object != "chat.completion.chunk") {
-      return err(ErrorCategory::protocol,
-                 "OpenAI stream data is not a Chat Completions chunk");
-    }
     if (decode.chunk_id.empty()) {
       decode.chunk_id = chunk.id;
     } else if (decode.chunk_id != chunk.id) {

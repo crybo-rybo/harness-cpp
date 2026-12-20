@@ -21,7 +21,7 @@ while IFS= read -r include_dir; do
   if [[ -n "${include_dir}" ]]; then
     json_includes+=(-isystem "${include_dir}")
   fi
-done < "${lint_build_dir}/scrydantic-json-includes.txt"
+done < "${lint_build_dir}/schemacpp-json-includes.txt"
 
 kernel_sources=()
 while IFS= read -r source; do kernel_sources+=("${source}"); done \
@@ -29,12 +29,12 @@ while IFS= read -r source; do kernel_sources+=("${source}"); done \
 "${clang_tidy}" --quiet "${kernel_sources[@]}" -- -std=c++23 -Iinclude -Isrc \
   "${json_includes[@]}" || status=1
 
-# The kernel may include only these public headers, Scrydantic's C++23 JSON
+# The kernel may include only these public headers, schemacpp's C++23 JSON
 # core headers, and no src/ header outside src/kernel/.
-if git grep -nE '#[[:space:]]*include[[:space:]]*[<"](scry|scrydantic|core|machine|provider|runtime)/' \
+if git grep -nE '#[[:space:]]*include[[:space:]]*[<"](scry|schemacpp|core|machine|provider|runtime)/' \
   -- 'src/kernel/' |
   grep -vE '<scry/(config|error|turn_id|unique_function)\.hpp>' |
-  grep -vE '<scrydantic/(error|json)\.hpp>'; then
+  grep -vE '<schemacpp/(error|json)\.hpp>'; then
   echo "error: the kernel includes a header outside its boundary" >&2
   status=1
 fi

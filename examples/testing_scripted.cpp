@@ -8,7 +8,7 @@
 #include <string>
 #include <utility>
 
-[[= scrydantic::tool{"Get the current weather in a city"}]] std::string
+[[= schemacpp::tool{"Get the current weather in a city"}]] std::string
     weather(std::string city) {
   return city + ": 18C and sunny";
 }

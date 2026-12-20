@@ -18,8 +18,8 @@
 #   request, a hold, or a callback, never a sleep. A retry waits in real time, so
 #   a delay test checks a lower bound and an upper bound only to catch a hang.
 # - Each bug fix lands with a regression test, kept permanently.
-# - Test what Scry does. A test that calls only scrydantic:: functions belongs in
-#   Scrydantic's repository.
+# - Test what Scry does. A test that calls only schemacpp:: functions belongs in
+#   schemacpp's repository.
 #
 # The e2e/ smoke needs a live model and runs only through scripts/test-e2e.sh.
 
@@ -94,11 +94,11 @@ add_test(
 # Install to an isolated prefix and build a consumer using only exported targets.
 # This catches accidental dependencies on fetched source/build paths.
 if(PROJECT_IS_TOP_LEVEL)
-  # A fetched Scrydantic leaves scrydantic_DIR NOTFOUND; the consumer then finds
+  # A fetched schemacpp leaves schemacpp_DIR NOTFOUND; the consumer then finds
   # the copy that was installed into the stage prefix.
-  set(scrydantic_package_dir "")
-  if(scrydantic_DIR)
-    set(scrydantic_package_dir "${scrydantic_DIR}")
+  set(schemacpp_package_dir "")
+  if(schemacpp_DIR)
+    set(schemacpp_package_dir "${schemacpp_DIR}")
   endif()
   add_test(
     NAME package-smoke
@@ -110,7 +110,7 @@ if(PROJECT_IS_TOP_LEVEL)
       "-DTESTING_SUPPORT=${SCRY_BUILD_TESTING_SUPPORT}"
       "-DSANITIZER=${SCRY_SANITIZER}"
       "-DDEPENDENCY_PREFIX_PATH=${CMAKE_PREFIX_PATH}"
-      "-DDEPENDENCY_DIR=${scrydantic_package_dir}"
+      "-DDEPENDENCY_DIR=${schemacpp_package_dir}"
       "-DCONFIG=$<CONFIG>"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/package_smoke.cmake"
   )
@@ -364,7 +364,7 @@ function(
       "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
       "-DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_fail/${SOURCE_NAME}"
       "-DPROJECT_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/include"
-      "-DDEPENDENCY_INCLUDE_DIRS=$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:scrydantic::scrydantic,INTERFACE_INCLUDE_DIRECTORIES>>"
+      "-DDEPENDENCY_INCLUDE_DIRS=$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:schemacpp::schemacpp,INTERFACE_INCLUDE_DIRECTORIES>>"
       "-DEXPECTED_SUBSTRING=${EXPECTED_SUBSTRING}"
       -P "${PROJECT_SOURCE_DIR}/cmake/ExpectCompileFailure.cmake"
   )
@@ -373,7 +373,7 @@ endfunction()
 scry_add_compile_fail_test(
   unsupported-arguments
   unsupported_arguments.cpp
-  "does not satisfy scrydantic::ToolArguments: UnsupportedArguments::value: char is a character type"
+  "does not satisfy schemacpp::ToolArguments: UnsupportedArguments::value: char is a character type"
 )
 
 # Reflected tool declarations: each rejection names the function, member, or
@@ -381,12 +381,12 @@ scry_add_compile_fail_test(
 scry_add_compile_fail_test(
   toolbox-without-tools
   toolbox_without_tools.cpp
-  "Lamp does not satisfy scrydantic::Toolbox: Lamp declares no function annotated with scrydantic::tool"
+  "Lamp does not satisfy schemacpp::Toolbox: Lamp declares no function annotated with schemacpp::tool"
 )
 scry_add_compile_fail_test(
   tool-on-non-function
   tool_on_non_function.cpp
-  "scry::ToolRegistry::add<^^lamp_tools>(): lamp_tools::brightness carries scrydantic::tool, which applies to functions"
+  "scry::ToolRegistry::add<^^lamp_tools>(): lamp_tools::brightness carries schemacpp::tool, which applies to functions"
 )
 scry_add_compile_fail_test(
   borrowed-toolbox
@@ -398,21 +398,21 @@ scry_add_compile_fail_test(
 scry_add_compile_fail_test(
   borrowed-bound-tools
   borrowed_bound_tools.cpp
-  "ToolRegistry::add takes ownership of pre-bound Scrydantic tools (a BoundTool, a std::vector of them, or a ToolSet), whose handlers are move-only, so std::move them in"
+  "ToolRegistry::add takes ownership of pre-bound schemacpp tools (a BoundTool, a std::vector of them, or a ToolSet), whose handlers are move-only, so std::move them in"
 )
 scry_add_compile_fail_test(
   borrowed-bound-tool
   borrowed_bound_tool.cpp
-  "ToolRegistry::add takes ownership of pre-bound Scrydantic tools"
+  "ToolRegistry::add takes ownership of pre-bound schemacpp tools"
 )
 scry_add_compile_fail_test(
   borrowed-tool-set
   borrowed_tool_set.cpp
-  "ToolRegistry::add takes ownership of pre-bound Scrydantic tools"
+  "ToolRegistry::add takes ownership of pre-bound schemacpp tools"
 )
 # Typed answers are tool inputs, so an answer type is held to ToolArguments.
 scry_add_compile_fail_test(
   scalar-answer
   scalar_answer.cpp
-  "int does not satisfy scrydantic::ToolArguments: int is not a plain aggregate"
+  "int does not satisfy schemacpp::ToolArguments: int is not a plain aggregate"
 )

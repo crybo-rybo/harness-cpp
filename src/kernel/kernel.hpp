@@ -1,7 +1,7 @@
 #pragma once
 
 // The kernel is the part of Scry that parses untrusted bytes or does retry and
-// transport arithmetic: Scry's JSON text helpers over Scrydantic's JSON core, the
+// transport arithmetic: Scry's JSON text helpers over schemacpp's JSON core, the
 // SSE parser, retry delays, and the transport seam with its libcurl
 // implementation. Its sources are compiled as C++23 without reflection in every
 // build, so clang-tidy can analyze them while the rest of src/ is free to use
@@ -17,8 +17,8 @@
 //
 // Kernel code may include only the standard library, libcurl, other kernel
 // headers, the public headers <scry/config.hpp>, <scry/error.hpp>,
-// <scry/turn_id.hpp>, and <scry/unique_function.hpp>, and Scrydantic's public
-// C++23 JSON core headers <scrydantic/error.hpp> and <scrydantic/json.hpp>.
+// <scry/turn_id.hpp>, and <scry/unique_function.hpp>, and schemacpp's public
+// C++23 JSON core headers <schemacpp/error.hpp> and <schemacpp/json.hpp>.
 // scripts/lint.sh checks that list.
 
 #if defined(__cpp_impl_reflection)

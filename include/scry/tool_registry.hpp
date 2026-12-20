@@ -8,13 +8,13 @@
 #include <cstddef>
 #include <memory>
 #include <meta>
+#include <schemacpp/codec.hpp>
+#include <schemacpp/decode_options.hpp>
+#include <schemacpp/diagnostics.hpp>
+#include <schemacpp/json.hpp>
+#include <schemacpp/tools.hpp>
 #include <scry/error.hpp>
 #include <scry/tool.hpp>
-#include <scrydantic/codec.hpp>
-#include <scrydantic/decode_options.hpp>
-#include <scrydantic/diagnostics.hpp>
-#include <scrydantic/json.hpp>
-#include <scrydantic/tools.hpp>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -32,18 +32,18 @@ inline constexpr bool is_shared_ptr_v<std::shared_ptr<Type>> = true;
 
 template <typename Type> inline constexpr bool is_bound_tool_v = false;
 template <typename Context>
-inline constexpr bool is_bound_tool_v<scrydantic::BoundTool<Context>> = true;
+inline constexpr bool is_bound_tool_v<schemacpp::BoundTool<Context>> = true;
 
 template <typename Type> inline constexpr bool is_bound_tool_vector_v = false;
 template <typename Context>
 inline constexpr bool
-    is_bound_tool_vector_v<std::vector<scrydantic::BoundTool<Context>>> = true;
+    is_bound_tool_vector_v<std::vector<schemacpp::BoundTool<Context>>> = true;
 
 template <typename Type> inline constexpr bool is_tool_set_v = false;
 template <typename Context>
-inline constexpr bool is_tool_set_v<scrydantic::ToolSet<Context>> = true;
+inline constexpr bool is_tool_set_v<schemacpp::ToolSet<Context>> = true;
 
-// A pre-bound Scrydantic tool, a batch of them, or a ToolSet, for any context.
+// A pre-bound schemacpp tool, a batch of them, or a ToolSet, for any context.
 template <typename Type>
 concept pre_bound_tools =
     is_bound_tool_v<Type> || is_bound_tool_vector_v<Type> || is_tool_set_v<Type>;
@@ -52,15 +52,15 @@ concept pre_bound_tools =
 // ToolCallContext.
 template <typename Type>
 concept adoptable_pre_bound_tools =
-    std::same_as<Type, scrydantic::BoundTool<>> ||
-    std::same_as<Type, std::vector<scrydantic::BoundTool<>>> ||
-    std::same_as<Type, scrydantic::ToolSet<>> ||
-    std::same_as<Type, scrydantic::BoundTool<ToolCallContext>> ||
-    std::same_as<Type, std::vector<scrydantic::BoundTool<ToolCallContext>>> ||
-    std::same_as<Type, scrydantic::ToolSet<ToolCallContext>>;
+    std::same_as<Type, schemacpp::BoundTool<>> ||
+    std::same_as<Type, std::vector<schemacpp::BoundTool<>>> ||
+    std::same_as<Type, schemacpp::ToolSet<>> ||
+    std::same_as<Type, schemacpp::BoundTool<ToolCallContext>> ||
+    std::same_as<Type, std::vector<schemacpp::BoundTool<ToolCallContext>>> ||
+    std::same_as<Type, schemacpp::ToolSet<ToolCallContext>>;
 
 // add(Toolbox&&) takes any class object other than a shared_ptr or pre-bound
-// Scrydantic tools, which have overloads of their own; whether it is a valid
+// schemacpp tools, which have overloads of their own; whether it is a valid
 // toolbox is reported by a diagnostic.
 template <typename Type>
 concept owned_toolbox_candidate = std::is_class_v<std::remove_cvref_t<Type>> &&
@@ -87,20 +87,20 @@ template <typename Passed> consteval std::string_view owned_toolbox_diagnostic()
         " cannot be moved into the registry; share it through std::shared_ptr "
         "instead");
   } else {
-    return scrydantic::toolbox_diagnostic<Owned, ToolCallContext>();
+    return schemacpp::toolbox_diagnostic<Owned, ToolCallContext>();
   }
 }
 } // namespace detail
 
 /// Additive registry of model-callable tools.
 ///
-/// Tools are declared in C++ and registered by reflection: Scrydantic generates
+/// Tools are declared in C++ and registered by reflection: schemacpp generates
 /// the argument schema, the argument decoder (strict by default), and the result
 /// encoder from the declaration, and the registry holds the result. add() takes a typed
-/// argument aggregate and a callable, a function annotated with scrydantic::tool, every
+/// argument aggregate and a callable, a function annotated with schemacpp::tool, every
 /// such function of a namespace, a toolbox object whose annotated member functions
-/// become tools bound to it, or pre-bound scrydantic::BoundTool values, batches, and
-/// scrydantic::ToolSet objects.
+/// become tools bound to it, or pre-bound schemacpp::BoundTool values, batches, and
+/// schemacpp::ToolSet objects.
 /// add_dynamic() is the escape hatch for tools known only at
 /// runtime, such as bridged or scripted ones: a hand-written JSON schema and a handler
 /// that takes and returns JSON.
@@ -142,13 +142,13 @@ public:
 
   /// Registers a callable whose arguments are a reflected aggregate.
   ///
-  /// The argument schema is generated as scrydantic::input_schema_v<Args>,
+  /// The argument schema is generated as schemacpp::input_schema_v<Args, Mode>,
   /// incoming JSON is decoded into `Args` under `options` (strict by default;
   /// `options` never changes the generated schema), and the typed return is
   /// encoded back to JSON. A handler may take a leading const ToolCallContext& to
   /// learn which turn, round, and call it is running for; the context is borrowed
   /// for the invocation only. It may return a supported value, a Result of one,
-  /// `void`, or scrydantic::Status; the last two send `{}` on success. A failure
+  /// `void`, or schemacpp::Status; the last two send `{}` on success. A failure
   /// reaches the model and the host as an ErrorCategory::tool error.
   ///
   /// The handler is called as const, so a mutable lambda, or a functor whose call
@@ -157,14 +157,15 @@ public:
   /// add_dynamic() handler has no such rule.
   ///
   /// The template is unconstrained so that a rejected type fails with a diagnostic
-  /// naming the offending member and the reason; scrydantic::ToolArguments
-  /// and scrydantic::ToolHandlerFor are the SFINAE-friendly form of the same
-  /// checks. This is scrydantic::make_tool<Args, ToolCallContext>(), registered;
+  /// naming the offending member and the reason; schemacpp::ToolArguments
+  /// and schemacpp::ToolHandlerFor are the SFINAE-friendly form of the same
+  /// checks. This is schemacpp::make_tool<Args, Mode, ToolCallContext>(), registered;
   /// the output schema it infers is ignored, as for any pre-bound tool.
   /// @tparam Args Complete reflected argument aggregate satisfying
-  /// scrydantic::ToolArguments.
+  /// schemacpp::ToolArguments.
+  /// @tparam Mode Schema mode for the tool.
   /// @tparam Handler Move-constructible callable, invocable when const, satisfying
-  /// scrydantic::ToolHandlerFor<Handler, Args, ToolCallContext>.
+  /// schemacpp::ToolHandlerFor<Handler, Args, ToolCallContext>.
   /// @param metadata Provider-visible tool name and description.
   /// @param handler Callable invoked with Args moved by value, optionally preceded
   /// by a const ToolCallContext& naming the call being serviced.
@@ -172,27 +173,28 @@ public:
   /// default. Does not change the generated schema.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry.
-  template <typename Args, typename Handler>
+  template <typename Args, schemacpp::SchemaMode Mode = schemacpp::SchemaMode::standard,
+            typename Handler>
   [[nodiscard]] Status add(ToolMetadata metadata, Handler&& handler,
-                           scrydantic::DecodeOptions options = {});
+                           schemacpp::DecodeOptions options = {});
 
   /// Registers one annotated function, or every annotated function of a namespace.
   ///
-  /// This is scrydantic::bind<Entity, ToolCallContext>(), registered.
+  /// This is schemacpp::bind<Entity, Mode, ToolCallContext>(), registered.
   /// `tools.add<^^forecast>()` registers a function declared with
-  /// `[[= scrydantic::tool{"description"}]]`; `tools.add<^^npc_tools>()`
+  /// `[[= schemacpp::tool{"description"}]]`; `tools.add<^^npc_tools>()`
   /// registers every function so declared directly in that namespace, in
   /// declaration order. A tool is named after the function unless a
-  /// scrydantic::name annotation overrides it. Its parameters, aside from an
+  /// schemacpp::name annotation overrides it. Its parameters, aside from an
   /// optional leading const ToolCallContext& and any parameter whose type has a
-  /// scrydantic::supplier<Parameter, ToolCallContext> specialization (filled
+  /// schemacpp::supplier<Parameter, ToolCallContext> specialization (filled
   /// from the call context in any position, omitted from the schema, and able
-  /// to refuse a call with scrydantic::fail()), are either nothing (the tool
+  /// to refuse a call with schemacpp::fail()), are either nothing (the tool
   /// takes `{}`), one plain aggregate (the argument object, as for add<Args>()),
   /// or any other list of named parameters of supported types, which is
   /// synthesized into an argument object with one member per parameter. Such a
   /// parameter takes the annotations a member takes, such as
-  /// scrydantic::description and scrydantic::range, and one with a default
+  /// schemacpp::description and schemacpp::range, and one with a default
   /// argument is optional: a call that leaves it out uses the default. It
   /// returns what an add<Args>() handler may return. A function that breaks
   /// these rules fails to compile with its name and the reason.
@@ -204,20 +206,21 @@ public:
   /// see.
   /// @tparam Entity Reflection of a tool function, a static member function, or a
   /// namespace.
+  /// @tparam Mode Schema mode for each tool.
   /// @tparam Tools Leave defaulted. The tools `Entity` holds at the call site, each
   /// with the name, description, and parameter names seen there; it gives each
   /// distinct view its own specialization, which the linker cannot merge with
-  /// another translation unit's. It is scrydantic::tools_of(), computed here so
+  /// another translation unit's. It is schemacpp::tools_of(), computed here so
   /// that it is this call site's view.
   /// @param options What argument decoding accepts beyond strict rules; strict by
   /// default. Does not change generated schemas.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry. A namespace is
   /// registered all or nothing.
-  template <
-      std::meta::info Entity,
-      typename Tools = typename[:scrydantic::tools_of(Entity, ^^ToolCallContext):]>
-  [[nodiscard]] Status add(scrydantic::DecodeOptions options = {});
+  template <std::meta::info Entity,
+            schemacpp::SchemaMode Mode = schemacpp::SchemaMode::standard,
+            typename Tools = typename[:schemacpp::tools_of(Entity, ^^ToolCallContext):]>
+  [[nodiscard]] Status add(schemacpp::DecodeOptions options = {});
 
   /// Registers a shared toolbox: every tool member function of `Toolbox`, bound to
   /// this object.
@@ -231,7 +234,8 @@ public:
   /// explicit object parameter is called on the toolbox, which must initialize
   /// that parameter as an lvalue, `const` when the toolbox is; the parameters
   /// after it follow the rules of add<^^function>().
-  /// @tparam Toolbox Class satisfying scrydantic::Toolbox<Toolbox,
+  /// @tparam Mode Schema mode for each tool.
+  /// @tparam Toolbox Class satisfying schemacpp::Toolbox<Toolbox,
   /// ToolCallContext>.
   /// @tparam Tools Leave defaulted. The tool member functions of `Toolbox` as the
   /// call site sees them, since an out-of-class definition can annotate a member
@@ -242,11 +246,12 @@ public:
   /// @return Success, ErrorCategory::invalid_argument for a null toolbox or an
   /// immediate validation/duplicate-name error, or ErrorCategory::invalid_state
   /// for an inactive registry. The toolbox is registered all or nothing.
-  template <typename Toolbox,
+  template <schemacpp::SchemaMode Mode = schemacpp::SchemaMode::standard,
+            typename Toolbox,
             typename Tools =
-                typename[:scrydantic::toolbox_tools_of(^^Toolbox, ^^ToolCallContext):]>
+                typename[:schemacpp::toolbox_tools_of(^^Toolbox, ^^ToolCallContext):]>
   [[nodiscard]] Status add(std::shared_ptr<Toolbox> toolbox,
-                           scrydantic::DecodeOptions options = {});
+                           schemacpp::DecodeOptions options = {});
 
   /// Registers an owned toolbox: moves it into the registry, then registers it as
   /// add(std::shared_ptr<Toolbox>) would.
@@ -254,42 +259,44 @@ public:
   /// The registry owns the only reference, so the toolbox's state is reachable
   /// only through its tools. Share it through std::shared_ptr instead when the
   /// host needs to see that state too.
-  /// @tparam Toolbox Movable class satisfying scrydantic::Toolbox<Toolbox,
+  /// @tparam Mode Schema mode for each tool.
+  /// @tparam Toolbox Movable class satisfying schemacpp::Toolbox<Toolbox,
   /// ToolCallContext>, passed as an rvalue.
   /// @tparam Tools Leave defaulted, as for add(std::shared_ptr<Toolbox>).
   /// @param toolbox Toolbox to take ownership of.
   /// @param options What argument decoding accepts beyond strict rules; strict by
   /// default. Does not change generated schemas.
   /// @return As add(std::shared_ptr<Toolbox>).
-  template <typename Toolbox,
+  template <schemacpp::SchemaMode Mode = schemacpp::SchemaMode::standard,
+            typename Toolbox,
             typename Tools =
-                typename[:scrydantic::toolbox_tools_of(^^std::remove_cvref_t<Toolbox>,
-                                                       ^^ToolCallContext):]>
+                typename[:schemacpp::toolbox_tools_of(^^std::remove_cvref_t<Toolbox>,
+                                                      ^^ToolCallContext):]>
     requires detail::owned_toolbox_candidate<Toolbox>
-  [[nodiscard]] Status add(Toolbox&& toolbox, scrydantic::DecodeOptions options = {});
+  [[nodiscard]] Status add(Toolbox&& toolbox, schemacpp::DecodeOptions options = {});
 
-  /// Registers one pre-bound Scrydantic tool that takes no call context.
+  /// Registers one pre-bound schemacpp tool that takes no call context.
   ///
-  /// Accepts a BoundTool<> made by scrydantic::make_tool(), moved out of
-  /// scrydantic::bind() or scrydantic::ToolSet<>::release(), or built around
-  /// scrydantic::bind_handler() or a hand-written scrydantic::ToolFunction<>
-  /// (including one that takes const scrydantic::JsonView&). Its input_schema
+  /// Accepts a BoundTool<> made by schemacpp::make_tool(), moved out of
+  /// schemacpp::bind() or schemacpp::ToolSet<>::release(), or built around
+  /// schemacpp::bind_handler() or a hand-written schemacpp::ToolFunction<>
+  /// (including one that takes const schemacpp::JsonView&). Its input_schema
   /// must be a valid JSON object and its handler must be non-empty; any
-  /// BoundTool::output_schema is ignored, and any scrydantic::Error the handler
+  /// BoundTool::output_schema is ignored, and any schemacpp::Error the handler
   /// returns reaches dispatch as ErrorCategory::tool. The tool is consumed
   /// whether or not registration succeeds.
   /// @param tool Bound tool to adopt, passed as an rvalue.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry.
-  [[nodiscard]] Status add(scrydantic::BoundTool<>&& tool);
+  [[nodiscard]] Status add(schemacpp::BoundTool<>&& tool);
 
-  /// Registers a batch of pre-bound Scrydantic tools that take no call context.
+  /// Registers a batch of pre-bound schemacpp tools that take no call context.
   ///
-  /// Accepts the output of scrydantic::bind<Entity>(),
-  /// scrydantic::bind(shared_ptr), or scrydantic::ToolSet<>::release() directly,
-  /// so modules that bind tools against Scrydantic alone can register them here
+  /// Accepts the output of schemacpp::bind<Entity>(),
+  /// schemacpp::bind(shared_ptr), or schemacpp::ToolSet<>::release() directly,
+  /// so modules that bind tools against schemacpp alone can register them here
   /// atomically. Any BoundTool::output_schema is ignored. An empty batch
-  /// registers nothing and succeeds; since scrydantic::bind() binds no tools
+  /// registers nothing and succeeds; since schemacpp::bind() binds no tools
   /// for a null std::shared_ptr, registering its output does not reject a null
   /// toolbox the way add(std::shared_ptr<Toolbox>) does, so pass the pointer to
   /// that overload instead when a null toolbox should be an error.
@@ -297,48 +304,48 @@ public:
   /// rvalue. They are consumed whether or not registration succeeds.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry. Registered all or nothing.
-  [[nodiscard]] Status add(std::vector<scrydantic::BoundTool<>>&& tools);
+  [[nodiscard]] Status add(std::vector<schemacpp::BoundTool<>>&& tools);
 
-  /// Registers every tool of a scrydantic::ToolSet that takes no call context.
+  /// Registers every tool of a schemacpp::ToolSet that takes no call context.
   ///
   /// This is add(set.release()): the tools are registered in the order the set
   /// lists them, all or nothing, and the set is left empty whether or not
   /// registration succeeds.
   /// @param set Tool set to empty into the registry, passed as an rvalue, such
-  /// as `std::move(*made)` for the Result that scrydantic::ToolSet<>::make()
+  /// as `std::move(*made)` for the Result that schemacpp::ToolSet<>::make()
   /// returns.
-  /// @return As add(std::vector<scrydantic::BoundTool<>>&&).
-  [[nodiscard]] Status add(scrydantic::ToolSet<>&& set);
+  /// @return As add(std::vector<schemacpp::BoundTool<>>&&).
+  [[nodiscard]] Status add(schemacpp::ToolSet<>&& set);
 
-  /// Registers one pre-bound Scrydantic tool that receives ToolCallContext.
+  /// Registers one pre-bound schemacpp tool that receives ToolCallContext.
   ///
-  /// Identical to add(scrydantic::BoundTool<>&&), forwarding each call's
+  /// Identical to add(schemacpp::BoundTool<>&&), forwarding each call's
   /// ToolCallContext to tool.invoke.
   /// @param tool Bound tool to adopt, passed as an rvalue.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry.
-  [[nodiscard]] Status add(scrydantic::BoundTool<ToolCallContext>&& tool);
+  [[nodiscard]] Status add(schemacpp::BoundTool<ToolCallContext>&& tool);
 
-  /// Registers a batch of pre-bound Scrydantic tools that receive ToolCallContext.
+  /// Registers a batch of pre-bound schemacpp tools that receive ToolCallContext.
   ///
-  /// Accepts the output of scrydantic::bind<Entity, ToolCallContext>(),
-  /// scrydantic::bind<ToolCallContext>(shared_ptr), or
-  /// scrydantic::ToolSet<ToolCallContext>::release() directly. As for
-  /// add(std::vector<scrydantic::BoundTool<>>&&), an empty batch, which is what
-  /// scrydantic::bind() returns for a null std::shared_ptr, registers nothing
+  /// Accepts the output of schemacpp::bind<Entity, ToolCallContext>(),
+  /// schemacpp::bind<ToolCallContext>(shared_ptr), or
+  /// schemacpp::ToolSet<ToolCallContext>::release() directly. As for
+  /// add(std::vector<schemacpp::BoundTool<>>&&), an empty batch, which is what
+  /// schemacpp::bind() returns for a null std::shared_ptr, registers nothing
   /// and succeeds.
   /// @param tools Bound tools to adopt, in registration order, passed as an
   /// rvalue. They are consumed whether or not registration succeeds.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry. Registered all or nothing.
-  [[nodiscard]] Status add(std::vector<scrydantic::BoundTool<ToolCallContext>>&& tools);
+  [[nodiscard]] Status add(std::vector<schemacpp::BoundTool<ToolCallContext>>&& tools);
 
-  /// Registers every tool of a scrydantic::ToolSet that receives ToolCallContext.
+  /// Registers every tool of a schemacpp::ToolSet that receives ToolCallContext.
   ///
-  /// Identical to add(scrydantic::ToolSet<>&&).
+  /// Identical to add(schemacpp::ToolSet<>&&).
   /// @param set Tool set to empty into the registry, passed as an rvalue.
-  /// @return As add(std::vector<scrydantic::BoundTool<ToolCallContext>>&&).
-  [[nodiscard]] Status add(scrydantic::ToolSet<ToolCallContext>&& set);
+  /// @return As add(std::vector<schemacpp::BoundTool<ToolCallContext>>&&).
+  [[nodiscard]] Status add(schemacpp::ToolSet<ToolCallContext>&& set);
 
   /// Deleted: pre-bound tools hold move-only handlers and add() takes ownership
   /// of them, so a BoundTool, a batch, or a ToolSet passed as an lvalue (or a
@@ -346,7 +353,7 @@ public:
   template <typename Bound>
     requires detail::adoptable_pre_bound_tools<std::remove_const_t<Bound>>
   Status add(Bound& tools) =
-      delete ("ToolRegistry::add takes ownership of pre-bound Scrydantic tools (a "
+      delete ("ToolRegistry::add takes ownership of pre-bound schemacpp tools (a "
               "BoundTool, a std::vector of them, or a ToolSet), whose handlers are "
               "move-only, so std::move them in");
 
@@ -404,7 +411,7 @@ public:
   /// in-flight turn's frozen tool set. Object keys are emitted in lexical order.
   /// @return Canonical JSON, or ErrorCategory::invalid_state if the registry is
   /// inactive or its manifest cannot be encoded.
-  [[nodiscard]] Result<scrydantic::Json> to_json() const;
+  [[nodiscard]] Result<schemacpp::Json> to_json() const;
 
 private:
   class Impl;
@@ -414,37 +421,37 @@ private:
   friend class detail::ToolRegistryAccess;
 };
 
-template <typename Args, typename Handler>
+template <typename Args, schemacpp::SchemaMode Mode, typename Handler>
 Status ToolRegistry::add(ToolMetadata metadata, Handler&& handler,
-                         scrydantic::DecodeOptions options) {
+                         schemacpp::DecodeOptions options) {
   constexpr std::string_view problem =
-      scrydantic::tool_handler_diagnostic<Handler, Args, ToolCallContext>();
+      schemacpp::tool_handler_diagnostic<Handler, Args, ToolCallContext>();
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
     return {};
   } else {
-    return add(scrydantic::make_tool<Args, ToolCallContext>(
+    return add(schemacpp::make_tool<Args, Mode, ToolCallContext>(
         metadata.name, metadata.description, std::forward<Handler>(handler), options));
   }
 }
 
-template <std::meta::info Entity, typename Tools>
-Status ToolRegistry::add(scrydantic::DecodeOptions options) {
+template <std::meta::info Entity, schemacpp::SchemaMode Mode, typename Tools>
+Status ToolRegistry::add(schemacpp::DecodeOptions options) {
   constexpr std::string_view problem =
-      scrydantic::tools_diagnostic<Entity, ToolCallContext>("scry::ToolRegistry::add");
+      schemacpp::tools_diagnostic<Entity, ToolCallContext>("scry::ToolRegistry::add");
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
     return {};
   } else {
-    return add(scrydantic::bind<Entity, ToolCallContext, Tools>(options));
+    return add(schemacpp::bind<Entity, Mode, ToolCallContext, Tools>(options));
   }
 }
 
-template <typename Toolbox, typename Tools>
+template <schemacpp::SchemaMode Mode, typename Toolbox, typename Tools>
 Status ToolRegistry::add(std::shared_ptr<Toolbox> toolbox,
-                         scrydantic::DecodeOptions options) {
+                         schemacpp::DecodeOptions options) {
   constexpr std::string_view problem =
-      scrydantic::toolbox_diagnostic<Toolbox, ToolCallContext>();
+      schemacpp::toolbox_diagnostic<Toolbox, ToolCallContext>();
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
     return {};
@@ -455,14 +462,14 @@ Status ToolRegistry::add(std::shared_ptr<Toolbox> toolbox,
           .message = "toolbox must not be null",
       });
     }
-    return add(
-        scrydantic::bind<ToolCallContext, Toolbox, Tools>(std::move(toolbox), options));
+    return add(schemacpp::bind<Mode, ToolCallContext, Toolbox, Tools>(
+        std::move(toolbox), options));
   }
 }
 
-template <typename Toolbox, typename Tools>
+template <schemacpp::SchemaMode Mode, typename Toolbox, typename Tools>
   requires detail::owned_toolbox_candidate<Toolbox>
-Status ToolRegistry::add(Toolbox&& toolbox, scrydantic::DecodeOptions options) {
+Status ToolRegistry::add(Toolbox&& toolbox, schemacpp::DecodeOptions options) {
   constexpr std::string_view problem = detail::owned_toolbox_diagnostic<Toolbox>();
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
@@ -471,8 +478,8 @@ Status ToolRegistry::add(Toolbox&& toolbox, scrydantic::DecodeOptions options) {
     // Forwards this call site's view explicitly: a default computed inside this
     // body would be keyed on the class alone.
     using Owned = std::remove_cvref_t<Toolbox>;
-    return add<Owned, Tools>(std::make_shared<Owned>(std::forward<Toolbox>(toolbox)),
-                             options);
+    return add<Mode, Owned, Tools>(
+        std::make_shared<Owned>(std::forward<Toolbox>(toolbox)), options);
   }
 }
 

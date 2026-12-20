@@ -28,9 +28,9 @@ commits nothing.
 Use a Harness and its conversations from one thread, and destroy the Harness
 before anything its tools and callbacks refer to.
 
-`scry::` is the conversation with the model. `scrydantic::` is C++ types as JSON:
+`scry::` is the conversation with the model. `schemacpp::` is C++ types as JSON:
 the annotations, and what a tool returns. `<scry/scry.hpp>` includes both. The
-[Scrydantic guide](https://github.com/crybo-rybo/scrydantic/blob/main/docs/guide.md)
+[schemacpp guide](https://github.com/crybo-rybo/schemacpp/blob/v0.9.0/docs/guide.md)
 lists every supported type and annotation.
 
 ## Choose a model
@@ -56,18 +56,18 @@ A slow local model can need a longer `timeouts.idle`.
 
 ## Declare tools
 
-Annotate a function with `scrydantic::tool` and register it:
+Annotate a function with `schemacpp::tool` and register it:
 
 ```cpp
-[[= scrydantic::tool{"Get the current weather in a city"}]]
+[[= schemacpp::tool{"Get the current weather in a city"}]]
 std::string weather(std::string city);
 
 tools.add<^^weather>();          // one function
 tools.add<^^weather_tools>();    // every annotated function in a namespace
 tools.add(Greenhouse{});         // every annotated member function of an object
 tools.add(shared_greenhouse);    // the same, through a std::shared_ptr you also hold
-tools.add(scrydantic::bind<^^weather>()); // pre-bound scrydantic::BoundTool(s)
-tools.add(std::move(tool_set));  // every tool of a scrydantic::ToolSet, leaving it empty
+tools.add(schemacpp::bind<^^weather>()); // pre-bound schemacpp::BoundTool(s)
+tools.add(std::move(tool_set));  // every tool of a schemacpp::ToolSet, leaving it empty
 ```
 
 Pre-bound tools and tool sets hold move-only handlers, so pass them as rvalues.
@@ -79,9 +79,9 @@ A parameter takes the same annotations as a struct member, to describe or
 constrain it, and a default argument makes it optional:
 
 ```cpp
-[[= scrydantic::tool{"Water one bed"}]]
-scrydantic::Status water(
-    [[= scrydantic::description{"Bed number"}, = scrydantic::range{.min = 1, .max = 3}]]
+[[= schemacpp::tool{"Water one bed"}]]
+schemacpp::Status water(
+    [[= schemacpp::description{"Bed number"}, = schemacpp::range{.min = 1, .max = 3}]]
     std::int32_t bed,
     double liters = 1.0); // optional, because it has a default
 ```
@@ -95,13 +95,13 @@ second without the first. Its schema tells the model so, with
 
 ```cpp
 struct WaterArguments {
-  [[= scrydantic::description{"Bed number"}, = scrydantic::range{.min = 1, .max = 3}]]
+  [[= schemacpp::description{"Bed number"}, = schemacpp::range{.min = 1, .max = 3}]]
   std::int32_t bed;
   double liters{1.0}; // optional, and its default is in the schema
 };
 
-[[= scrydantic::tool{"Water one bed"}]]
-scrydantic::Status water(WaterArguments arguments);
+[[= schemacpp::tool{"Water one bed"}]]
+schemacpp::Status water(WaterArguments arguments);
 ```
 
 Your function only runs with valid arguments. For anything else the model gets
@@ -109,9 +109,15 @@ the reason, such as `$.bed must be at most 3`, and can call again.
 
 Decoding is strict by default. For models that quote numbers, booleans, or
 nested JSON as strings, any reflected `add()` takes an optional
-`scrydantic::DecodeOptions` (such as `{.coerce_scalars = true}` or
+`schemacpp::DecodeOptions` (such as `{.coerce_scalars = true}` or
 `{.coerce_structures = true}`); schemas stay unchanged and constraints and
-validators still run on the decoded values.
+validators still run on the decoded values. Set `.validate_defaults = true` to
+check initializers for omitted or recovered members too.
+
+Scry rejects duplicate object keys anywhere in model tool arguments, including
+typed answers, before canonicalization. The turn fails with `protocol` before
+any call in that batch reaches the host. If you also coerce JSON inside strings,
+set `.reject_duplicate_keys = true` to check the decoded strings.
 
 When the name or description is only known at run time, register a callable:
 
@@ -124,7 +130,13 @@ tools.add<WaterArguments>({.name = "water", .description = "Water one bed"},
 that have no C++ type at all. See
 [tool_registry.hpp](../include/scry/tool_registry.hpp).
 
-`tools.to_json()` returns every generated schema.
+`tools.to_json()` exports each tool's input schema. By default, repeated
+subobjects appear inline. With a provider that accepts local `$defs` and
+`$ref` references, you can share those subobjects within each schema.
+Use `schemacpp::SchemaMode::compact` as the second template argument to
+`add<^^function, compact>()` or `add<Args, compact>(metadata, handler)`,
+or use `add<compact>(toolbox)` after `using schemacpp::SchemaMode::compact;`.
+The decoder and handler stay the same.
 
 ## Refuse or limit tool calls
 
@@ -132,7 +144,7 @@ A tool refuses a call by returning an error. The model reads the text, and the
 turn goes on:
 
 ```cpp
-return scrydantic::fail("only 5 liters are left");
+return schemacpp::fail("only 5 liters are left");
 ```
 
 To decide before a tool runs, use `on_tool_request`:
@@ -159,8 +171,8 @@ cancelled.
 
 ```cpp
 struct Verdict {
-  [[= scrydantic::description{"Is the claim true?"}]] bool supported{};
-  [[= scrydantic::description{"One sentence explaining why"}]] std::string reason{};
+  [[= schemacpp::description{"Is the claim true?"}]] bool supported{};
+  [[= schemacpp::description{"One sentence explaining why"}]] std::string reason{};
 };
 
 auto answer = harness.ask<Verdict>(conversation, "Is the moon made of cheese?");
@@ -172,7 +184,20 @@ The model can still call your tools first. A reply of the wrong shape goes back 
 it with the reason. `send<Verdict>()` is the main-loop form: its `on_finished`
 receives the same result. `ask<Answer>()`, `send<Answer>()`, and
 `scry::response_format<Answer>()` also take an optional
-`scrydantic::DecodeOptions` (strict by default; the schema is unchanged).
+`schemacpp::DecodeOptions` (strict by default; the schema is unchanged).
+
+The same compact schema option works on each typed answer API. For example,
+a comparison can reuse the definition of `Verdict` twice.
+
+```cpp
+struct Comparison {
+  Verdict first;
+  Verdict second;
+};
+
+auto result = harness.ask<Comparison, schemacpp::SchemaMode::compact>(
+    conversation, "Check both claims.");
+```
 
 ## Run in a main loop
 
@@ -217,6 +242,15 @@ if (!reply) {
 
 Scry already retries network failures, rate limits, and server errors, until the
 first output arrives. [error.hpp](../include/scry/error.hpp) lists the categories.
+
+In `on_tool_call`, inspect `call.error->tool_stage` when `call.error` is present.
+For a reflected tool, `schemacpp::ErrorStage::arguments` identifies bad arguments.
+A handler or supplier can also report issues about its own data. Keep these
+diagnostics on the host. Use `schemacpp::json_pointer(issue.path)` to locate a
+field, `issue.unknown_key` for an unexpected name, and `issue.from_default`
+to identify an initializer. `issues_truncated` signals additional problems.
+Parser errors can include `json_location` with a zero-based byte offset and
+one-based line and column.
 
 A successful reply can still be cut short by the token limit. Check for
 `finish_reason == scry::FinishReason::length`.

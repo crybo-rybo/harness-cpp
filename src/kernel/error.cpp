@@ -2,7 +2,7 @@
 
 #include "kernel/error.hpp"
 
-#include <scrydantic/error.hpp>
+#include <schemacpp/error.hpp>
 #include <utility>
 
 namespace scry::detail {
@@ -22,15 +22,18 @@ namespace scry {
 
 Error tool_error(std::string model_message, std::string host_message) {
   return tool_error(
-      scrydantic::rejection(std::move(model_message), std::move(host_message)));
+      schemacpp::rejection(std::move(model_message), std::move(host_message)));
 }
 
-Error tool_error(scrydantic::Error error) {
+Error tool_error(schemacpp::Error error) {
   return Error{
       .category = ErrorCategory::tool,
       .message = std::move(error.message),
       .model_message = std::move(error.model_message),
       .issues = std::move(error.issues),
+      .tool_stage = error.stage,
+      .issues_truncated = error.truncated,
+      .json_location = error.location,
   };
 }
 

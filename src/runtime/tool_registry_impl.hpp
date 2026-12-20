@@ -17,8 +17,8 @@ namespace scry::detail {
 // Borrowing the argument JSON lets reflected tools decode directly from the
 // call block's text without copying it, while dynamic handlers receive a copy
 // only when invoked.
-using DispatchedToolHandler = std::move_only_function<Result<scrydantic::Json>(
-    const ToolCallContext&, const scrydantic::Json&)>;
+using DispatchedToolHandler = std::move_only_function<Result<schemacpp::Json>(
+    const ToolCallContext&, const schemacpp::Json&)>;
 
 struct RegisteredTool final {
   ToolDefinition definition{};
@@ -30,7 +30,7 @@ struct RegisteredTool final {
 
 // Registrations store one handler shape so dispatch has one call path. Dynamic
 // handlers copy the argument JSON only when invoked; reflected failures (whether
-// the handler's own or the codec's) carry no category from Scrydantic and become
+// the handler's own or the codec's) carry no category from schemacpp and become
 // ErrorCategory::tool with host and model texts unchanged. Empty handlers stay
 // empty so registration rejects them.
 template <typename Handler>
@@ -41,20 +41,20 @@ template <typename Handler>
   return DispatchedToolHandler{
       [inner = std::move(handler)](
           const ToolCallContext& context,
-          const scrydantic::Json& input) mutable -> Result<scrydantic::Json> {
+          const schemacpp::Json& input) mutable -> Result<schemacpp::Json> {
         if constexpr (std::same_as<Handler, ToolHandler>) {
           return inner(input);
         } else if constexpr (std::same_as<Handler, ContextualToolHandler>) {
           return inner(context, input);
-        } else if constexpr (std::same_as<Handler, scrydantic::ToolFunction<>>) {
+        } else if constexpr (std::same_as<Handler, schemacpp::ToolFunction<>>) {
           return inner(std::string_view{input.text})
               .transform_error(
-                  [](scrydantic::Error error) { return tool_error(std::move(error)); });
+                  [](schemacpp::Error error) { return tool_error(std::move(error)); });
         } else if constexpr (std::same_as<Handler,
-                                          scrydantic::ToolFunction<ToolCallContext>>) {
+                                          schemacpp::ToolFunction<ToolCallContext>>) {
           return inner(context, std::string_view{input.text})
               .transform_error(
-                  [](scrydantic::Error error) { return tool_error(std::move(error)); });
+                  [](schemacpp::Error error) { return tool_error(std::move(error)); });
         } else {
           static_assert(false, "unsupported handler type for adapt_handler");
         }

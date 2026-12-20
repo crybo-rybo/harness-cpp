@@ -5,7 +5,7 @@
 
 // Any annotated function can be a tool. Reflection generates its JSON schema,
 // argument decoder, and result encoder from the signature.
-[[= scrydantic::tool{"Get the current weather in a city"}]] std::string
+[[= schemacpp::tool{"Get the current weather in a city"}]] std::string
     weather(std::string city) {
   return city + ": 18C and sunny";
 }

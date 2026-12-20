@@ -21,7 +21,7 @@ Scry works with Anthropic and with any OpenAI-compatible server, such as Ollama.
 
 // Any annotated function can be a tool. Reflection generates its JSON schema,
 // argument decoder, and result encoder from the signature.
-[[= scrydantic::tool{"Get the current weather in a city"}]] std::string
+[[= schemacpp::tool{"Get the current weather in a city"}]] std::string
     weather(std::string city) {
   return city + ": 18C and sunny";
 }
@@ -65,15 +65,18 @@ include(FetchContent)
 FetchContent_Declare(
   scry
   GIT_REPOSITORY https://github.com/crybo-rybo/scry.git
-  GIT_TAG v0.12.0
+  GIT_TAG main # Pin a revision containing the schemacpp upgrade for reproducible builds.
 )
 FetchContent_MakeAvailable(scry)
 target_link_libraries(app PRIVATE scry::scry)
 ```
 
 The `scry::scry` target brings the compiler flags with it, along with
-[Scrydantic](https://github.com/crybo-rybo/scrydantic), the library that does the
-reflection.
+[schemacpp v0.9.0](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.9.0)
+for reflection. Scry v0.12.0 predates the rename. To use this checkout before
+the change lands on main, set `FETCHCONTENT_SOURCE_DIR_SCRY` to its absolute
+path. See the [migration notes](docs/schemacpp.md) for build options and API
+changes.
 
 To use an installed copy instead, build and install Scry:
 

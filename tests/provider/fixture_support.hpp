@@ -9,8 +9,8 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <schemacpp/json.hpp>
 #include <scry/config.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -58,8 +58,8 @@ openai_config(std::string base_url = "https://api.openai.test/v1") {
   };
 }
 
-[[nodiscard]] inline scrydantic::JsonView json_view(const std::string_view text) {
-  auto view = scrydantic::JsonView::parse(scrydantic::Json{.text = std::string{text}});
+[[nodiscard]] inline schemacpp::JsonView json_view(const std::string_view text) {
+  auto view = schemacpp::JsonView::parse(schemacpp::Json{.text = std::string{text}});
   REQUIRE(view);
   return *view;
 }
@@ -72,7 +72,7 @@ openai_config(std::string base_url = "https://api.openai.test/v1") {
 
 // The string members named `field` of each element of the array at `name`.
 [[nodiscard]] inline std::vector<std::string>
-member_strings(const scrydantic::JsonView& owner, const std::string_view name,
+member_strings(const schemacpp::JsonView& owner, const std::string_view name,
                const std::string_view field) {
   const auto array = owner.find(name);
   REQUIRE(array);

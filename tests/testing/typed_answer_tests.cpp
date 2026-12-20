@@ -26,8 +26,13 @@ using scry::testing::ScriptedServer;
 namespace {
 
 struct Verdict {
-  [[= scrydantic::description{"Is the claim supported?"}]] bool supported{};
+  [[= schemacpp::description{"Is the claim supported?"}]] bool supported{};
   std::string reason{};
+};
+
+struct Comparison {
+  Verdict first;
+  Verdict second;
 };
 
 struct LookupArguments {
@@ -37,26 +42,26 @@ struct LookupArguments {
 // How many times known_reason() has run, so a test can count its decodes.
 std::size_t reason_checks = 0;
 
-[[nodiscard]] scrydantic::Status known_reason(const std::string& reason) {
+[[nodiscard]] schemacpp::Status known_reason(const std::string& reason) {
   ++reason_checks;
   if (reason == "It is rock.") {
     return {};
   }
-  return scrydantic::fail("must cite the almanac", "no almanac entry matches");
+  return schemacpp::fail("must cite the almanac", "no almanac entry matches");
 }
 
 // A Verdict whose reason a validator checks and whose confidence is bounded.
 struct CheckedVerdict {
   bool supported{};
-  [[= scrydantic::check<&known_reason>]] std::string reason{};
-  [[= scrydantic::range{.min = 1, .max = 5}]] std::int32_t confidence{3};
+  [[= schemacpp::check<&known_reason>]] std::string reason{};
+  [[= schemacpp::range{.min = 1, .max = 5}]] std::int32_t confidence{3};
 };
 
 // A CheckedVerdict that also carries a structured field, for DecodeOptions tests.
 struct CoercedVerdict {
   bool supported{};
-  [[= scrydantic::check<&known_reason>]] std::string reason{};
-  [[= scrydantic::range{.min = 1, .max = 5}]] std::int32_t confidence{3};
+  [[= schemacpp::check<&known_reason>]] std::string reason{};
+  [[= schemacpp::range{.min = 1, .max = 5}]] std::int32_t confidence{3};
   std::vector<std::string> sources{};
 };
 
@@ -67,12 +72,12 @@ struct MemberCheckedVerdict {
   bool supported{};
   std::string reason{};
 
-  [[= scrydantic::validator]] scrydantic::Status verify() const {
+  [[= schemacpp::validator]] schemacpp::Status verify() const {
     ++member_verdict_checks;
     if (reason == "It is rock.") {
       return {};
     }
-    return scrydantic::fail("must cite the almanac", "no almanac entry matches");
+    return schemacpp::fail("must cite the almanac", "no almanac entry matches");
   }
 };
 
@@ -102,7 +107,7 @@ server_config(const ScriptedServer& server,
 // Both dialects encode the committed answer as an assistant text block; a JSON
 // string escapes its quotes.
 [[nodiscard]] std::string escaped(const std::string_view json) {
-  auto quoted = scrydantic::escape_json_string(json);
+  auto quoted = schemacpp::escape_json_string(json);
   return quoted.substr(1, quoted.size() - 2);
 }
 
@@ -123,6 +128,45 @@ void require_answer_only_as_text(const scry::Conversation& conversation) {
 }
 
 } // namespace
+
+TEST_CASE(
+    "compact typed answers use local references on the wire and decode normally") {
+  using schemacpp::SchemaMode::compact;
+  auto server = start_server();
+  server.enqueue(scripted_response(scry::testing::anthropic_tool_stream({respond(
+      "toolu_1", R"({"first":{"supported":true},"second":{"supported":false}})")})));
+  auto harness = unwrap(scry::Harness::create(server_config(server)));
+  auto conversation = unwrap(scry::Conversation::create());
+  auto answer =
+      unwrap(harness.ask<Comparison, compact>(conversation, "Compare claims"));
+  CHECK(answer.value.first.supported);
+  CHECK_FALSE(answer.value.second.supported);
+  const auto format = scry::response_format<Comparison, compact>();
+  CHECK(contains(format.schema.text, "$defs"));
+  CHECK(contains(server.requests().front().body, format.schema.text));
+  CHECK_FALSE(contains(scry::response_format<Comparison>().schema.text, "$defs"));
+}
+
+TEST_CASE("typed answers retain issue details and distinguish truncated reports") {
+  auto format = scry::response_format<Verdict>();
+  std::string object = "{";
+  for (std::size_t i = 0; i <= schemacpp::max_issues; ++i) {
+    if (i != 0) {
+      object += ",";
+    }
+    object += "\"key" + std::to_string(i) + "\":true";
+  }
+  object += "}";
+  const auto rejected = format.validate({.text = object});
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.error().issues_truncated);
+  REQUIRE(rejected.error().issues.size() == schemacpp::max_issues);
+  CHECK(rejected.error().issues.front().unknown_key == "key0");
+  const auto malformed = format.validate({.text = "{"});
+  REQUIRE_FALSE(malformed);
+  REQUIRE(malformed.error().json_location);
+  CHECK(malformed.error().json_location->offset == 1);
+}
 
 TEST_CASE("ask decodes an Anthropic answer and the next turn re-encodes it") {
   auto server = start_server();
@@ -331,8 +375,8 @@ TEST_CASE("send<T> delivers a failed typed turn as its error") {
 
 TEST_CASE("a typed answer's validator error lists its issues") {
   auto format = scry::response_format<CheckedVerdict>();
-  const auto rejected = format.validate(
-      scrydantic::Json{.text = R"({"reason":"cheese","confidence":0})"});
+  const auto rejected =
+      format.validate(schemacpp::Json{.text = R"({"reason":"cheese","confidence":0})"});
   REQUIRE_FALSE(rejected);
   CHECK(rejected.error().category == scry::ErrorCategory::invalid_argument);
   REQUIRE(rejected.error().issues.size() == 2);
@@ -396,7 +440,7 @@ TEST_CASE("an Anthropic follow-up after a rejected answer alternates roles") {
 
   static_cast<void>(unwrap(harness.send_and_wait(conversation, "Thanks.")));
   const auto follow_up = server.requests().back().body;
-  const auto body = scrydantic::JsonView::parse(scrydantic::Json{.text = follow_up});
+  const auto body = schemacpp::JsonView::parse(schemacpp::Json{.text = follow_up});
   REQUIRE(body);
   const auto messages = body->find("messages");
   REQUIRE(messages);
@@ -440,8 +484,8 @@ TEST_CASE("the per-turn call limit tells a typed turn to finish on its response 
       conversation, "Is the moon made of cheese?",
       scry::ResponseFormat{
           .name = "verdict",
-          .schema = {.text = std::string{scrydantic::input_schema_v<Verdict>}},
-          .validate = [&validated](const scrydantic::Json& answer) -> scry::Status {
+          .schema = {.text = std::string{schemacpp::input_schema_v<Verdict>}},
+          .validate = [&validated](const schemacpp::Json& answer) -> scry::Status {
             validated.push_back(answer.text);
             return {};
           },
@@ -553,7 +597,7 @@ TEST_CASE("ask<T> honors DecodeOptions without changing the response schema") {
       R"({"confidence":"4","reason":"It is rock.","sources":"[\"almanac\"]","supported":"false"})");
   const auto requests = server.requests();
   REQUIRE(requests.size() == 1);
-  CHECK(contains(requests[0].body, scrydantic::input_schema_v<CoercedVerdict>));
+  CHECK(contains(requests[0].body, schemacpp::input_schema_v<CoercedVerdict>));
 }
 
 TEST_CASE("send<T> honors DecodeOptions for coerced answers") {

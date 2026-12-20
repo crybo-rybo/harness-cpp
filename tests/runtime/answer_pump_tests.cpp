@@ -47,7 +47,7 @@ struct HookCounts {
 
 [[nodiscard]] scry::AnswerValidator rejecting(std::string model_message) {
   return [model_message =
-              std::move(model_message)](const scrydantic::Json&) -> scry::Status {
+              std::move(model_message)](const schemacpp::Json&) -> scry::Status {
     return std::unexpected(scry::Error{
         .category = scry::ErrorCategory::invalid_argument,
         .message = "host-only diagnostic",
@@ -66,7 +66,7 @@ TEST_CASE("the answer validator runs on the update thread and accepts the answer
   const auto route = fixture.add(
       401, {
                .callbacks = counting_hooks(hooks),
-               .validate_answer = [&](const scrydantic::Json& answer) -> scry::Status {
+               .validate_answer = [&](const schemacpp::Json& answer) -> scry::Status {
                  validator_thread = std::this_thread::get_id();
                  validated = answer.text;
                  return {};
@@ -119,7 +119,7 @@ TEST_CASE("a validator that publishes nothing or throws is answered like a handl
   const auto route = fixture.add(
       404,
       {.validate_answer =
-           throws ? scry::AnswerValidator{[](const scrydantic::Json&) -> scry::Status {
+           throws ? scry::AnswerValidator{[](const schemacpp::Json&) -> scry::Status {
              throw std::runtime_error{"secret detail"};
            }}
                   : rejecting("")});
@@ -142,13 +142,13 @@ TEST_CASE("a misplaced answer is refused without its validator or the call limit
       {
           .tools = one_tool(
               "forecast",
-              [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+              [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
                 ++handler_calls;
-                return scrydantic::Json{.text = "{}"};
+                return schemacpp::Json{.text = "{}"};
               }),
           .max_tool_calls = 1,
           .callbacks = counting_hooks(hooks),
-          .validate_answer = [&validations](const scrydantic::Json&) -> scry::Status {
+          .validate_answer = [&validations](const schemacpp::Json&) -> scry::Status {
             ++validations;
             return {};
           },
@@ -179,7 +179,7 @@ TEST_CASE("a validator that cancels the turn posts no verdict") {
   PumpFixture fixture;
   std::shared_ptr<scry::detail::TurnRoute> route;
   route = fixture.add(
-      407, {.validate_answer = [&route](const scrydantic::Json&) -> scry::Status {
+      407, {.validate_answer = [&route](const schemacpp::Json&) -> scry::Status {
         static_cast<void>(route->cancel());
         return {};
       }});
@@ -203,7 +203,7 @@ TEST_CASE("an answer of a turn cancelled from a callback is never validated") {
                             [&route](std::string_view) {
                               static_cast<void>(route->cancel());
                             }},
-          .validate_answer = [&validations](const scrydantic::Json&) -> scry::Status {
+          .validate_answer = [&validations](const schemacpp::Json&) -> scry::Status {
             ++validations;
             return {};
           },
@@ -235,7 +235,7 @@ TEST_CASE("a disconnected turn still validates its answer and posts the verdict"
       {
           .callbacks = {.on_text_delta =
                             [&](std::string_view) { disconnect_if(!from_validator); }},
-          .validate_answer = [&](const scrydantic::Json&) -> scry::Status {
+          .validate_answer = [&](const schemacpp::Json&) -> scry::Status {
             ++validations;
             disconnect_if(from_validator);
             return {};
