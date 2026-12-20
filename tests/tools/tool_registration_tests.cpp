@@ -349,8 +349,8 @@ make_bound_tool(std::string name, std::string schema = R"({"type":"object"})") {
 
 constexpr std::string_view empty_object_schema =
     R"({"additionalProperties":false,"properties":{},"required":[],"type":"object"})";
-constexpr std::string_view int32_schema =
-    R"({"maximum":2147483647,"minimum":-2147483648,"type":"integer"})";
+// Scrydantic leaves out the bounds a type's width implies.
+constexpr std::string_view int32_schema = R"({"type":"integer"})";
 
 } // namespace
 
