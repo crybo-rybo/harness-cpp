@@ -1,4 +1,4 @@
-#include "core/scrydantic.hpp"
+#include "core/schemacpp.hpp"
 #include "kernel/error.hpp"
 #include "kernel/json_text.hpp"
 #include "runtime/state.hpp"
@@ -6,11 +6,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <schemacpp/annotations.hpp>
+#include <schemacpp/codec.hpp>
+#include <schemacpp/json.hpp>
 #include <scry/error.hpp>
 #include <scry/message.hpp>
-#include <scrydantic/annotations.hpp>
-#include <scrydantic/codec.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -39,7 +39,7 @@ struct ConversationDocumentView {
 
 // Read before the document itself, so a document from another version reports its
 // version rather than whatever shape difference it has from this one.
-struct[[= scrydantic::ignore_unknown]] ConversationDocumentHeader {
+struct[[= schemacpp::ignore_unknown]] ConversationDocumentHeader {
   std::uint64_t version;
 };
 
@@ -47,9 +47,11 @@ struct[[= scrydantic::ignore_unknown]] ConversationDocumentHeader {
   return detail::make_error(ErrorCategory::invalid_config, std::move(message));
 }
 
-[[nodiscard]] Error invalid_document(const scrydantic::Error& error) {
-  return invalid_document(
-      detail::describe_codec_failure("Conversation document", error));
+[[nodiscard]] Error invalid_document(const schemacpp::Error& error) {
+  auto reported =
+      invalid_document(detail::describe_codec_failure("Conversation document", error));
+  reported.json_location = error.location;
+  return reported;
 }
 
 // ---- Completeness and canonical payloads ------------------------------------
@@ -60,9 +62,9 @@ struct[[= scrydantic::ignore_unknown]] ConversationDocumentHeader {
 // members the document left out. `path` is relative to the document root, as a
 // codec failure's is.
 template <typename Type>
-[[nodiscard]] Status require_members(const scrydantic::JsonView& object,
+[[nodiscard]] Status require_members(const schemacpp::JsonRef object,
                                      const std::string& path) {
-  for (const std::string_view key : scrydantic::keys_v<Type>) {
+  for (const std::string_view key : schemacpp::keys_v<Type>) {
     if (!object.find(key).has_value()) {
       return std::unexpected(invalid_document("Conversation document at $" + path +
                                               "." + std::string{key} +
@@ -79,14 +81,14 @@ template <typename Type>
                           " does not match its decoded value");
 }
 
-// Scrydantic decodes Json members verbatim from their source slice, while the
+// schemacpp decodes Json members verbatim from their source slice, while the
 // committed message model guarantees canonical JSON for tool arguments and
 // results, so those are rewritten from the already-parsed view without
 // re-parsing.
-[[nodiscard]] Status canonicalize_member(const scrydantic::JsonView& block,
+[[nodiscard]] Status canonicalize_member(const schemacpp::JsonRef block,
                                          const std::string_view key,
                                          const std::string& path,
-                                         scrydantic::Json& payload) {
+                                         schemacpp::Json& payload) {
   const auto value = block.find(key);
   if (!value) {
     return std::unexpected(mismatched_document(path + "." + std::string{key}));
@@ -95,25 +97,22 @@ template <typename Type>
   return {};
 }
 
-[[nodiscard]] Status complete_message(const scrydantic::JsonView& value,
-                                      Message& message, const std::string& path) {
+[[nodiscard]] Status complete_message(const schemacpp::JsonRef value, Message& message,
+                                      const std::string& path) {
   if (auto status = require_members<Message>(value, path); !status) {
     return status;
   }
   const auto content = value.find("content");
-  if (!content) {
+  if (!content || content->size() != message.content.size()) {
     return std::unexpected(mismatched_document(path + ".content"));
   }
-  for (std::size_t index = 0; index < message.content.size(); ++index) {
+  std::size_t index = 0;
+  for (const auto block_view : content->elements()) {
     const auto block_path = path + ".content[" + std::to_string(index) + "]";
-    const auto block_view = content->at(index);
-    if (!block_view) {
-      return std::unexpected(mismatched_document(block_path));
-    }
-    auto& block = message.content[index];
+    auto& block = message.content[index++];
     auto status = std::visit(
         [&]<typename Block>(const Block&) {
-          return require_members<Block>(*block_view, block_path);
+          return require_members<Block>(block_view, block_path);
         },
         block);
     if (!status) {
@@ -121,9 +120,9 @@ template <typename Type>
     }
     if (auto* call = std::get_if<ToolCallBlock>(&block)) {
       status =
-          canonicalize_member(*block_view, "arguments", block_path, call->arguments);
+          canonicalize_member(block_view, "arguments", block_path, call->arguments);
     } else if (auto* result = std::get_if<ToolResultBlock>(&block)) {
-      status = canonicalize_member(*block_view, "result", block_path, result->result);
+      status = canonicalize_member(block_view, "result", block_path, result->result);
     }
     if (!status) {
       return status;
@@ -134,19 +133,16 @@ template <typename Type>
 
 // Requires every declared member and rewrites each JSON payload canonically, in
 // the one walk of the view beside the messages decoded from it.
-[[nodiscard]] Status complete_messages(const scrydantic::JsonView& root,
+[[nodiscard]] Status complete_messages(const schemacpp::JsonView& root,
                                        std::vector<Message>& messages) {
   const auto values = root.find("messages");
-  if (!values) {
+  if (!values || values->size() != messages.size()) {
     return std::unexpected(mismatched_document(".messages"));
   }
-  for (std::size_t index = 0; index < messages.size(); ++index) {
+  std::size_t index = 0;
+  for (const auto value : values->elements()) {
     const auto path = ".messages[" + std::to_string(index) + "]";
-    const auto value = values->at(index);
-    if (!value) {
-      return std::unexpected(mismatched_document(path));
-    }
-    if (auto status = complete_message(*value, messages[index], path); !status) {
+    if (auto status = complete_message(value, messages[index++], path); !status) {
       return status;
     }
   }
@@ -222,7 +218,7 @@ template <typename Type>
 
 } // namespace
 
-Result<scrydantic::Json> Conversation::to_json() const {
+Result<schemacpp::Json> Conversation::to_json() const {
   if (impl_ == nullptr) {
     return std::unexpected(
         detail::make_error(ErrorCategory::invalid_state, "Conversation is inactive"));
@@ -230,7 +226,7 @@ Result<scrydantic::Json> Conversation::to_json() const {
   if (auto status = validate_messages(*impl_->messages); !status) {
     return std::unexpected(std::move(status.error()));
   }
-  auto encoded = scrydantic::encode(ConversationDocumentView{
+  auto encoded = schemacpp::encode(ConversationDocumentView{
       .messages = *impl_->messages,
       .system_prompt = impl_->config.system_prompt,
       .version = conversation_document_version,
@@ -241,12 +237,12 @@ Result<scrydantic::Json> Conversation::to_json() const {
   return std::move(*encoded);
 }
 
-Result<Conversation> Conversation::from_json(const scrydantic::Json& json) {
-  auto root = scrydantic::JsonView::parse(json);
+Result<Conversation> Conversation::from_json(const schemacpp::Json& json) {
+  auto root = schemacpp::JsonView::parse(json);
   if (!root) {
     return std::unexpected(invalid_document(root.error()));
   }
-  auto header = scrydantic::decode<ConversationDocumentHeader>(*root);
+  auto header = schemacpp::decode<ConversationDocumentHeader>(*root);
   if (!header) {
     return std::unexpected(invalid_document(header.error()));
   }
@@ -254,7 +250,7 @@ Result<Conversation> Conversation::from_json(const scrydantic::Json& json) {
     return std::unexpected(
         invalid_document("Conversation document version is not supported"));
   }
-  auto document = scrydantic::decode<ConversationDocument>(*root);
+  auto document = schemacpp::decode<ConversationDocument>(*root);
   if (!document) {
     return std::unexpected(invalid_document(document.error()));
   }

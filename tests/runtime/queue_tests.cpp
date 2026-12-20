@@ -62,13 +62,17 @@ TEST_CASE("payload accounting reports the turn and bytes of every event kind") {
               .message = "message",
               .provider_detail = "detail",
               .provider_request_id = "request",
+              .issues = {{.kind = schemacpp::IssueKind::unknown_member,
+                          .path = {std::string{"obj"}},
+                          .reason = "unknown",
+                          .unknown_key = "extra"}},
           },
   }};
   const scry::detail::WorkerEvent cancelled{
       scry::detail::CancelledEvent{.turn_id = turn_id}};
   CHECK(scry::detail::event_turn_id(text) == turn_id);
   CHECK(scry::detail::event_payload_bytes(text) == 4);
-  CHECK(scry::detail::event_payload_bytes(error) == 20);
+  CHECK(scry::detail::event_payload_bytes(error) == 20 + 3 + 7 + 5);
   CHECK(scry::detail::event_payload_bytes(cancelled) == 0);
 }
 

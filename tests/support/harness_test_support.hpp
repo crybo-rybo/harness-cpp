@@ -57,8 +57,8 @@ using scry::testing::ScriptedServer;
 
 [[nodiscard]] inline scry::ToolHandler static_handler(std::string result) {
   return
-      [result = std::move(result)](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        return scrydantic::Json{.text = result};
+      [result = std::move(result)](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+        return schemacpp::Json{.text = result};
       };
 }
 

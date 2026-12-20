@@ -5,12 +5,12 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <schemacpp/json.hpp>
 #include <scry/error.hpp>
 #include <scry/message.hpp>
 #include <scry/tool.hpp>
 #include <scry/turn_id.hpp>
 #include <scry/unique_function.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -59,9 +59,9 @@ struct ToolCall {
   /// Registered tool name.
   std::string name{};
   /// Canonical JSON object passed to the tool handler.
-  scrydantic::Json arguments{};
+  schemacpp::Json arguments{};
   /// Canonical JSON result returned to the model for this call.
-  scrydantic::Json result{};
+  schemacpp::Json result{};
   /// True when the result is a tool error: the handler returned an error, threw,
   /// returned invalid JSON, the model requested an unknown tool, or the call was
   /// refused before its handler ran.
@@ -120,7 +120,7 @@ struct Completion {
   /// JSON object the model passed to the response tool. Empty for a turn sent
   /// without one. When engaged, finish_reason is completed and `text` holds only
   /// the prose the final response carried beside the answer, which may be empty.
-  std::optional<scrydantic::Json> structured{};
+  std::optional<schemacpp::Json> structured{};
   /// Calls the model made to the response tool across the turn, the accepted one
   /// included. Rejected attempts, whether their answer failed validation or the
   /// call was not made on its own, use tool rounds but are absent from committed
@@ -137,7 +137,7 @@ template <typename Answer> struct Answered {
   /// The decoded answer.
   Answer value;
   /// The turn's completion; `completion.structured` holds the JSON `value` was
-  /// decoded from, as the model sent it. Under coercing scrydantic::DecodeOptions it
+  /// decoded from, as the model sent it. Under coercing schemacpp::DecodeOptions it
   /// can hold a string where `value` holds a number, boolean, array, or object.
   Completion completion{};
 };
@@ -150,7 +150,7 @@ template <typename Answer> struct Answered {
 /// continues, so the model can correct itself. An error without a model_message,
 /// or a validator that throws, gives the model the fixed text a failing tool
 /// handler gives it.
-using AnswerValidator = UniqueFunction<Status(const scrydantic::Json&)>;
+using AnswerValidator = UniqueFunction<Status(const schemacpp::Json&)>;
 
 /// Asks a turn to end with a structured answer instead of free text.
 ///
@@ -169,7 +169,7 @@ struct ResponseFormat {
   std::string description{};
   /// JSON Schema object describing the answer, sent as the response tool's input
   /// schema.
-  scrydantic::Json schema{};
+  schemacpp::Json schema{};
   /// Optional check of each candidate answer on the host thread. Empty accepts
   /// any JSON object, since Scry does not implement general JSON Schema
   /// validation.
@@ -214,7 +214,7 @@ struct ToolRequest {
   /// Identity of the call, the same values its handler and observation carry.
   ToolCallContext context{};
   /// Canonical JSON object the handler would receive.
-  const scrydantic::Json& arguments;
+  const schemacpp::Json& arguments;
 };
 
 /// Refusal of a tool call, returned from on_tool_request.
@@ -296,7 +296,7 @@ struct TurnCallbacks {
 /// answer beside its Completion, as Harness::ask<Answer>() returns it. The value
 /// is the one the turn's validator accepted, so the host does not decode
 /// Completion::structured itself, and the validators of `Answer`
-/// (scrydantic::check and scrydantic::validator) do not run a second time after
+/// (schemacpp::check and schemacpp::validator) do not run a second time after
 /// the turn has committed.
 ///
 /// @tparam Answer The reflected answer aggregate the turn was asked for.

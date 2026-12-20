@@ -2,8 +2,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <optional>
+#include <schemacpp/codec.hpp>
 #include <scry/scry.hpp>
-#include <scrydantic/codec.hpp>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -95,9 +95,9 @@ TEST_CASE("a handler refusal reaches the model in the OpenAI tool message") {
       });
   REQUIRE(fixture.harness.tools().add<MoveArguments>(
       {.name = "move", .description = "Move the player one square"},
-      [](MoveArguments) -> scrydantic::Result<MoveResult> {
-        return scrydantic::fail("a wall blocks the way north",
-                                "secret application message");
+      [](MoveArguments) -> schemacpp::Result<MoveResult> {
+        return schemacpp::fail("a wall blocks the way north",
+                               "secret application message");
       }));
 
   REQUIRE(fixture.harness.send_and_wait(fixture.conversation, "Move north."));
@@ -124,10 +124,10 @@ TEST_CASE("OpenAI-compatible config drives a fragmented transactional tool round
   std::string arguments;
   std::thread::id handler_thread;
   REQUIRE(harness.tools().add_dynamic(
-      lookup_tool(), [&](scrydantic::Json value) -> scry::Result<scrydantic::Json> {
+      lookup_tool(), [&](schemacpp::Json value) -> scry::Result<schemacpp::Json> {
         arguments = std::move(value.text);
         handler_thread = std::this_thread::get_id();
-        return scrydantic::Json{.text = R"({"forecast":"sunny"})"};
+        return schemacpp::Json{.text = R"({"forecast":"sunny"})"};
       }));
   auto conversation = scry::Conversation::create(
       {.system_prompt = "Use the lookup tool before answering."});

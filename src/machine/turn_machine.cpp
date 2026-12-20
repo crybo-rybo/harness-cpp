@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <ranges>
-#include <scrydantic/json.hpp>
+#include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,9 +16,9 @@ namespace {
 
 // The deepest tool-call arguments Scry accepts. An Anthropic request holds them
 // five levels down (body, messages, message, content, block), and so does a
-// conversation document, and Scrydantic bounds the nesting of the whole text of
+// conversation document, and schemacpp bounds the nesting of the whole text of
 // either.
-constexpr std::size_t max_tool_argument_depth = scrydantic::max_json_depth - 5;
+constexpr std::size_t max_tool_argument_depth = schemacpp::max_json_depth - 5;
 
 // A negative delay counts as zero. The clock's period is usually far finer than
 // a millisecond, so converting the delay to it overflows long before the
@@ -62,8 +62,11 @@ saturating_deadline(const MachineTimePoint started,
         Error{.category = ErrorCategory::protocol,
               .message = "tool-call IDs must be unique within a turn"});
   }
+  // Canonicalization collapses repeated names. Reject ambiguity before a
+  // tool, answer validator or approval callback can see the surviving value.
   auto arguments = parse_json_object(call.arguments.text, ErrorCategory::protocol,
-                                     "tool-call arguments must be a JSON object");
+                                     "tool-call arguments must be a JSON object",
+                                     {.reject_duplicate_keys = true});
   if (!arguments) {
     return std::unexpected(std::move(arguments.error()));
   }

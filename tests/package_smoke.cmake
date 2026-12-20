@@ -1,4 +1,4 @@
-# Exercise the installed Scry and Scrydantic packages without any source includes.
+# Exercise the installed Scry and schemacpp packages without any source includes.
 function(run)
   execute_process(
     COMMAND ${ARGV}
@@ -21,7 +21,7 @@ file(
 )
 set(dependency_dir_flag "")
 if(DEPENDENCY_DIR)
-  set(dependency_dir_flag "-Dscrydantic_DIR=${DEPENDENCY_DIR}")
+  set(dependency_dir_flag "-Dschemacpp_DIR=${DEPENDENCY_DIR}")
 endif()
 run("${CMAKE_COMMAND}" --install "${SCRY_BINARY_DIR}" --prefix "${prefix}" --config "${CONFIG}")
 
@@ -35,12 +35,12 @@ run(
 run("${CMAKE_COMMAND}" --build "${work_dir}/consumer")
 run("${CMAKE_CTEST_COMMAND}" --test-dir "${work_dir}/consumer" --output-on-failure)
 
-# Reconfigure Scry against an installed Scrydantic with fetching disabled. This
+# Reconfigure Scry against an installed schemacpp with fetching disabled. This
 # also checks that scryConfig's dependency version does not rely on FetchContent.
 run(
   "${CMAKE_COMMAND}" -S "${SCRY_SOURCE_DIR}" -B "${work_dir}/installed-dependency"
   -G Ninja -C "${work_dir}/dependency-paths.cmake"
   "-DCMAKE_CXX_COMPILER=${CXX_COMPILER}" ${dependency_dir_flag}
-  -DSCRY_FETCH_SCRYDANTIC=OFF -DSCRY_BUILD_TESTS=OFF -DSCRY_BUILD_EXAMPLES=OFF
+  -DSCRY_FETCH_SCHEMACPP=OFF -DSCRY_BUILD_TESTS=OFF -DSCRY_BUILD_EXAMPLES=OFF
   "-DSCRY_BUILD_TESTING_SUPPORT=${TESTING_SUPPORT}"
 )

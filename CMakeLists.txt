@@ -61,7 +61,7 @@ set_property(
 )
 
 # The public API uses C++26 reflection (P2996), which only GCC 16+ compiles.
-# Scrydantic requires GCC 16.2: 16.1 has reflection bugs that 16.2 fixes, and
+# schemacpp requires GCC 16.2: 16.1 has reflection bugs that 16.2 fixes, and
 # 16.0.x versions are development snapshots.
 if(
   NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
@@ -75,15 +75,15 @@ if(SCRY_BUILD_TESTS)
   include(CTest)
 endif()
 
-include(cmake/Scrydantic.cmake)
+include(cmake/SchemaCpp.cmake)
 
 # scripts/lint.sh lints the kernel against the dependency headers that this build
-# uses, whether Scrydantic was fetched, installed, or supplied by a parent project.
+# uses, whether schemacpp was fetched, installed, or supplied by a parent project.
 if(PROJECT_IS_TOP_LEVEL)
   file(
     GENERATE
-    OUTPUT "${PROJECT_BINARY_DIR}/scrydantic-json-includes.txt"
-    CONTENT "$<JOIN:$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:scrydantic::json,INTERFACE_INCLUDE_DIRECTORIES>>,\n>\n"
+    OUTPUT "${PROJECT_BINARY_DIR}/schemacpp-json-includes.txt"
+    CONTENT "$<JOIN:$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:schemacpp::json,INTERFACE_INCLUDE_DIRECTORIES>>,\n>\n"
   )
 endif()
 
@@ -115,12 +115,12 @@ if(SCRY_SANITIZER_FLAGS)
 endif()
 
 # The kernel is the reflection-free layer under the library: Scry's JSON text
-# helpers over Scrydantic's JSON core, the SSE parser, retry delay arithmetic,
+# helpers over schemacpp's JSON core, the SSE parser, retry delay arithmetic,
 # and the transport seam with its libcurl implementation, which is everything
-# that parses untrusted bytes apart from Scrydantic's JSON core. It is compiled as
+# that parses untrusted bytes apart from schemacpp's JSON core. It is compiled as
 # C++23 without -freflection, so plain clang-tidy can analyze it
-# (scripts/lint.sh). It never links scry or scrydantic::scrydantic, so their
-# PUBLIC C++26 and -freflection cannot reach it; it links only Scrydantic's C++23
+# (scripts/lint.sh). It never links scry or schemacpp::schemacpp, so their
+# PUBLIC C++26 and -freflection cannot reach it; it links only schemacpp's C++23
 # JSON core. src/kernel/kernel.hpp states the include boundary.
 add_library(
   scry_kernel
@@ -155,7 +155,7 @@ target_include_directories(
 # through $<TARGET_OBJECTS:...> instead and declares those dependencies itself.
 target_link_libraries(
   scry_kernel
-  PUBLIC scrydantic::json CURL::libcurl Threads::Threads
+  PUBLIC schemacpp::json CURL::libcurl Threads::Threads
   PRIVATE scry_project_options
 )
 
@@ -201,7 +201,7 @@ target_include_directories(
 )
 target_link_libraries(
   scry
-  PUBLIC scrydantic::scrydantic
+  PUBLIC schemacpp::schemacpp
   PRIVATE
     CURL::libcurl
     Threads::Threads

@@ -200,7 +200,7 @@ TEST_CASE("a tool round starts without the response's empty text block") {
   const auto issued = machine.on_tool_result(
       {
           .tool_call_id = "call-1",
-          .result = scrydantic::Json{.text = R"({"ok":true})"},
+          .result = schemacpp::Json{.text = R"({"ok":true})"},
       },
       at(1ms));
   static_cast<void>(expect_action<IssueModelRequest>(issued));

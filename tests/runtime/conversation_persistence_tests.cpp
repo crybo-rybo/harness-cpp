@@ -1,8 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
+#include <schemacpp/json.hpp>
 #include <scry/conversation.hpp>
 #include <scry/error.hpp>
 #include <scry/message.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -21,7 +21,7 @@ namespace {
 
 void require_invalid_document(const std::string_view input) {
   auto conversation =
-      scry::Conversation::from_json(scrydantic::Json{.text = std::string{input}});
+      scry::Conversation::from_json(schemacpp::Json{.text = std::string{input}});
   REQUIRE_FALSE(conversation);
   CHECK(conversation.error().category == scry::ErrorCategory::invalid_config);
 }
@@ -234,7 +234,7 @@ TEST_CASE("Conversation::from_json reports which part of the document it rejecte
   for (const auto& [input, message] : cases) {
     CAPTURE(input);
     const auto conversation =
-        scry::Conversation::from_json(scrydantic::Json{.text = input});
+        scry::Conversation::from_json(schemacpp::Json{.text = input});
     REQUIRE_FALSE(conversation);
     CHECK(conversation.error().category == scry::ErrorCategory::invalid_config);
     CHECK(conversation.error().message == message);
@@ -265,7 +265,7 @@ TEST_CASE("Conversation::from_json rejects a document truncated after a token") 
   // that stops inside a container must never read as a whole document.
   const auto complete =
       document(R"([{"role":"user","content":[{"type":"text","text":"hi"}]}])");
-  REQUIRE(scry::Conversation::from_json(scrydantic::Json{.text = complete}));
+  REQUIRE(scry::Conversation::from_json(schemacpp::Json{.text = complete}));
 
   require_invalid_document(complete.substr(0, complete.size() - 1));
   require_invalid_document(R"({"messages":[],"system_prompt":"","version":1)");
@@ -307,7 +307,7 @@ TEST_CASE("restored tool-call argument keys holding control characters re-encode
   // rather than raw. A document the parser accepts must re-encode, and the
   // encoding must be a fixed point.
   const auto round_trips = [](const std::string& text) {
-    auto restored = scry::Conversation::from_json(scrydantic::Json{.text = text});
+    auto restored = scry::Conversation::from_json(schemacpp::Json{.text = text});
     REQUIRE(restored);
     auto encoded = restored->to_json();
     REQUIRE(encoded);

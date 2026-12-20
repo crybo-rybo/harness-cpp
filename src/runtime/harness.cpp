@@ -18,8 +18,8 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <schemacpp/codec.hpp>
 #include <scry/harness.hpp>
-#include <scrydantic/codec.hpp>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -170,7 +170,7 @@ public:
     // encoded. UTF-8 is all that encoding a string checks. It escapes a copy of the
     // text, which can be several times its size, so it runs only once the admission
     // checks above have bounded that size.
-    if (!scrydantic::encode(text)) {
+    if (!schemacpp::encode(text)) {
       return std::unexpected(detail::make_error(ErrorCategory::invalid_argument,
                                                 "user message must be valid UTF-8"));
     }

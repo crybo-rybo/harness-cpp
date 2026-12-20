@@ -40,7 +40,7 @@ using namespace scry::test_fixtures;
                               .id = "call-weather",
                               .name = "weather",
                               .arguments =
-                                  scrydantic::Json{.text = R"({"city":"Paris"})"},
+                                  schemacpp::Json{.text = R"({"city":"Paris"})"},
                           },
                       },
               },
@@ -51,12 +51,12 @@ using namespace scry::test_fixtures;
                           ToolResultBlock{
                               .tool_call_id = "call-weather",
                               .result =
-                                  scrydantic::Json{.text = R"({"temperature":21})"},
+                                  schemacpp::Json{.text = R"({"temperature":21})"},
                           },
                           ToolResultBlock{
                               .tool_call_id = "call-other",
                               .result =
-                                  scrydantic::Json{.text = R"({"error":"closed"})"},
+                                  schemacpp::Json{.text = R"({"error":"closed"})"},
                               .is_error = true,
                           },
                       },
@@ -68,8 +68,8 @@ using namespace scry::test_fixtures;
                   .name = "weather",
                   .description = "Get weather",
                   .input_schema =
-                      scrydantic::Json{.text =
-                                           R"({"type":"object","required":["city"]})"},
+                      schemacpp::Json{.text =
+                                          R"({"type":"object","required":["city"]})"},
               },
           }),
       .sampling =
@@ -183,7 +183,7 @@ TEST_CASE("OpenAI request preserves assistant text-only and tool-only shapes") {
               .content = {ToolCallBlock{
                   .id = "call",
                   .name = "lookup",
-                  .arguments = scrydantic::Json{.text = "{}"},
+                  .arguments = schemacpp::Json{.text = "{}"},
               }}},
   };
   model_request.tools.reset();
@@ -213,19 +213,19 @@ TEST_CASE("OpenAI request rejects malformed tool boundary fields") {
   require_invalid_request(openai_config(), invalid);
 
   invalid = request();
-  invalid.messages[1].content = {ToolResultBlock{
-      .tool_call_id = "call", .result = scrydantic::Json{.text = "{}"}}};
+  invalid.messages[1].content = {
+      ToolResultBlock{.tool_call_id = "call", .result = schemacpp::Json{.text = "{}"}}};
   require_invalid_request(openai_config(), invalid);
 
   invalid = request();
-  invalid.messages.front().content.push_back(ToolResultBlock{
-      .tool_call_id = "call", .result = scrydantic::Json{.text = "{}"}});
+  invalid.messages.front().content.push_back(
+      ToolResultBlock{.tool_call_id = "call", .result = schemacpp::Json{.text = "{}"}});
   require_invalid_request(openai_config(), invalid);
 
   invalid = request();
   invalid.messages.front().content = {
       TextBlock{},
-      ToolResultBlock{.tool_call_id = "call", .result = scrydantic::Json{.text = "{}"}},
+      ToolResultBlock{.tool_call_id = "call", .result = schemacpp::Json{.text = "{}"}},
   };
   require_invalid_request(openai_config(), invalid);
 

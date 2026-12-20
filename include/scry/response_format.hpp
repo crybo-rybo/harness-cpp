@@ -2,12 +2,12 @@
 
 #include <memory>
 #include <optional>
+#include <schemacpp/codec.hpp>
+#include <schemacpp/decode_options.hpp>
+#include <schemacpp/diagnostics.hpp>
+#include <schemacpp/json.hpp>
 #include <scry/error.hpp>
 #include <scry/events.hpp>
-#include <scrydantic/codec.hpp>
-#include <scrydantic/decode_options.hpp>
-#include <scrydantic/diagnostics.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -17,9 +17,9 @@ namespace scry {
 namespace detail {
 
 /// Reports a decode failure of a typed answer as Scry reports a rejected answer:
-/// ErrorCategory::invalid_argument, with Scrydantic's host and model texts and
+/// ErrorCategory::invalid_argument, with schemacpp's host and model texts and
 /// its structured issues.
-[[nodiscard]] inline Error answer_error(scrydantic::Error error) {
+[[nodiscard]] inline Error answer_error(schemacpp::Error error) {
   auto reported = tool_error(std::move(error));
   reported.category = ErrorCategory::invalid_argument;
   return reported;
@@ -31,12 +31,12 @@ namespace detail {
 /// `Answer`.
 ///
 /// The response tool is named `respond` and carries Scry's default description,
-/// its input schema is scrydantic::input_schema_v<Answer>, and its validator
-/// decodes each candidate answer with scrydantic::decode<Answer>() under
+/// its input schema is schemacpp::input_schema_v<Answer, Mode>, and its validator
+/// decodes each candidate answer with schemacpp::decode<Answer>() under
 /// `options` (strict by default; `options` never changes the generated schema). A
 /// rejected answer is an ErrorCategory::invalid_argument error whose
 /// model_message names each JSON path at fault and what the schema, a constraint,
-/// or a validator (scrydantic::check or scrydantic::validator) required there,
+/// or a validator (schemacpp::check or schemacpp::validator) required there,
 /// exactly as a reflected tool-argument failure does, so the model can correct
 /// itself. Its `issues` list
 /// the same problems as data. Harness::send<Answer>() and Harness::ask<Answer>() use
@@ -46,42 +46,43 @@ namespace detail {
 /// decode with the same options.
 ///
 /// The template is unconstrained so that a rejected type fails with a diagnostic
-/// naming the offending member and the reason; scrydantic::ToolArguments is the
+/// naming the offending member and the reason; schemacpp::ToolArguments is the
 /// SFINAE-friendly form of the same check.
 /// @tparam Answer Complete reflected answer aggregate satisfying
-/// scrydantic::ToolArguments, since a provider's tool input is always a JSON
+/// schemacpp::ToolArguments, since a provider's tool input is always a JSON
 /// object.
+/// @tparam Mode Use compact to share repeated object schemas in local $defs.
 /// @param options What answer decoding accepts beyond strict rules; strict by
 /// default. Does not change the generated schema.
 /// @return The response format.
-template <typename Answer>
-[[nodiscard]] ResponseFormat response_format(scrydantic::DecodeOptions options = {});
+template <typename Answer, schemacpp::SchemaMode Mode = schemacpp::SchemaMode::standard>
+[[nodiscard]] ResponseFormat response_format(schemacpp::DecodeOptions options = {});
 
 namespace detail {
 
 /// The answer a typed turn's validator accepted, beside the JSON it was decoded
 /// from. Harness::ask<Answer>() and Harness::send<Answer>() report it rather than
 /// decoding the answer again: a second decode would run the Answer's
-/// scrydantic::check and scrydantic::validator checks a second time, and one that
+/// schemacpp::check and schemacpp::validator checks a second time, and one that
 /// reads host state could refuse an answer the turn has already committed.
 template <typename Answer> struct AcceptedAnswer {
-  scrydantic::Json json;
+  schemacpp::Json json;
   Answer value;
 };
 
 /// response_format<Answer>(), keeping each answer its validator accepts in
 /// `accepted` when that is not null. The validator runs on the host thread that
 /// pumps the turn, so the slot needs no lock.
-template <typename Answer>
+template <typename Answer, schemacpp::SchemaMode Mode>
 [[nodiscard]] ResponseFormat
 keeping_response_format(std::shared_ptr<std::optional<AcceptedAnswer<Answer>>> accepted,
-                        scrydantic::DecodeOptions options = {}) {
+                        schemacpp::DecodeOptions options = {}) {
   return ResponseFormat{
       .schema =
-          scrydantic::Json{.text = std::string{scrydantic::input_schema_v<Answer>}},
+          schemacpp::Json{.text = std::string{schemacpp::input_schema_v<Answer, Mode>}},
       .validate = [accepted = std::move(accepted),
-                   options](const scrydantic::Json& answer) -> Status {
-        auto decoded = scrydantic::decode<Answer>(answer, options);
+                   options](const schemacpp::Json& answer) -> Status {
+        auto decoded = schemacpp::decode<Answer>(answer, options);
         if (!decoded) {
           return std::unexpected(answer_error(std::move(decoded.error())));
         }
@@ -103,7 +104,7 @@ keeping_response_format(std::shared_ptr<std::optional<AcceptedAnswer<Answer>>> a
 template <typename Answer>
 [[nodiscard]] Result<Answered<Answer>>
 answered(Result<Completion> completion, std::optional<AcceptedAnswer<Answer>>& accepted,
-         scrydantic::DecodeOptions options = {}) {
+         schemacpp::DecodeOptions options = {}) {
   if (!completion) {
     return std::unexpected(std::move(completion.error()));
   }
@@ -119,7 +120,7 @@ answered(Result<Completion> completion, std::optional<AcceptedAnswer<Answer>>& a
         .completion = std::move(*completion),
     };
   }
-  auto value = scrydantic::decode<Answer>(*completion->structured, options);
+  auto value = schemacpp::decode<Answer>(*completion->structured, options);
   if (!value) {
     return std::unexpected(answer_error(std::move(value.error())));
   }
@@ -131,14 +132,14 @@ answered(Result<Completion> completion, std::optional<AcceptedAnswer<Answer>>& a
 
 } // namespace detail
 
-template <typename Answer>
-ResponseFormat response_format(scrydantic::DecodeOptions options) {
-  constexpr std::string_view problem = scrydantic::tool_arguments_diagnostic<Answer>();
+template <typename Answer, schemacpp::SchemaMode Mode>
+ResponseFormat response_format(schemacpp::DecodeOptions options) {
+  constexpr std::string_view problem = schemacpp::tool_arguments_diagnostic<Answer>();
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
     return {};
   } else {
-    return detail::keeping_response_format<Answer>(nullptr, options);
+    return detail::keeping_response_format<Answer, Mode>(nullptr, options);
   }
 }
 

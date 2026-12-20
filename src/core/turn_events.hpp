@@ -7,9 +7,9 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <schemacpp/json.hpp>
 #include <scry/error.hpp>
 #include <scry/turn_id.hpp>
-#include <scrydantic/json.hpp>
 #include <string>
 #include <variant>
 #include <vector>
@@ -74,7 +74,7 @@ struct CompletionEvent {
   bool answered{false};
   std::uint32_t answer_attempt_count{};
   std::string text{};
-  std::optional<scrydantic::Json> structured{};
+  std::optional<schemacpp::Json> structured{};
 };
 
 struct ErrorEvent {

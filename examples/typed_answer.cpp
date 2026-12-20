@@ -5,8 +5,8 @@
 #include <string>
 
 struct Verdict {
-  [[= scrydantic::description{"Is the claim true?"}]] bool supported{};
-  [[= scrydantic::description{"One sentence explaining why"}]] std::string reason{};
+  [[= schemacpp::description{"Is the claim true?"}]] bool supported{};
+  [[= schemacpp::description{"One sentence explaining why"}]] std::string reason{};
 };
 
 int main() {

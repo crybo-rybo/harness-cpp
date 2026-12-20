@@ -1,13 +1,13 @@
 #include <scry/tool_registry.hpp>
 
 namespace lamp_tools {
-[[= scrydantic::tool{"Toggle the lamp"}]] inline bool toggle() { return true; }
+[[= schemacpp::tool{"Toggle the lamp"}]] inline bool toggle() { return true; }
 } // namespace lamp_tools
 
 // Bound tools hold move-only handlers, so the registry adopts a batch only as an
 // rvalue rather than failing to copy it.
 void register_tools(scry::ToolRegistry& registry) {
-  auto tools = scrydantic::bind<^^lamp_tools>();
+  auto tools = schemacpp::bind<^^lamp_tools>();
   const auto status = registry.add(tools);
   (void)status;
 }

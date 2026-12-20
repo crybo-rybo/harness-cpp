@@ -4,7 +4,7 @@
 
 #include "kernel/error.hpp"
 
-#include <scrydantic/json.hpp>
+#include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -17,18 +17,19 @@ namespace {
 [[nodiscard]] Error json_text_error(const std::string_view input,
                                     const ErrorCategory category,
                                     const std::string_view failure_message) {
-  std::string message{failure_message};
-  if (const auto view = scrydantic::JsonView::parse(input); !view) {
-    message.append(": ").append(view.error().message);
+  auto error = make_error(category, std::string{failure_message});
+  if (const auto view = schemacpp::JsonView::parse(input); !view) {
+    error.message.append(": ").append(view.error().message);
+    error.json_location = view.error().location;
   }
-  return make_error(category, std::move(message));
+  return error;
 }
 
 } // namespace
 
 Status validate_json(const std::string_view input, const ErrorCategory category,
                      const std::string_view failure_message) {
-  if (!scrydantic::is_valid_json(input)) {
+  if (!schemacpp::is_valid_json(input)) {
     return std::unexpected(json_text_error(input, category, failure_message));
   }
   return {};
@@ -37,7 +38,7 @@ Status validate_json(const std::string_view input, const ErrorCategory category,
 Status validate_json_object(const std::string_view input, const ErrorCategory category,
                             const std::string_view failure_message) {
   // A valid document starts, after whitespace, with its root's first byte.
-  if (!scrydantic::is_valid_json(input) || !json_root_is_object(input)) {
+  if (!schemacpp::is_valid_json(input) || !json_root_is_object(input)) {
     return std::unexpected(json_text_error(input, category, failure_message));
   }
   return {};
@@ -48,47 +49,57 @@ bool json_root_is_object(const std::string_view text) noexcept {
   return first != std::string_view::npos && text[first] == '{';
 }
 
-Result<scrydantic::JsonView> parse_json_object(const std::string_view text,
-                                               const ErrorCategory category,
-                                               const std::string_view failure_message) {
-  auto view = scrydantic::JsonView::parse(text);
+Result<schemacpp::JsonView>
+parse_json_object(const std::string_view text, const ErrorCategory category,
+                  const std::string_view failure_message,
+                  const schemacpp::JsonParseOptions options) {
+  auto view = schemacpp::JsonView::parse(text, options);
   if (!view) {
-    return std::unexpected(make_error(category, std::string{failure_message} + ": " +
-                                                    view.error().message));
+    // The duplicate-key diagnostic quotes the key. A syntax-only scan on the
+    // failure path distinguishes it without inspecting the diagnostic text.
+    auto error = make_error(category, std::string{failure_message});
+    error.json_location = view.error().location;
+    const bool duplicate =
+        options.reject_duplicate_keys && schemacpp::is_valid_json(text);
+    error.message.append(": ").append(duplicate ? "duplicate object key"
+                                                : view.error().message);
+    return std::unexpected(std::move(error));
   }
-  if (view->kind() != scrydantic::JsonKind::object) {
+  if (!view->is_object()) {
     return std::unexpected(make_error(category, std::string{failure_message}));
   }
   return std::move(*view);
 }
 
-Result<scrydantic::Json> canonicalize_json(const scrydantic::Json& json,
-                                           const ErrorCategory category,
-                                           const std::string_view failure_message) {
-  const auto view = scrydantic::JsonView::parse(json);
+Result<schemacpp::Json> canonicalize_json(const schemacpp::Json& json,
+                                          const ErrorCategory category,
+                                          const std::string_view failure_message) {
+  const auto view = schemacpp::JsonView::parse(json);
   if (!view) {
-    return std::unexpected(make_error(category, std::string{failure_message} + ": " +
-                                                    view.error().message));
+    auto error = make_error(category,
+                            std::string{failure_message} + ": " + view.error().message);
+    error.json_location = view.error().location;
+    return std::unexpected(std::move(error));
   }
   return view->to_json();
 }
 
-Result<scrydantic::Json>
-canonicalize_json_object(const scrydantic::Json& json, const ErrorCategory category,
+Result<schemacpp::Json>
+canonicalize_json_object(const schemacpp::Json& json, const ErrorCategory category,
                          const std::string_view failure_message) {
   return parse_json_object(json.text, category, failure_message)
-      .transform([](const scrydantic::JsonView& view) { return view.to_json(); });
+      .transform([](const schemacpp::JsonView& view) { return view.to_json(); });
 }
 
-scrydantic::Json make_json_error_object(const std::string_view message) {
+schemacpp::Json make_json_error_object(const std::string_view message) {
   std::string text{"{\"error\":"};
-  text.append(scrydantic::escape_json_string(message));
+  text.append(schemacpp::escape_json_string(message));
   text.push_back('}');
-  return scrydantic::Json{.text = std::move(text)};
+  return schemacpp::Json{.text = std::move(text)};
 }
 
-scrydantic::Json canonical_json_number(const double value) {
-  return scrydantic::Json{.text = scrydantic::format_json_number(value)};
+schemacpp::Json canonical_json_number(const double value) {
+  return schemacpp::Json{.text = schemacpp::format_json_number(value)};
 }
 
 } // namespace scry::detail

@@ -50,18 +50,18 @@ const std::string final_stream =
 
 // The ordinal tools, reflected with a constraint and with a validator.
 struct BoundedOrdinal {
-  [[= scrydantic::range{.max = 0}]] std::int32_t ordinal;
+  [[= schemacpp::range{.max = 0}]] std::int32_t ordinal;
 };
 
-[[nodiscard]] scrydantic::Status odd_ordinal(const std::int32_t& ordinal) {
+[[nodiscard]] schemacpp::Status odd_ordinal(const std::int32_t& ordinal) {
   if (ordinal % 2 != 0) {
     return {};
   }
-  return scrydantic::fail("must be odd", "even ordinals are reserved");
+  return schemacpp::fail("must be odd", "even ordinals are reserved");
 }
 
 struct CheckedOrdinal {
-  [[= scrydantic::check<&odd_ordinal>]] std::int32_t ordinal;
+  [[= schemacpp::check<&odd_ordinal>]] std::int32_t ordinal;
 };
 
 [[nodiscard]] std::size_t count_occurrences(const std::string& text,
@@ -110,7 +110,7 @@ TEST_CASE("two-tool turn snapshots tools, resends results, and commits atomicall
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("first_tool"),
       [&](const scry::ToolCallContext& context,
-          scrydantic::Json arguments) -> scry::Result<scrydantic::Json> {
+          schemacpp::Json arguments) -> scry::Result<schemacpp::Json> {
         timeline.emplace_back("handler:first");
         callback_threads.push_back(std::this_thread::get_id());
         first_arguments = std::move(arguments.text);
@@ -125,15 +125,15 @@ TEST_CASE("two-tool turn snapshots tools, resends results, and commits atomicall
         reentrant_registration_succeeded = static_cast<bool>(
             harness.tools().add_dynamic(ordinal_tool_definition("reentrant_tool"),
                                         static_handler(R"({"handled":"reentrant"})")));
-        return scrydantic::Json{.text = R"({"handled":"first"})"};
+        return schemacpp::Json{.text = R"({"handled":"first"})"};
       }));
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("second_tool"),
-      [&](scrydantic::Json arguments) -> scry::Result<scrydantic::Json> {
+      [&](schemacpp::Json arguments) -> scry::Result<schemacpp::Json> {
         timeline.emplace_back("handler:second");
         callback_threads.push_back(std::this_thread::get_id());
         second_arguments = std::move(arguments.text);
-        return scrydantic::Json{.text = R"({"handled":"second"})"};
+        return schemacpp::Json{.text = R"({"handled":"second"})"};
       }));
 
   std::optional<scry::Completion> completion;
@@ -255,14 +255,14 @@ TEST_CASE("a failing tool handler reaches the observer as an error result") {
   auto& harness = fixture.harness;
   auto& conversation = fixture.conversation;
 
-  REQUIRE(harness.tools().add_dynamic(
-      ordinal_tool_definition("first_tool"),
-      [](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        return std::unexpected(scry::Error{
-            .category = scry::ErrorCategory::tool,
-            .message = "handler said no",
-        });
-      }));
+  REQUIRE(
+      harness.tools().add_dynamic(ordinal_tool_definition("first_tool"),
+                                  [](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+                                    return std::unexpected(scry::Error{
+                                        .category = scry::ErrorCategory::tool,
+                                        .message = "handler said no",
+                                    });
+                                  }));
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition("second_tool"),
                                       static_handler(R"({"handled":"second"})")));
 
@@ -338,17 +338,18 @@ TEST_CASE("constraint and validator rejections reach the observer as issues") {
     CHECK(call.is_error);
     REQUIRE(call.error);
     CHECK(call.error->category == scry::ErrorCategory::tool);
+    CHECK(call.error->tool_stage == schemacpp::ErrorStage::arguments);
+    CHECK_FALSE(call.error->issues_truncated);
     REQUIRE(call.error->issues.size() == 1);
     CHECK(call.error->issues[0].path ==
-          std::vector<scrydantic::PathSegment>{std::string{"ordinal"}});
+          std::vector<schemacpp::PathSegment>{std::string{"ordinal"}});
   }
   CHECK(observed[0].result.text == R"({"error":"$.ordinal must be at most 0"})");
-  CHECK(observed[0].error->issues[0].kind ==
-        scrydantic::IssueKind::violated_constraint);
+  CHECK(observed[0].error->issues[0].kind == schemacpp::IssueKind::violated_constraint);
   CHECK(observed[0].error->issues[0].reason == "must be at most 0");
   // A validator's host text goes to the observer only; the model reads its own.
   CHECK(observed[1].result.text == R"({"error":"$.ordinal must be odd"})");
-  CHECK(observed[1].error->issues[0].kind == scrydantic::IssueKind::failed_check);
+  CHECK(observed[1].error->issues[0].kind == schemacpp::IssueKind::failed_check);
   CHECK(observed[1].error->message == "$.ordinal even ordinals are reserved");
 
   const auto requests = fixture.server.requests();
@@ -417,9 +418,9 @@ TEST_CASE("tool call batches fail atomically at the event queue boundary") {
   auto& conversation = fixture.conversation;
   std::size_t handler_calls = 0;
   const auto handler =
-      [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+      [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
     ++handler_calls;
-    return scrydantic::Json{.text = "{}"};
+    return schemacpp::Json{.text = "{}"};
   };
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition(first_name), handler));
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition(second_name), handler));
@@ -454,8 +455,8 @@ TEST_CASE("a tool result larger than the queue limit still completes when it fit
           .description = "Returns a result larger than the event queue limit",
           .input_schema = {.text = "{}"},
       },
-      [&large_result](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-        return scrydantic::Json{.text = large_result};
+      [&large_result](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+        return schemacpp::Json{.text = large_result};
       }));
 
   auto completion =
@@ -474,9 +475,9 @@ TEST_CASE("Harness destruction stops a worker awaiting an app-thread tool result
   auto& conversation = fixture.conversation;
   std::size_t handler_calls = 0;
   const auto handler =
-      [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+      [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
     ++handler_calls;
-    return scrydantic::Json{.text = "{}"};
+    return schemacpp::Json{.text = "{}"};
   };
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition("first_tool"), handler));
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition("second_tool"), handler));
@@ -526,10 +527,9 @@ TEST_CASE("a tool handler that disconnects suppresses its own observer") {
           .description = "Disconnects the turn from inside its own handler",
           .input_schema = {.text = R"({"type":"object"})"},
       },
-      [&turn,
-       &disconnect_reported](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+      [&turn, &disconnect_reported](schemacpp::Json) -> scry::Result<schemacpp::Json> {
         disconnect_reported = turn->disconnect();
-        return scrydantic::Json{.text = R"({"handled":true})"};
+        return schemacpp::Json{.text = R"({"handled":true})"};
       }));
 
   turn = unwrap(
@@ -568,15 +568,15 @@ TEST_CASE("the per-turn call limit counts across rounds and admits exactly its b
   std::size_t second_calls = 0;
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("first_tool"),
-      [&first_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+      [&first_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
         ++first_calls;
-        return scrydantic::Json{.text = R"({"handled":"first"})"};
+        return schemacpp::Json{.text = R"({"handled":"first"})"};
       }));
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("second_tool"),
-      [&second_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+      [&second_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
         ++second_calls;
-        return scrydantic::Json{.text = R"({"handled":"second"})"};
+        return schemacpp::Json{.text = R"({"handled":"second"})"};
       }));
 
   std::vector<bool> observed_errors;
@@ -690,9 +690,9 @@ TEST_CASE("an admission hook's refusal text reaches the model on the wire") {
                                       static_handler(R"({"handled":"first"})")));
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("second_tool"),
-      [&second_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+      [&second_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
         ++second_calls;
-        return scrydantic::Json{.text = R"({"handled":"second"})"};
+        return schemacpp::Json{.text = R"({"handled":"second"})"};
       }));
 
   // The "accept this result, then stop" pattern: a host flag the hook consults,
@@ -745,9 +745,9 @@ TEST_CASE("cancelling from the admission hook runs no handler and commits nothin
   std::size_t handler_calls = 0;
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("first_tool"),
-      [&handler_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+      [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
         ++handler_calls;
-        return scrydantic::Json{.text = R"({"handled":"first"})"};
+        return schemacpp::Json{.text = R"({"handled":"first"})"};
       }));
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition("second_tool"),
                                       static_handler(R"({"handled":"second"})")));
@@ -817,15 +817,15 @@ TEST_CASE("the soft round limit commits one round and keeps the history sendable
   std::size_t second_calls = 0;
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("first_tool"),
-      [&first_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+      [&first_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
         ++first_calls;
-        return scrydantic::Json{.text = R"({"handled":"first"})"};
+        return schemacpp::Json{.text = R"({"handled":"first"})"};
       }));
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("second_tool"),
-      [&second_calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
+      [&second_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
         ++second_calls;
-        return scrydantic::Json{.text = R"({"handled":"second"})"};
+        return schemacpp::Json{.text = R"({"handled":"second"})"};
       }));
 
   const auto completion = harness.send_and_wait(conversation, "Run the tool");
@@ -910,12 +910,11 @@ TEST_CASE("large dropped calls reach the host intact") {
 TEST_CASE("a Harness adopts a registry built before it and runs its handlers") {
   std::size_t calls = 0;
   scry::ToolRegistry tools;
-  REQUIRE(
-      tools.add_dynamic(ordinal_tool_definition("first_tool"),
-                        [&calls](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-                          ++calls;
-                          return scrydantic::Json{.text = R"({"handled":"first"})"};
-                        }));
+  REQUIRE(tools.add_dynamic(ordinal_tool_definition("first_tool"),
+                            [&calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+                              ++calls;
+                              return schemacpp::Json{.text = R"({"handled":"first"})"};
+                            }));
 
   auto server = start_server();
   server.enqueue(scripted_response(anthropic_tool_stream({

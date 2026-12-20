@@ -9,9 +9,9 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <scrydantic/annotations.hpp>
-#include <scrydantic/codec.hpp>
-#include <scrydantic/json.hpp>
+#include <schemacpp/annotations.hpp>
+#include <schemacpp/codec.hpp>
+#include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -25,19 +25,19 @@ namespace {
 // Request wire types and encoding
 // ---------------------------------------------------------------------------
 
-struct[[= scrydantic::tag{"text"}]] AnthropicText {
+struct[[= schemacpp::tag{"text"}]] AnthropicText {
   std::string_view text;
 };
 
-struct[[= scrydantic::tag{"tool_use"}]] AnthropicToolUse {
+struct[[= schemacpp::tag{"tool_use"}]] AnthropicToolUse {
   std::string_view id;
   std::string_view name;
-  const scrydantic::Json& input;
+  const schemacpp::Json& input;
 };
 
 // `content` is a JSON string holding the result document, not the document
 // itself, which is why it is a string_view and `input` above is a Json.
-struct[[= scrydantic::tag{"tool_result"}]] AnthropicToolResult {
+struct[[= schemacpp::tag{"tool_result"}]] AnthropicToolResult {
   std::string_view tool_use_id;
   std::string_view content;
   bool is_error;
@@ -54,7 +54,7 @@ struct AnthropicMessage {
 struct AnthropicTool {
   std::string_view name;
   std::string_view description;
-  const scrydantic::Json& input_schema;
+  const schemacpp::Json& input_schema;
 };
 
 // `{"type":"any"}` requires the model to call one of the offered tools on a
@@ -64,16 +64,16 @@ struct AnthropicToolChoice {
   std::string_view type;
 };
 
-struct[[= scrydantic::skip_null]] AnthropicBody {
+struct[[= schemacpp::skip_null]] AnthropicBody {
   std::string_view model;
   std::optional<std::uint32_t> max_tokens;
   std::optional<std::string_view> system;
   std::vector<AnthropicMessage> messages;
   std::optional<std::vector<AnthropicTool>> tools;
   std::optional<AnthropicToolChoice> tool_choice;
-  std::optional<scrydantic::Json> temperature;
-  std::optional<scrydantic::Json> top_p;
-  bool stream;
+  std::optional<schemacpp::Json> temperature;
+  std::optional<schemacpp::Json> top_p;
+  schemacpp::literal<true> stream{};
 };
 
 [[nodiscard]] Result<AnthropicBlock> encode_content(const ContentBlock& block) {
@@ -160,7 +160,6 @@ struct[[= scrydantic::skip_null]] AnthropicBody {
                                                                     "any", "none"),
             .temperature = sampling.temperature.transform(canonical_json_number),
             .top_p = sampling.top_p.transform(canonical_json_number),
-            .stream = true,
         };
         return encode_request_body(body, "Anthropic");
       });
@@ -170,24 +169,23 @@ struct[[= scrydantic::skip_null]] AnthropicBody {
 // Stream wire types and decoding
 // ---------------------------------------------------------------------------
 
-struct[[ = scrydantic::tag{"text"}, = scrydantic::ignore_unknown ]]
-    AnthropicTextContent {
+struct[[ = schemacpp::tag{"text"}, = schemacpp::ignore_unknown ]] AnthropicTextContent {
   std::string text;
 };
 
-struct[[ = scrydantic::tag{"tool_use"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"tool_use"}, = schemacpp::ignore_unknown ]]
     AnthropicToolUseContent {
   std::string id;
   std::string name;
-  scrydantic::Json input;
+  schemacpp::Json input;
 };
 
-struct[[ = scrydantic::tag{"thinking"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"thinking"}, = schemacpp::ignore_unknown ]]
     AnthropicThinkingContent {
   std::string thinking;
 };
 
-struct[[ = scrydantic::tag{"redacted_thinking"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"redacted_thinking"}, = schemacpp::ignore_unknown ]]
     AnthropicRedactedThinkingContent {
   std::string data;
 };
@@ -196,44 +194,44 @@ using AnthropicContent =
     std::variant<AnthropicTextContent, AnthropicToolUseContent,
                  AnthropicThinkingContent, AnthropicRedactedThinkingContent>;
 
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]] AnthropicUsage {
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] AnthropicUsage {
   std::optional<std::uint64_t> input_tokens;
   std::optional<std::uint64_t> output_tokens;
 };
 
 enum class AnthropicMessageType : std::uint8_t { message };
 
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]]
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]]
     AnthropicResponseMessage {
   AnthropicMessageType type;
   std::vector<AnthropicContent> content;
   std::optional<std::string> stop_reason;
   AnthropicUsage usage{};
   // A diagnostic, read best-effort: one of the wrong kind reads as absent.
-  [[= scrydantic::default_on_error]] std::optional<std::string> request_id;
+  [[= schemacpp::default_on_error]] std::optional<std::string> request_id;
 };
 
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]]
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]]
     AnthropicMessageDeltaBody {
   std::optional<std::string> stop_reason;
 };
 
-struct[[ = scrydantic::tag{"text_delta"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"text_delta"}, = schemacpp::ignore_unknown ]]
     AnthropicTextDelta {
   std::string text;
 };
 
-struct[[ = scrydantic::tag{"input_json_delta"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"input_json_delta"}, = schemacpp::ignore_unknown ]]
     AnthropicInputJsonDelta {
   std::string partial_json;
 };
 
-struct[[ = scrydantic::tag{"thinking_delta"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"thinking_delta"}, = schemacpp::ignore_unknown ]]
     AnthropicThinkingDelta {
   std::string thinking;
 };
 
-struct[[ = scrydantic::tag{"signature_delta"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"signature_delta"}, = schemacpp::ignore_unknown ]]
     AnthropicSignatureDelta {
   std::string signature;
 };
@@ -241,48 +239,48 @@ struct[[ = scrydantic::tag{"signature_delta"}, = scrydantic::ignore_unknown ]]
 using AnthropicDelta = std::variant<AnthropicTextDelta, AnthropicInputJsonDelta,
                                     AnthropicThinkingDelta, AnthropicSignatureDelta>;
 
-struct[[ = scrydantic::tag{"message_start"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"message_start"}, = schemacpp::ignore_unknown ]]
     AnthropicMessageStart {
   AnthropicResponseMessage message;
 };
 
-struct[[ = scrydantic::tag{"content_block_start"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"content_block_start"}, = schemacpp::ignore_unknown ]]
     AnthropicContentBlockStart {
   std::size_t index;
   AnthropicContent content_block;
 };
 
-struct[[ = scrydantic::tag{"content_block_delta"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"content_block_delta"}, = schemacpp::ignore_unknown ]]
     AnthropicContentBlockDelta {
   std::size_t index;
   AnthropicDelta delta;
 };
 
-struct[[ = scrydantic::tag{"content_block_stop"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"content_block_stop"}, = schemacpp::ignore_unknown ]]
     AnthropicContentBlockStop {
   std::size_t index;
 };
 
-struct[[ = scrydantic::tag{"message_delta"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"message_delta"}, = schemacpp::ignore_unknown ]]
     AnthropicMessageDelta {
   AnthropicMessageDeltaBody delta;
   AnthropicUsage usage{};
 };
 
-struct[[ = scrydantic::tag{"message_stop"}, = scrydantic::ignore_unknown ]]
+struct[[ = schemacpp::tag{"message_stop"}, = schemacpp::ignore_unknown ]]
     AnthropicMessageStop {};
 
 // Only the error's identifiers are read, each best-effort; the provider's message
 // and the raw body are never surfaced.
 struct[[
-  = scrydantic::tag{"error"}, = scrydantic::ignore_unknown, = scrydantic::skip_null,
-  = scrydantic::default_on_error
+  = schemacpp::tag{"error"}, = schemacpp::ignore_unknown, = schemacpp::skip_null,
+  = schemacpp::default_on_error
 ]] AnthropicErrorEvent {
   std::optional<ProviderErrorBody> error;
   std::optional<std::string> request_id;
 };
 
-struct[[ = scrydantic::tag{"ping"}, = scrydantic::ignore_unknown ]] AnthropicPing {};
+struct[[ = schemacpp::tag{"ping"}, = schemacpp::ignore_unknown ]] AnthropicPing {};
 
 using AnthropicEvent =
     std::variant<AnthropicMessageStart, AnthropicContentBlockStart,
@@ -307,7 +305,7 @@ using OptionalBlock = Result<std::optional<ContentBlock>>;
   return ContentBlock{ToolCallBlock{
       .id = std::move(content.id),
       .name = std::move(content.name),
-      .arguments = streaming_start ? scrydantic::Json{} : std::move(content.input),
+      .arguments = streaming_start ? schemacpp::Json{} : std::move(content.input),
   }};
 }
 
@@ -361,7 +359,7 @@ void apply_anthropic_usage(const AnthropicUsage& reported, Usage& usage) {
 }
 
 [[nodiscard]] bool known_event(const std::string_view name) noexcept {
-  return std::ranges::contains(scrydantic::tags_v<AnthropicEvent>, name);
+  return std::ranges::contains(schemacpp::tags_v<AnthropicEvent>, name);
 }
 
 struct EventContext {

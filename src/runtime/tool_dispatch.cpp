@@ -4,7 +4,7 @@
 #include "kernel/json_text.hpp"
 
 #include <algorithm>
-#include <scrydantic/error.hpp>
+#include <schemacpp/error.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,7 +19,7 @@ namespace {
 }
 
 [[nodiscard]] Result<ToolResultBlock>
-successful_result(const ToolCallBlock& call, const scrydantic::Json& value,
+successful_result(const ToolCallBlock& call, const schemacpp::Json& value,
                   const std::size_t max_result_bytes) {
   // Canonicalizing parses and re-serializes, so rejecting an already-oversized
   // payload here keeps an unbounded handler return from being parsed at all.
@@ -53,7 +53,7 @@ successful_result(const ToolCallBlock& call, const scrydantic::Json& value,
     names.emplace_back(registration->definition.name);
   }
   std::ranges::sort(names);
-  return scrydantic::unknown_tool_error(requested, names).model_message;
+  return schemacpp::unknown_tool_error(requested, names).model_message;
 }
 
 [[nodiscard]] Result<ToolResultBlock>

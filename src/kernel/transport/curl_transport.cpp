@@ -16,7 +16,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <scrydantic/json.hpp>
+#include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -105,7 +105,7 @@ struct TransferContext {
 // Returns the provider's own error identifier: the string at error.type, or
 // error.code when type is absent or not a string.
 [[nodiscard]] std::string_view
-error_token(const scrydantic::JsonView& document) noexcept {
+error_token(const schemacpp::JsonView& document) noexcept {
   const auto error = document.find("error");
   if (!error) {
     return {};
@@ -568,7 +568,7 @@ std::string http_error_detail(const std::string_view body,
   if (provider_namespace.empty() || body.empty()) {
     return {};
   }
-  const auto document = scrydantic::JsonView::parse(body);
+  const auto document = schemacpp::JsonView::parse(body);
   if (!document) {
     return {};
   }

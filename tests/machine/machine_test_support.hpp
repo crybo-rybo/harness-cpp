@@ -54,7 +54,7 @@ inline constexpr TurnId turn_id{42};
   typed.response_tool = std::make_shared<const ToolDefinition>(ToolDefinition{
       .name = std::move(answer_tool),
       .description = "answer",
-      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+      .input_schema = schemacpp::Json{.text = R"({"type":"object"})"},
   });
   return typed;
 }
@@ -92,7 +92,7 @@ inline constexpr TurnId turn_id{42};
   return {
       .id = std::move(id),
       .name = std::move(name),
-      .arguments = scrydantic::Json{.text = std::move(arguments)},
+      .arguments = schemacpp::Json{.text = std::move(arguments)},
   };
 }
 
@@ -121,7 +121,7 @@ inline constexpr TurnId turn_id{42};
                                                  const bool is_error = false) {
   return {
       .tool_call_id = std::move(id),
-      .result = scrydantic::Json{.text = std::move(json)},
+      .result = schemacpp::Json{.text = std::move(json)},
       .is_error = is_error,
   };
 }

@@ -622,8 +622,8 @@ TEST_CASE("disconnecting from inside a running callback preserves its frame") {
 
   RouteOptions options{
       .tools = one_tool("forecast",
-                        [](scrydantic::Json) -> scry::Result<scrydantic::Json> {
-                          return scrydantic::Json{.text = R"({"ok":true})"};
+                        [](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+                          return schemacpp::Json{.text = R"({"ok":true})"};
                         }),
   };
   if (site == DisconnectSite::text_delta) {
@@ -683,20 +683,19 @@ TEST_CASE("disconnecting from inside a tool handler suppresses that call's obser
   std::size_t observer_calls = 0;
   bool disconnect_reported = false;
   route = fixture.add(
-      226,
-      {
-          .tools = one_tool("forecast",
-                            [&route, &disconnect_reported](
-                                scrydantic::Json) -> scry::Result<scrydantic::Json> {
-                              disconnect_reported = route->disconnect();
-                              return scrydantic::Json{.text = R"({"ok":true})"};
-                            }),
-          .callbacks =
-              {
-                  .on_tool_call =
-                      [&observer_calls](const scry::ToolCall&) { ++observer_calls; },
-              },
-      });
+      226, {
+               .tools = one_tool("forecast",
+                                 [&route, &disconnect_reported](
+                                     schemacpp::Json) -> scry::Result<schemacpp::Json> {
+                                   disconnect_reported = route->disconnect();
+                                   return schemacpp::Json{.text = R"({"ok":true})"};
+                                 }),
+               .callbacks =
+                   {
+                       .on_tool_call = [&observer_calls](
+                                           const scry::ToolCall&) { ++observer_calls; },
+                   },
+           });
   static_cast<void>(fixture.push_and_update(tool_event(route->id())));
 
   CHECK(disconnect_reported);

@@ -24,7 +24,7 @@ namespace {
   return text;
 }
 
-[[nodiscard]] std::optional<scrydantic::Json>
+[[nodiscard]] std::optional<schemacpp::Json>
 completion_answer(const CompletionEvent& event) {
   if (!event.answered || event.transcript.empty()) {
     return std::nullopt;
@@ -35,7 +35,7 @@ completion_answer(const CompletionEvent& event) {
   if (answer == nullptr) {
     return std::nullopt;
   }
-  return scrydantic::Json{.text = answer->text};
+  return schemacpp::Json{.text = answer->text};
 }
 
 // Appends the turn's whole transcript - its user message, every tool round, and

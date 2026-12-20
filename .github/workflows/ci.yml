@@ -18,7 +18,7 @@ defaults:
     shell: bash
 
 # Every job runs in the official GCC image, pinned by digest, because
-# Scrydantic requires GCC 16.2 or newer, and Ubuntu's toolchain PPA packages
+# schemacpp requires GCC 16.2 or newer, and Ubuntu's toolchain PPA packages
 # only development snapshots of GCC 16. To update GCC, change the tag and the
 # digest here; the other jobs reuse it. The image is Debian with git, and with
 # the scripts' compiler as plain `g++`.
@@ -37,7 +37,7 @@ jobs:
       # Debian's LLVM is older than the formatter the scripts expect, so both
       # tools come from apt.llvm.org. clang-tidy reads the libstdc++ headers of
       # Debian's own GCC; GCC 16.2 lets lint configure Scry to resolve
-      # Scrydantic's headers.
+      # schemacpp's headers.
       - name: Install clang-format and clang-tidy
         env:
           DEBIAN_FRONTEND: noninteractive

@@ -10,11 +10,14 @@
 namespace scry::detail {
 namespace {
 
-// The text an error's issues carry: each reason and each member name in a path.
+// The text an error's issues carry: reasons, unknown keys and path segments.
 [[nodiscard]] std::size_t issue_payload_bytes(const Error& error) noexcept {
   std::size_t bytes = 0;
   for (const auto& issue : error.issues) {
     bytes = saturating_payload_add(bytes, issue.reason.size());
+    if (issue.unknown_key) {
+      bytes = saturating_payload_add(bytes, issue.unknown_key->size());
+    }
     for (const auto& segment : issue.path) {
       if (const auto* key = std::get_if<std::string>(&segment)) {
         bytes = saturating_payload_add(bytes, key->size());

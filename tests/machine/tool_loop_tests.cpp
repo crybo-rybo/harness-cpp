@@ -203,7 +203,7 @@ TEST_CASE("model completion validates finish and content consistency") {
     auto response = final_response();
     response.content = {ToolResultBlock{
         .tool_call_id = "call-1",
-        .result = scrydantic::Json{.text = "{}"},
+        .result = schemacpp::Json{.text = "{}"},
     }};
     check_rejected_response(std::move(response), ErrorCategory::protocol);
   }
@@ -233,6 +233,19 @@ TEST_CASE("model completion validates tool call identities and arguments") {
   SECTION("arguments must be valid JSON") {
     check_rejected_response(tool_response({tool_call("call-1", "lookup", "{")}),
                             ErrorCategory::protocol);
+  }
+
+  SECTION("duplicate names are rejected before canonicalization without quoting them") {
+    auto machine = make_machine();
+    begin(machine);
+    const auto action = machine.on_model_completed(tool_response({
+        tool_call("call-1", "lookup", R"({"nested":[{"secret":1,"secr\u0065t":2}]})"),
+    }));
+    const auto& error = expect_action<ErrorEvent>(action).error;
+    CHECK(error.category == ErrorCategory::protocol);
+    CHECK(error.message.find("duplicate object key") != std::string::npos);
+    CHECK(error.message.find("secret") == std::string::npos);
+    CHECK(error.json_location.has_value());
   }
 
   SECTION("arguments must have an object root") {

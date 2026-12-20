@@ -10,27 +10,27 @@
 
 struct WaterArguments {
   [[
-    = scrydantic::description{"Bed number"}, = scrydantic::range{.min = 1, .max = 3}
+    = schemacpp::description{"Bed number"}, = schemacpp::range{.min = 1, .max = 3}
   ]] std::int32_t bed;
-  [[= scrydantic::description{"Liters to pour"}]] double liters{1.0};
+  [[= schemacpp::description{"Liters to pour"}]] double liters{1.0};
 };
 
 class Greenhouse {
 public:
-  [[= scrydantic::tool{"Read the temperature in Celsius"}]] double temperature() const {
+  [[= schemacpp::tool{"Read the temperature in Celsius"}]] double temperature() const {
     return vents_open_ ? 21.0 : 27.0;
   }
 
-  [[= scrydantic::tool{"Open or close the roof vents"}]] void
+  [[= schemacpp::tool{"Open or close the roof vents"}]] void
       set_vents(const bool open) {
     vents_open_ = open;
   }
 
-  [[= scrydantic::tool{"Water one bed"}]] scrydantic::Status
+  [[= schemacpp::tool{"Water one bed"}]] schemacpp::Status
       water(const WaterArguments arguments) {
     if (arguments.liters > tank_) {
       // The model reads this text and can call again.
-      return scrydantic::fail("only 5 liters are left");
+      return schemacpp::fail("only 5 liters are left");
     }
     tank_ -= arguments.liters;
     return {};

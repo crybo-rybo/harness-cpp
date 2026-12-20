@@ -16,14 +16,14 @@ namespace {
   return scry::ToolDefinition{
       .name = std::move(name),
       .description = "Get a forecast",
-      .input_schema = scrydantic::Json{.text = std::move(schema)},
+      .input_schema = schemacpp::Json{.text = std::move(schema)},
   };
 }
 
 [[nodiscard]] scry::ToolHandler
 handler(const std::shared_ptr<int>& calls = std::make_shared<int>(0)) {
   return scry::ToolHandler{
-      [calls](scrydantic::Json input) -> scry::Result<scrydantic::Json> {
+      [calls](schemacpp::Json input) -> scry::Result<schemacpp::Json> {
         ++*calls;
         return input;
       }};
@@ -33,7 +33,7 @@ handler(const std::shared_ptr<int>& calls = std::make_shared<int>(0)) {
 contextual_handler(const std::shared_ptr<int>& calls = std::make_shared<int>(0)) {
   return scry::ContextualToolHandler{
       [calls](const scry::ToolCallContext&,
-              scrydantic::Json input) -> scry::Result<scrydantic::Json> {
+              schemacpp::Json input) -> scry::Result<schemacpp::Json> {
         ++*calls;
         return input;
       }};
@@ -41,10 +41,10 @@ contextual_handler(const std::shared_ptr<int>& calls = std::make_shared<int>(0))
 
 // Registrations hold one handler shape, so every direct invocation in this suite
 // names the call it stands in for.
-[[nodiscard]] scry::Result<scrydantic::Json>
+[[nodiscard]] scry::Result<schemacpp::Json>
 invoke(const scry::detail::RegisteredTool& tool, std::string arguments) {
   return tool.handler(scry::ToolCallContext{.tool_name = tool.definition.name},
-                      scrydantic::Json{.text = std::move(arguments)});
+                      schemacpp::Json{.text = std::move(arguments)});
 }
 
 // The registrations a Harness would freeze for its next turn.

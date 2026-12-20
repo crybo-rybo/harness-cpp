@@ -36,12 +36,12 @@ constexpr std::string_view lookup_code = "KESTREL-7319";
 // The answer the typed scenario asks for. Every member is required, so the
 // server has to honor the forced tool choice and fill the whole schema.
 struct SmokeAnswer {
-  [[= scrydantic::description{"Copy this exactly: E2E_SMOKE_OK"}]] std::string token{};
-  [[= scrydantic::description{"The sum of 2 and 3"}]] std::int32_t sum{};
+  [[= schemacpp::description{"Copy this exactly: E2E_SMOKE_OK"}]] std::string token{};
+  [[= schemacpp::description{"The sum of 2 and 3"}]] std::int32_t sum{};
 };
 
 struct LookupArguments {
-  [[= scrydantic::description{"The name to look up"}]] std::string name{};
+  [[= schemacpp::description{"The name to look up"}]] std::string name{};
 };
 
 struct LookupResult {
@@ -223,9 +223,9 @@ struct LookupResult {
           .description = "Return the secret code for a name. The code cannot be "
                          "known without calling this tool.",
       },
-      [](LookupArguments arguments) -> scrydantic::Result<LookupResult> {
+      [](LookupArguments arguments) -> schemacpp::Result<LookupResult> {
         if (arguments.name != "scry") {
-          return scrydantic::fail("only the name scry has a code");
+          return schemacpp::fail("only the name scry has a code");
         }
         return LookupResult{.code = std::string{lookup_code}};
       });
