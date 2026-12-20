@@ -80,8 +80,7 @@ void check_same_text_messages(const std::vector<harnesscpp::Message>& restored,
   }
 }
 
-// A committed history always survives the disk boundary: to_json accepts it and
-// from_json restores it block for block.
+// A committed text history round-trips block for block.
 void check_round_trip(const harnesscpp::Conversation& conversation) {
   const auto document = conversation.to_json();
   REQUIRE(document);
@@ -194,6 +193,22 @@ TEST_CASE("a saved typed tool call replays through either provider without chang
     REQUIRE_FALSE(full);
     CHECK(full.error().category == harnesscpp::ErrorCategory::resource_limit);
   }
+}
+
+TEST_CASE("saving a tool result counts the enclosing document toward the depth limit") {
+  auto fixture = make_harness_fixture(
+      test_config(), {scripted_response(anthropic_tool_stream(
+                          {{.id = "a", .name = "deep", .arguments = "{}"}})),
+                      scripted_response(anthropic_text_stream("done"))});
+  // The result travels as a string on the wire. Saving embeds it five levels down.
+  constexpr auto depth = schemacpp::max_json_depth - 5 + 1;
+  REQUIRE(fixture.harness.tools().add_dynamic(
+      {.name = "deep", .input_schema = {.text = "{}"}},
+      static_handler(std::string(depth, '[') + std::string(depth, ']'))));
+  REQUIRE(fixture.harness.send_and_wait(fixture.conversation, "run"));
+  const auto saved = fixture.conversation.to_json();
+  REQUIRE_FALSE(saved);
+  CHECK(saved.error().category == harnesscpp::ErrorCategory::invalid_config);
 }
 
 TEST_CASE("an empty text block never reaches the committed Anthropic history") {
