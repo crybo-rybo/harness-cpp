@@ -8,8 +8,14 @@ send messages.
 
 Link `harnesscpp::harnesscpp`. CMake looks for existing `schemacpp::schemacpp`
 and `schemacpp::json` targets first. It then checks for an installed schemacpp
-0.10 package. If neither is available, it fetches
-[schemacpp v0.10.0](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.10.0).
+0.11 package. If neither is available, it fetches
+[schemacpp v0.11.0](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.11.0).
+
+Both the build and the installed harnesscpp package request schemacpp 0.11.0.
+schemacpp accepts compatible patches in the same minor series (0.11.x).
+When upgrading, rebuild harnesscpp and your application together with the
+matching schemacpp headers and compiled `schemacpp::json` library. If a parent
+project supplies the targets, it must supply both from the same build.
 
 - Set `schemacpp_DIR` to the directory containing the installed package configuration.
 - Set `FETCHCONTENT_SOURCE_DIR_SCHEMACPP` to use a source checkout.
@@ -38,5 +44,5 @@ definitions. See the [tool guide](guide.md#declare-tools) for details.
 | Patches, diffs and extension maps | Conversation history commits whole turns. There is no partial-update protocol or requirement to round-trip arbitrary provider fields. |
 | Parser, reflection, validation and schema fixes | harnesscpp inherits these through the public codec and bindings. The C++23 kernel still links only the JSON core. Benchmark and CI changes upstream add no runtime dependency. |
 
-See the [v0.10.0 guide](https://github.com/crybo-rybo/schemacpp/blob/v0.10.0/docs/guide.md)
+See the [v0.11.0 guide](https://github.com/crybo-rybo/schemacpp/blob/v0.11.0/docs/guide.md)
 for supported model types, annotations and decoding policies.
