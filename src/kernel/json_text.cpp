@@ -55,12 +55,11 @@ parse_json_object(const std::string_view text, const ErrorCategory category,
                   const schemacpp::JsonParseOptions options) {
   auto view = schemacpp::JsonView::parse(text, options);
   if (!view) {
-    // The duplicate-key diagnostic quotes the key. A syntax-only scan on the
-    // failure path distinguishes it without inspecting the diagnostic text.
+    // The upstream diagnostic includes the key, which may contain model output.
     auto error = make_error(category, std::string{failure_message});
     error.json_location = view.error().location;
     const bool duplicate =
-        options.reject_duplicate_keys && schemacpp::is_valid_json(text);
+        view.error().json_error == schemacpp::JsonErrorKind::duplicate_key;
     error.message.append(": ").append(duplicate ? "duplicate object key"
                                                 : view.error().message);
     return std::unexpected(std::move(error));
@@ -69,19 +68,6 @@ parse_json_object(const std::string_view text, const ErrorCategory category,
     return std::unexpected(make_error(category, std::string{failure_message}));
   }
   return std::move(*view);
-}
-
-Result<schemacpp::Json> canonicalize_json(const schemacpp::Json& json,
-                                          const ErrorCategory category,
-                                          const std::string_view failure_message) {
-  const auto view = schemacpp::JsonView::parse(json);
-  if (!view) {
-    auto error = make_error(category,
-                            std::string{failure_message} + ": " + view.error().message);
-    error.json_location = view.error().location;
-    return std::unexpected(std::move(error));
-  }
-  return view->to_json();
 }
 
 Result<schemacpp::Json>
@@ -96,10 +82,6 @@ schemacpp::Json make_json_error_object(const std::string_view message) {
   text.append(schemacpp::escape_json_string(message));
   text.push_back('}');
   return schemacpp::Json{.text = std::move(text)};
-}
-
-schemacpp::Json canonical_json_number(const double value) {
-  return schemacpp::Json{.text = schemacpp::format_json_number(value)};
 }
 
 } // namespace scry::detail

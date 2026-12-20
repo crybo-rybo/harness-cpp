@@ -71,8 +71,8 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
   std::vector<AnthropicMessage> messages;
   std::optional<std::vector<AnthropicTool>> tools;
   std::optional<AnthropicToolChoice> tool_choice;
-  std::optional<schemacpp::Json> temperature;
-  std::optional<schemacpp::Json> top_p;
+  std::optional<double> temperature;
+  std::optional<double> top_p;
   schemacpp::literal<true> stream{};
 };
 
@@ -158,8 +158,8 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
             .tools = std::move(tools),
             .tool_choice = resolve_tool_choice<AnthropicToolChoice>(has_tools, request,
                                                                     "any", "none"),
-            .temperature = sampling.temperature.transform(canonical_json_number),
-            .top_p = sampling.top_p.transform(canonical_json_number),
+            .temperature = sampling.temperature,
+            .top_p = sampling.top_p,
         };
         return encode_request_body(body, "Anthropic");
       });

@@ -3,7 +3,7 @@
 # To work on both libraries at once, set FETCHCONTENT_SOURCE_DIR_SCHEMACPP to your
 # schemacpp checkout. New codec, schema, or binding behavior belongs there, not
 # worked around here.
-set(SCRY_SCHEMACPP_MIN_VERSION 0.9.0)
+set(SCRY_SCHEMACPP_MIN_VERSION 0.10.0)
 option(SCRY_FETCH_SCHEMACPP "Fetch schemacpp when no package is available" ON)
 
 if(NOT TARGET schemacpp::schemacpp)
@@ -26,7 +26,7 @@ if(NOT TARGET schemacpp::schemacpp)
     FetchContent_Declare(
       schemacpp
       GIT_REPOSITORY https://github.com/crybo-rybo/schemacpp.git
-      GIT_TAG 1e0565e7c383d71cce6cb5a95c8796e43025a6b7 # v0.9.0
+      GIT_TAG 597b887f0fbeaec7e27cf4af9015002807fcdd0e # v0.10.0
       SYSTEM
     )
     FetchContent_MakeAvailable(schemacpp)

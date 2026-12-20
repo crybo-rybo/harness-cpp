@@ -72,11 +72,10 @@ target_link_libraries(app PRIVATE scry::scry)
 ```
 
 The `scry::scry` target brings the compiler flags with it, along with
-[schemacpp v0.9.0](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.9.0)
-for reflection. Scry v0.12.0 predates the rename. To use this checkout before
-the change lands on main, set `FETCHCONTENT_SOURCE_DIR_SCRY` to its absolute
-path. See the [migration notes](docs/schemacpp.md) for build options and API
-changes.
+[schemacpp v0.10.0](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.10.0)
+for reflection. Scry v0.12.0 predates the rename. To build against a local
+checkout, set `FETCHCONTENT_SOURCE_DIR_SCRY` to its absolute path. See the
+[migration notes](docs/schemacpp.md) for build options and API changes.
 
 To use an installed copy instead, build and install Scry:
 

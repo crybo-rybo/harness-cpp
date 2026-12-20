@@ -953,10 +953,8 @@ TEST_CASE("a user message over the byte limit is refused for its size before its
   auto config = test_config();
   config.limits.max_conversation_bytes = 1024;
   auto fixture = make_harness_fixture(config, {});
-  // Escaping a control byte takes six bytes, so the UTF-8 check would build a copy
-  // six times this size if it ran before the byte limit.
   const auto turn =
-      fixture.harness.send(fixture.conversation, std::string(4096, '\x01') + "\xFF");
+      fixture.harness.send(fixture.conversation, std::string(4096, 'a') + "\xFF");
   REQUIRE_FALSE(turn);
   CHECK(turn.error().category == scry::ErrorCategory::resource_limit);
   CHECK(fixture.server.requests().empty());

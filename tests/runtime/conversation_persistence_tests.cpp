@@ -222,6 +222,10 @@ TEST_CASE("Conversation::from_json reports which part of the document it rejecte
       {document(
            R"([{"content":[{"is_error":false,"tool_call_id":"id","type":"tool_result"}],"role":"user"}])"),
        "Conversation document at $.messages[0].content[0].result is a required member"},
+      {document(
+           R"([{"content":[{"result":null,"tool_call_id":"id","type":"tool_result"}],"role":"user"}])"),
+       "Conversation document at $.messages[0].content[0].is_error is a required "
+       "member"},
       {document(R"([{"content":[{"text":"x","type":"text"}]}])"),
        "Conversation document at $.messages[0].role is a required member"},
       {document(
