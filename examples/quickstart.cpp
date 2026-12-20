@@ -31,7 +31,9 @@ int main() {
     return 1;
   }
 
-  auto conversation = harnesscpp::Conversation::create();
+  harnesscpp::ConversationConfig instructions;
+  instructions.system_prompt = "Use order_status to look up orders.";
+  auto conversation = harnesscpp::Conversation::create(instructions);
   if (!conversation) {
     std::cerr << conversation.error().message << '\n';
     return 1;

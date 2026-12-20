@@ -50,6 +50,18 @@ if (!added) {
 }
 ```
 
+Start a conversation. Tell the model when to use the tool.
+
+```cpp
+harnesscpp::ConversationConfig instructions;
+instructions.system_prompt = "Use order_status to look up orders.";
+auto conversation = harnesscpp::Conversation::create(instructions);
+if (!conversation) {
+    std::cerr << conversation.error().message << '\n';
+    return 1;
+}
+```
+
 Pass the customer's question to `send_and_wait()`.
 
 ```cpp
@@ -118,7 +130,8 @@ callbacks.on_text_delta = [](std::string_view text) {
     std::cout << text << std::flush;
 };
 
-const std::string follow_up = "Write a short delivery update for order 1042.";
+const std::string follow_up =
+    "Write a short update for the customer. Order 1042 is due by 6 PM.";
 auto turn = harness->send(*conversation, follow_up, std::move(callbacks));
 if (!turn) {
     std::cerr << turn.error().message << '\n';
@@ -215,7 +228,9 @@ int main() {
     return 1;
   }
 
-  auto conversation = harnesscpp::Conversation::create();
+  harnesscpp::ConversationConfig instructions;
+  instructions.system_prompt = "Use order_status to look up orders.";
+  auto conversation = harnesscpp::Conversation::create(instructions);
   if (!conversation) {
     std::cerr << conversation.error().message << '\n';
     return 1;
