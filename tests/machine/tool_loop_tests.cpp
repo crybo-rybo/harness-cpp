@@ -255,22 +255,25 @@ TEST_CASE("model completion validates tool call identities and arguments") {
 }
 
 TEST_CASE("tool argument byte limit is exact and checked before dispatch") {
+  // Count the entire JSON object, including Base64 padding for the two bytes of Hi.
+  const std::string json = R"({"data":"SGk="})";
   auto tools = tool_policy();
-  tools.max_argument_bytes = 7;
+  tools.max_argument_bytes = json.size();
 
   SECTION("exact boundary is accepted") {
     auto machine = make_machine(retry_policy(), tools);
     begin(machine);
-    const auto action = machine.on_model_completed(
-        tool_response({tool_call("call-1", "tool", R"({"a":1})")}));
-    CHECK(only_tool_call(action).call.arguments.text == R"({"a":1})");
+    const auto action =
+        machine.on_model_completed(tool_response({tool_call("call-1", "tool", json)}));
+    CHECK(only_tool_call(action).call.arguments.text == json);
   }
 
   SECTION("one byte over is a resource failure") {
+    --tools.max_argument_bytes;
     auto machine = make_machine(retry_policy(), tools);
     begin(machine);
-    const auto action = machine.on_model_completed(
-        tool_response({tool_call("call-1", "tool", R"({"ab":1})")}));
+    const auto action =
+        machine.on_model_completed(tool_response({tool_call("call-1", "tool", json)}));
     CHECK(expect_action<ErrorEvent>(action).error.category ==
           harnesscpp::ErrorCategory::resource_limit);
   }

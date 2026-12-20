@@ -3,6 +3,8 @@
 #include "fixture_support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
+#include <harnesscpp/response_format.hpp>
 #include <memory>
 #include <optional>
 #include <string>
@@ -387,6 +389,28 @@ namespace {
 }
 
 } // namespace
+
+TEST_CASE("both providers retain Base64 schema keywords on the response tool") {
+  struct Attachment {
+    [[= schemacpp::keyword_string{"contentMediaType",
+                                  "image/png"}]] std::vector<std::byte>
+        data;
+  };
+  auto request = text_request("Get the image");
+  request.response_tool = std::make_shared<const ToolDefinition>(ToolDefinition{
+      .name = "respond", .input_schema = response_format<Attachment>().schema});
+  for (const auto& config : {anthropic_config(), openai_config()}) {
+    const auto body = json_view(encoded_body(config, request));
+    const auto property =
+        body.at_pointer(config.dialect == ProviderDialect::anthropic
+                            ? "/tools/0/input_schema/properties/data"
+                            : "/tools/0/function/parameters/properties/data");
+    REQUIRE(property);
+    CHECK(
+        property->source() ==
+        R"({"contentEncoding":"base64","contentMediaType":"image/png","type":"string"})");
+  }
+}
 
 TEST_CASE("request encoders reject text that is not UTF-8 instead of sending it") {
   // A body holding such a string would not be JSON, so it fails before transport.

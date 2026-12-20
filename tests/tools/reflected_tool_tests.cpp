@@ -3,6 +3,7 @@
 #include "support/harness_test_support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <harnesscpp/config.hpp>
 #include <harnesscpp/harness.hpp>
@@ -11,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <schemacpp/codec.hpp>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -56,6 +58,17 @@ struct CoercedAnswer {
   ]] std::int32_t score{};
   bool ok{};
   std::vector<std::int32_t> tags{};
+};
+
+[[nodiscard]] schemacpp::Status small_attachment(const std::vector<std::byte>& data) {
+  if (data.size() > 3) {
+    return schemacpp::fail("must fit in three bytes", "private storage limit");
+  }
+  return {};
+}
+
+struct Attachment {
+  [[= schemacpp::check<&small_attachment>]] std::vector<std::byte> data;
 };
 
 struct DirectHandler {
@@ -369,6 +382,97 @@ TEST_CASE("a dynamic tool forwards a schemacpp decode failure with tool_error") 
   REQUIRE(handler_error);
   CHECK(handler_error->category == harnesscpp::ErrorCategory::tool);
   CHECK(handler_error->issues.size() == 2);
+}
+
+TEST_CASE(
+    "a reflected attachment round-trips Base64 and charges encoded result bytes") {
+  using std::byte;
+  harnesscpp::ToolRegistry registry;
+  std::vector<byte> received;
+  REQUIRE(registry.add<Attachment>({.name = "echo"}, [&](Attachment input) {
+    received = input.data;
+    return input;
+  }));
+  const auto manifest = registry.to_json();
+  REQUIRE(manifest);
+  constexpr std::string_view schema =
+      R"({"additionalProperties":false,"properties":{"data":{"contentEncoding":"base64","type":"string"}},"required":["data"],"type":"object"})";
+  CHECK(manifest->text ==
+        std::string{R"({"tools":[{"description":"","input_schema":)"} +
+            std::string{schema} + R"(,"name":"echo"}],"version":1})");
+  CHECK(harnesscpp::response_format<Attachment>().schema.text == schema);
+
+  const auto tools = harnesscpp::detail::ToolRegistryAccess::snapshot(registry);
+  struct Borrowed {
+    std::span<const byte> data;
+  };
+  const struct {
+    std::vector<byte> bytes;
+    const char* json;
+  } cases[]{
+      {{}, R"({"data":""})"},
+      {{byte{'H'}, byte{'i'}}, R"({"data":"SGk="})"},
+      {{byte{0}, byte{0xff}, byte{0x80}}, R"({"data":"AP+A"})"},
+  };
+  for (const auto& item : cases) {
+    CAPTURE(item.json);
+    auto input = schemacpp::encode(Borrowed{item.bytes});
+    REQUIRE(input);
+    REQUIRE(input->text == item.json);
+    harnesscpp::ToolCallBlock call{
+        .id = "a", .name = "echo", .arguments = std::move(*input)};
+    const auto size = call.arguments.text.size();
+    const auto exact =
+        harnesscpp::detail::dispatch_tool(*tools.entries, call, {}, size);
+    REQUIRE(exact);
+    CHECK_FALSE(exact->is_error);
+    CHECK(received == item.bytes);
+    CHECK(exact->result.text == item.json);
+    const auto over =
+        harnesscpp::detail::dispatch_tool(*tools.entries, call, {}, size - 1);
+    REQUIRE_FALSE(over);
+    CHECK(over.error().category == harnesscpp::ErrorCategory::resource_limit);
+  }
+}
+
+TEST_CASE("attachment errors distinguish type, Base64 spelling and decoded size") {
+  using enum schemacpp::IssueKind;
+  int calls = 0;
+  auto handler = make_tool_handler<Attachment>([&](Attachment) { ++calls; });
+  auto format = harnesscpp::response_format<Attachment>();
+  const struct {
+    const char* json;
+    schemacpp::IssueKind issue;
+  } cases[]{
+      {R"({"data":[0]})", wrong_type},
+      {R"({"data":"-Gk="})", violated_constraint},
+      {R"({"data":"SGk"})", violated_constraint},
+      {R"({"data":"SGl="})", violated_constraint}, // Non-zero pad bits.
+      {R"({"data":"AQIDBA=="})", failed_check},    // Four decoded bytes.
+  };
+  for (const auto& item : cases) {
+    CAPTURE(item.json);
+    const schemacpp::Json input{.text = item.json};
+    auto tool = handler({}, input);
+    auto answer = format.validate(input);
+    REQUIRE_FALSE(tool);
+    REQUIRE_FALSE(answer);
+    CHECK(tool.error().category == harnesscpp::ErrorCategory::tool);
+    CHECK(tool.error().tool_stage == schemacpp::ErrorStage::arguments);
+    CHECK(answer.error().category == harnesscpp::ErrorCategory::invalid_argument);
+    for (const auto* error : {&tool.error(), &answer.error()}) {
+      REQUIRE(error->issues.size() == 1);
+      CHECK(error->issues.front().kind == item.issue);
+      CHECK(schemacpp::json_pointer(error->issues.front().path) == "/data");
+      CHECK(error->model_message.starts_with("$.data "));
+      CHECK_FALSE(error->model_message.contains("private"));
+      if (item.issue == failed_check) {
+        CHECK(error->message.contains("private storage limit"));
+        CHECK(error->model_message.contains("must fit in three bytes"));
+      }
+    }
+  }
+  CHECK(calls == 0);
 }
 
 TEST_CASE("response_format validators report a rejected answer as invalid_argument") {

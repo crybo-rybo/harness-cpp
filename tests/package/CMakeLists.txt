@@ -8,6 +8,11 @@ else()
   find_package(harnesscpp CONFIG REQUIRED)
 endif()
 
+# Compile the public JSON helpers without the reflection target's flags.
+add_library(json_consumer OBJECT json.cpp)
+target_link_libraries(json_consumer PRIVATE schemacpp::json)
+set_target_properties(json_consumer PROPERTIES CXX_STANDARD 23 CXX_EXTENSIONS OFF)
+
 add_executable(harnesscpp_package_consumer main.cpp)
 target_link_libraries(harnesscpp_package_consumer PRIVATE harnesscpp::harnesscpp)
 if(TESTING_SUPPORT)
