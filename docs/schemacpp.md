@@ -18,7 +18,8 @@ matching schemacpp headers and compiled `schemacpp::json` library. If a parent
 project supplies the targets, it must supply both from the same build.
 
 - Set `schemacpp_DIR` to the directory containing the installed package configuration.
-- Set `FETCHCONTENT_SOURCE_DIR_SCHEMACPP` to use a source checkout.
+- Set `FETCHCONTENT_SOURCE_DIR_SCHEMACPP` to use a local checkout when no
+  compatible package or parent targets are available.
 - Set `HARNESSCPP_FETCH_SCHEMACPP=OFF` to require an installed package or parent targets.
 
 ## Schema options

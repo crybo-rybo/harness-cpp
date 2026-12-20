@@ -168,6 +168,7 @@ The decoder and handler stay the same.
 
 Try [typed_payloads.cpp](../examples/typed_payloads.cpp) from a checkout with
 GCC 16.2+ and Ninja. The example runs on loopback without a model or API key.
+If your compiler is named `g++`, run `export CXX=g++` first.
 
 ```sh
 cmake -S . -B build/demo -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" \

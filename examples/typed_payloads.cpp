@@ -97,16 +97,17 @@ int main() {
 
   // 4. The server replies on cue. Check what the model actually received.
   const auto requests = server->requests();
+  constexpr std::string_view rejection = "$.records must be an array";
   const auto summary =
       schemacpp::escape_json_string(R"({"count":2,"metadata":{"batch":"A7"}})");
-  if (requests.size() != 3 ||
-      !requests[1].body.contains("$.records must be an array") ||
+  if (requests.size() != 3 || !requests[1].body.contains(rejection) ||
       !requests[2].body.contains(summary) || reply->value.count != 2 ||
       reply->value.code != std::vector{std::byte{'O'}, std::byte{'K'}}) {
     std::cerr << "Unexpected tool exchange or receipt\n";
     return 1;
   }
-  std::cout << "Corrected records to an array. Counted " << reply->value.count
+  std::cout << "First call rejected because " << rejection << ".\n"
+            << "Corrected records to an array. Counted " << reply->value.count
             << " records and received " << reply->value.code.size()
             << " receipt bytes.\n";
 }
