@@ -1,33 +1,67 @@
 # ![harnesscpp](docs/harnesscpp.svg)
 
-[![CI](https://github.com/crybo-rybo/scry/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/crybo-rybo/scry/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/crybo-rybo/scry?color=249cd6)](https://github.com/crybo-rybo/scry/releases/latest)
+[![CI](https://github.com/crybo-rybo/harnesscpp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/crybo-rybo/harnesscpp/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/crybo-rybo/harnesscpp?color=249cd6)](https://github.com/crybo-rybo/harnesscpp/releases/latest)
 [![C++26](https://img.shields.io/badge/C%2B%2B-26-176da0)](#installation)
 [![MIT license](https://img.shields.io/badge/license-MIT-14877e)](LICENSE)
 
-**harnesscpp is a C++26 LLM and agent runtime for function calling, structured
-outputs and streaming.** Give a model access to selected C++ functions and get
-a validated struct back. Your application keeps control of its main loop.
+**harnesscpp is a C++26 library for building LLM agents.**
 
-Connect to Anthropic or an OpenAI-compatible Chat Completions server, including
-Ollama, vLLM and llama.cpp. The model runs on the server, locally or remotely.
+- **Tool calling.** Register your C++ functions as tools. When the model
+  requests a tool, harnesscpp calls the function for you. It sends the result
+  back to the model automatically.
+- **Structured outputs.** Use `ask<T>()` to get the model's final answer as a
+  validated C++ struct.
+- **Streaming.** Receive text as it arrives in your application's main loop.
+- **Conversation history.** Save a conversation and resume it later.
+
+Connect to Anthropic or an OpenAI-compatible Chat Completions server.
+Local options include Ollama, vLLM and llama.cpp.
 
 [Quickstart](#quickstart-with-ollama) · [Install](#installation) ·
 [Guide](docs/guide.md) · [Cookbook](docs/cookbook.md) ·
 [Providers](docs/providers.md) · [Migrating from Scry](docs/migration.md)
 
-## From a C++ function to a typed answer
+## Run C++ tools automatically
 
-Suppose a greenhouse controller already knows how much water is left in its
-tank. Expose that reading to the model with one annotation.
+A greenhouse controller can read the water level in a tank. Annotate the
+function so the model knows what it does.
 
 ```cpp
 [[= schemacpp::tool{"Read the available water in liters"}]]
 double water_left() { return 5.0; }  // Replace with a sensor reading.
 ```
 
-Register the function on a [configured harness](#quickstart-with-ollama). Define the answer you want as a
-struct and ask the model to use the reading.
+Register the function on a [configured harness](#quickstart-with-ollama).
+[schemacpp](https://github.com/crybo-rybo/schemacpp) generates the tool's
+JSON schema from the function signature using C++26 static reflection (P2996).
+
+```cpp
+auto added = harness->tools().add<^^water_left>();
+if (!added) {
+    std::cerr << added.error().message << '\n';
+    return 1;
+}
+
+auto reply = harness->send_and_wait(*conversation, "How much water is left?");
+if (!reply) {
+    std::cerr << reply.error().message << '\n';
+    return 1;
+}
+std::cout << reply->text << '\n';
+```
+
+When the model requests `water_left`, harnesscpp checks the arguments.
+It runs the function on your application thread and sends the reading back
+to the model. If the model requests another tool, harnesscpp repeats the
+process. `send_and_wait()` returns the final text reply.
+
+You can [refuse a call before the function runs](docs/guide.md#refuse-or-limit-tool-calls).
+
+## Get a structured answer
+
+Use `ask<T>()` when your code needs specific fields from the final answer.
+Here the model uses the previous reading to make a watering plan.
 
 ```cpp
 struct WateringPlan {
@@ -35,14 +69,8 @@ struct WateringPlan {
     double liters_needed{};
 };
 
-auto added = harness->tools().add<^^water_left>();
-if (!added) {
-    std::cerr << added.error().message << '\n';
-    return 1;
-}
-
 auto plan = harness->ask<WateringPlan>(
-    *conversation, "Check the tank. Can I give 3 beds 2 liters each?");
+    *conversation, "Can I give 3 beds 2 liters each with the water left in the tank?");
 if (!plan) {
     std::cerr << plan.error().message << '\n';
     return 1;
@@ -50,11 +78,32 @@ if (!plan) {
 std::cout << std::boolalpha << plan->value.enough_water;  // expected: false
 ```
 
-[schemacpp](https://github.com/crybo-rybo/schemacpp) uses C++26 static reflection
-(P2996) to generate JSON schemas and codecs. **harnesscpp runs the agent loop.**
-It validates tool arguments, invokes your functions, sends results back to the
-model and validates the final answer. You can [reject calls or limit the number
-of rounds](docs/guide.md#refuse-or-limit-tool-calls).
+harnesscpp validates the fields and their types against `WateringPlan`.
+Your code can read the result directly from `plan->value`.
+You can also [request a struct without registering any tools](examples/typed_answer.cpp).
+
+## Stream a reply in your main loop
+
+Call `send()` once to start a turn. A worker thread handles network I/O.
+Call `update()` each frame to deliver new text to `on_text_delta`.
+Tools and callbacks run on the thread that calls `update()`.
+
+```cpp
+auto turn = harness->send(*conversation, "How much water should I add?", {
+    .on_text_delta = [](std::string_view text) { std::cout << text; },
+});
+if (!turn) {
+    std::cerr << turn.error().message << '\n';
+    return 1;
+}
+
+// Inside your frame loop
+harness->update({.time_budget = std::chrono::milliseconds{2}});
+```
+
+The time budget cannot interrupt a running tool.
+The [full example](examples/main_loop.cpp) shows how to handle completion
+and errors. See [how a turn works](docs/architecture.md) for more on threading.
 
 ## Choose an API
 
@@ -68,28 +117,6 @@ of rounds](docs/guide.md#refuse-or-limit-tool-calls).
 | Save and restore history | `Conversation::to_json()` and `from_json()` | [Persistence](docs/guide.md#save-a-conversation) |
 | Test without a model or API key | `testing::ScriptedServer` | [Scripted tool call](examples/testing_scripted.cpp) |
 
-### Streaming in an existing main loop
-
-Call `send()` once. Network I/O runs on a worker thread. Each frame, call
-`update()` on your application thread to deliver text and run tools there.
-
-```cpp
-auto turn = harness->send(*conversation, "How is the player doing?", {
-    .on_text_delta = [](std::string_view text) { std::cout << text; },
-});
-if (!turn) {
-    std::cerr << turn.error().message << '\n';
-    return 1;
-}
-
-// Inside your frame loop
-harness->update({.time_budget = std::chrono::milliseconds{2}});
-```
-
-The budget is soft. A running tool can take longer. The [full example](examples/main_loop.cpp)
-also handles completion and errors. See [how a turn works](docs/architecture.md)
-for threading, cancellation and history.
-
 ## Quickstart with Ollama
 
 From a checkout, build the examples with **GCC 16.2+**, **CMake 3.30+**,
@@ -102,8 +129,9 @@ cmake -S . -B build/quickstart -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" \
 cmake --build build/quickstart --target harnesscpp_quickstart_example harnesscpp_scripted_testing_example
 ```
 
-**Try it offline** first. The scripted example checks that the tool ran and
-the next request contained its result. It prints `passed` on success.
+**Try it offline** first. The scripted example checks that harnesscpp called
+the tool. It also checks that the next request contains the tool's result.
+It prints `passed` on success.
 
 ```sh
 ./build/quickstart/examples/harnesscpp_scripted_testing_example
@@ -164,22 +192,21 @@ The public API requires GCC 16.2+ for reflection, CMake 3.30+ and libcurl 7.84+.
 The CMake target supplies the compiler flags and
 [schemacpp 0.10](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.10.0).
 
-Add this after defining your application target. The repository is still hosted
-at `crybo-rybo/scry`. The Scry v0.12.0 release uses the old API.
+Add this to your CMake project after defining the `app` target.
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   harnesscpp
-  GIT_REPOSITORY https://github.com/crybo-rybo/scry.git
-  GIT_TAG main
+  GIT_REPOSITORY https://github.com/crybo-rybo/harnesscpp.git
+  GIT_TAG v0.13.0
 )
 FetchContent_MakeAvailable(harnesscpp)
 target_link_libraries(app PRIVATE harnesscpp::harnesscpp)
 ```
 
-Include `<harnesscpp/harnesscpp.hpp>`. For reproducible builds pin a commit
-containing the rename. To try a checkout directly, configure your application
+Include `<harnesscpp/harnesscpp.hpp>` in your application.
+To try a checkout directly, configure your application
 with `-DFETCHCONTENT_SOURCE_DIR_HARNESSCPP=/absolute/path/to/checkout`.
 
 Prefer an installed package? See [installing with CMake](docs/cookbook.md#install-a-cmake-package).
