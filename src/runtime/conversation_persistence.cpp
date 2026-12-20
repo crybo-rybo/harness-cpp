@@ -124,11 +124,15 @@ Result<schemacpp::Json> Conversation::to_json() const {
   if (auto status = validate_messages(*impl_->messages); !status) {
     return std::unexpected(std::move(status.error()));
   }
-  auto encoded = schemacpp::encode(ConversationDocumentView{
-      .messages = *impl_->messages,
-      .system_prompt = impl_->config.system_prompt,
-      .version = conversation_document_version,
-  });
+  // The turn machine and dispatch store canonical arguments and results, as
+  // does restore. Verbatim still checks their syntax and depth in the document.
+  auto encoded = schemacpp::encode(
+      ConversationDocumentView{
+          .messages = *impl_->messages,
+          .system_prompt = impl_->config.system_prompt,
+          .version = conversation_document_version,
+      },
+      {.json = schemacpp::JsonSpelling::verbatim});
   if (!encoded) {
     return std::unexpected(invalid_document(encoded.error()));
   }

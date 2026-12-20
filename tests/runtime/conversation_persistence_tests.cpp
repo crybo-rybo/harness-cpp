@@ -211,6 +211,10 @@ TEST_CASE("Conversation::from_json reports which part of the document it rejecte
       // The version is read first, so another version's shape is not reported.
       {R"({"messages":{},"version":2})",
        "Conversation document version is not supported"},
+      {document(
+           R"([{"content":[{"arguments":null,"id":"id","name":"tool","type":"tool_call"}],"role":"assistant"}])",
+           R"("")", "2"),
+       "Conversation document version is not supported"},
       {R"({"messages":[],"system_prompt":0,"version":1})",
        "Conversation document at $.system_prompt must be a string"},
       {document(R"([{"content":[],"role":"system"}])"),
@@ -234,6 +238,16 @@ TEST_CASE("Conversation::from_json reports which part of the document it rejecte
       {document(
            R"([{"content":[{"arguments":{},"id":"id","name":"tool","type":"tool_call"}],"role":"user"}])"),
        "Tool-call blocks require the assistant role"},
+      {document(
+           R"([{"content":[{"id":"id","name":"tool","type":"tool_call"}],"role":"assistant"}])"),
+       "Conversation document at $.messages[0].content[0].arguments is a required "
+       "member"},
+      {document(
+           R"([{"content":[{"arguments":null,"id":"id","name":"tool","type":"tool_call"}],"role":"assistant"}])"),
+       "Tool-call block field 'arguments' must be an object"},
+      {document(
+           R"([{"content":[{"arguments":1,"id":"id","name":"tool","type":"tool_call"}],"role":"assistant"}])"),
+       "Tool-call block field 'arguments' must be an object"},
       {document(
            R"([{"content":[{"arguments":[],"id":"id","name":"tool","type":"tool_call"}],"role":"assistant"}])"),
        "Tool-call block field 'arguments' must be an object"},
@@ -276,6 +290,28 @@ TEST_CASE("Conversation::from_json rejects a document truncated after a token") 
 
   require_invalid_document(complete.substr(0, complete.size() - 1));
   require_invalid_document(R"({"messages":[],"system_prompt":"","version":1)");
+}
+
+TEST_CASE("version 1 allows any result root within the document depth limit") {
+  const auto with_result = [](const std::string& value) {
+    return document(R"([{"content":[{"is_error":false,"result":)" + value +
+                    R"(,"tool_call_id":"a","type":"tool_result"}],"role":"user"}])");
+  };
+  // The document, messages, message, content and block occupy five levels.
+  constexpr auto depth = schemacpp::max_json_depth - 5;
+  const auto deepest = std::string(depth, '[') + std::string(depth, ']');
+  for (const auto& value : std::vector<std::string>{R"([{"data":"SGk="}])", R"("SGk=")",
+                                                    "42", "false", "null", deepest}) {
+    CAPTURE(value);
+    const auto input = with_result(value);
+    auto restored = harnesscpp::Conversation::from_json({.text = input});
+    REQUIRE(restored);
+    const auto saved = restored->to_json();
+    REQUIRE(saved);
+    CHECK(saved->text == input);
+  }
+  require_invalid_document(with_result("[" + deepest + "]"));
+  require_invalid_document(with_result(R"({"data":})"));
 }
 
 TEST_CASE("a history ending in tool results round-trips through persistence") {
