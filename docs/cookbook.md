@@ -30,8 +30,8 @@ Use `tools.to_json()` to inspect your own registry before moving it into
 ./build/demo/examples/harnesscpp_scripted_testing_example
 ```
 
-[testing_scripted.cpp](../examples/testing_scripted.cpp) queues a weather tool
-request and a final text reply on a loopback HTTP server. It checks the tool
+[testing_scripted.cpp](../examples/testing_scripted.cpp) queues an order lookup
+and a final text reply on a loopback HTTP server. It checks the tool
 call count and the second request body. Replace the scripted arguments with
 an out-of-range value to test validation. Assert that your handler did not run
 and that the next request contains an error.

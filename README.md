@@ -26,26 +26,46 @@ Local options include Ollama, vLLM and llama.cpp.
 
 ## Let an LLM use your C++ functions
 
-Your greenhouse app already reads a water sensor. To let users ask “How
-much water is left?”, add a description to the function that reads it.
+A customer asks, “Where is order 1042?” Your app already knows how to
+look up an order. Add a description to make that function available as a tool.
 
 ```cpp
-[[= schemacpp::tool{"Read the available water in liters"}]]
-double water_left() { return 5.0; }  // Replace with a sensor reading.
+[[= schemacpp::tool{"Track an order"}]]
+std::string order_status(int order_id) {
+    if (order_id == 1042) {
+        return "Out for delivery. Expected by 6 PM.";
+    }
+    return "Order not found.";
+}
 ```
 
 Register the function once on a [configured harness](#quickstart-with-ollama).
-Then use `send_and_wait()` for each question.
 
 ```cpp
 auto& tools = harness->tools();
-const auto added = tools.add<^^water_left>();
+const auto added = tools.add<^^order_status>();
 if (!added) {
     std::cerr << added.error().message << '\n';
     return 1;
 }
+```
 
-const std::string question = "How much water is left?";
+Start a conversation. Tell the model when to use the tool.
+
+```cpp
+harnesscpp::ConversationConfig instructions;
+instructions.system_prompt = "Use order_status to look up orders.";
+auto conversation = harnesscpp::Conversation::create(instructions);
+if (!conversation) {
+    std::cerr << conversation.error().message << '\n';
+    return 1;
+}
+```
+
+Pass the customer's question to `send_and_wait()`.
+
+```cpp
+const std::string question = "Where is order 1042?";
 const auto reply = harness->send_and_wait(*conversation, question);
 if (!reply) {
     std::cerr << reply.error().message << '\n';
@@ -54,8 +74,12 @@ if (!reply) {
 std::cout << reply->text << '\n';
 ```
 
-Read the final answer from `reply->text`. If the model requests `water_left`,
-harnesscpp runs the function and sends the reading back automatically.
+When the model requests the lookup, harnesscpp calls `order_status(1042)`
+for you. It sends the result back to the model. You get the final answer
+in `reply->text`.
+
+> Order 1042 is out for delivery and should arrive by 6 PM.
+
 You can [refuse a call before the function runs](docs/guide.md#refuse-or-limit-tool-calls).
 
 You don't have to write a JSON schema for the tool.
@@ -64,34 +88,35 @@ function signature using C++26 static reflection (P2996).
 
 ## Get the answer as a C++ struct
 
-Your UI can use a Boolean to decide whether to show a low-water warning.
-Define the fields you need in a struct. Leave off default initializers so
-the model must supply both fields. Pass the type to `ask<T>()`.
+You can also fill in a support ticket from a customer's message.
+Define the fields you want to extract. Leave off default initializers
+to make both fields required.
 
 ```cpp
-struct WateringPlan {
-    bool enough_water;
-    double liters_needed;
+struct OrderInquiry {
+    int order_id;
+    std::string item;
 };
+```
 
+Pass the type to `ask<T>()`. This example needs no order lookup.
+
+```cpp
 const std::string request =
-    "How many liters in total do 3 beds need at 2 liters each? "
-    "Is there enough water in the tank?";
-const auto plan = harness->ask<WateringPlan>(*conversation, request);
-if (!plan) {
-    std::cerr << plan.error().message << '\n';
+    "Extract the order number and item from this message. "
+    "'Where are the headphones I bought in order 1042?'";
+const auto answer = harness->ask<OrderInquiry>(*conversation, request);
+if (!answer) {
+    std::cerr << answer.error().message << '\n';
     return 1;
 }
 
-const WateringPlan& watering = plan->value;
-if (!watering.enough_water) {
-    std::cout << "Low water. You need " << watering.liters_needed
-              << " liters in total.\n";
-}
+const OrderInquiry& inquiry = answer->value;
+std::cout << inquiry.order_id << " - " << inquiry.item << '\n';
 ```
 
-With five liters in the tank, the expected output is `Low water. You need 6 liters in total.`
-You can also [request a struct without registering any tools](examples/typed_answer.cpp).
+The expected output is `1042 - headphones`.
+See the [complete example of a typed answer](examples/typed_answer.cpp).
 
 ## Stream a reply in your main loop
 
@@ -105,7 +130,8 @@ callbacks.on_text_delta = [](std::string_view text) {
     std::cout << text << std::flush;
 };
 
-const std::string follow_up = "How much water should I add?";
+const std::string follow_up =
+    "Write a short update for the customer. Order 1042 is due by 6 PM.";
 auto turn = harness->send(*conversation, follow_up, std::move(callbacks));
 if (!turn) {
     std::cerr << turn.error().message << '\n';
@@ -132,7 +158,7 @@ The [architecture guide](docs/architecture.md) explains the threading model.
 |---|---|---|
 | Wait for a text reply | `send_and_wait()` | [One tool and one question](examples/quickstart.cpp) |
 | Get a validated C++ struct | `ask<T>()` or `send<T>()` | [Typed answers](examples/typed_answer.cpp) |
-| Register functions or stateful objects | `ToolRegistry::add()` | [Greenhouse controls](examples/tools.cpp) |
+| Register functions or stateful objects | `ToolRegistry::add()` | [Stateful tools](examples/tools.cpp) |
 | Stream into a game or UI | `send()` and `update()` | [Frame loop](examples/main_loop.cpp) |
 | Approve or refuse a tool call | `on_tool_request` | [Tool controls](docs/guide.md#refuse-or-limit-tool-calls) |
 | Save and restore history | `Conversation::to_json()` and `from_json()` | [Persistence](docs/guide.md#save-a-conversation) |
@@ -158,7 +184,7 @@ The test prints `passed` when the scripted server receives the tool result.
 ```
 
 For a live reply, start Ollama locally, then run the following commands.
-The weather tool returns a fixed reading so you can try it without a weather API.
+The example uses one sample order. You can try it without a database.
 
 ```sh
 ollama pull qwen2.5:7b
@@ -174,14 +200,17 @@ Here is the complete [quickstart.cpp](examples/quickstart.cpp).
 #include <string>
 #include <utility>
 
-// Replace this fixed reading with a call to your weather service.
-[[= schemacpp::tool{"Get the weather"}]] std::string weather(std::string city) {
-  return city + ": 18C and sunny";
+// Replace this sample order with a lookup in your database.
+[[= schemacpp::tool{"Track an order"}]] std::string order_status(int order_id) {
+  if (order_id == 1042) {
+    return "Out for delivery. Expected by 6 PM.";
+  }
+  return "Order not found.";
 }
 
 int main() {
   harnesscpp::ToolRegistry tools;
-  const auto added = tools.add<^^weather>();
+  const auto added = tools.add<^^order_status>();
   if (!added) {
     std::cerr << added.error().message << '\n';
     return 1;
@@ -199,13 +228,15 @@ int main() {
     return 1;
   }
 
-  auto conversation = harnesscpp::Conversation::create();
+  harnesscpp::ConversationConfig instructions;
+  instructions.system_prompt = "Use order_status to look up orders.";
+  auto conversation = harnesscpp::Conversation::create(instructions);
   if (!conversation) {
     std::cerr << conversation.error().message << '\n';
     return 1;
   }
 
-  const std::string question = "Do I need an umbrella in Oslo today?";
+  const std::string question = "Where is order 1042?";
   const auto reply = harness->send_and_wait(*conversation, question);
   if (!reply) {
     std::cerr << reply.error().message << '\n';

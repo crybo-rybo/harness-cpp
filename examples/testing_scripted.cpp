@@ -8,8 +8,11 @@
 #include <string>
 #include <utility>
 
-[[= schemacpp::tool{"Get the weather"}]] std::string weather(std::string city) {
-  return city + ": 18C and sunny";
+[[= schemacpp::tool{"Track an order"}]] std::string order_status(int order_id) {
+  if (order_id == 1042) {
+    return "Out for delivery. Expected by 6 PM.";
+  }
+  return "Order not found.";
 }
 
 int main() {
@@ -19,11 +22,11 @@ int main() {
     return 1;
   }
 
-  // First the model asks for a weather reading.
-  const std::string arguments = R"({"city":"Oslo"})";
+  // First the model asks for the delivery status.
+  const std::string arguments = R"({"order_id":1042})";
   const harnesscpp::testing::ToolUseBlock call{
       .id = "call-1",
-      .name = "weather",
+      .name = "order_status",
       .arguments = arguments,
   };
   const auto tool_stream = harnesscpp::testing::anthropic_tool_stream({call});
@@ -32,14 +35,15 @@ int main() {
   server->enqueue(std::move(first_reply));
 
   // After receiving the tool result, the model answers the question.
-  const std::string expected = "No umbrella needed.";
+  const std::string expected =
+      "Order 1042 is out for delivery and should arrive by 6 PM.";
   const auto text_stream = harnesscpp::testing::anthropic_text_stream(expected);
   harnesscpp::testing::ScriptedResponse final_reply;
   final_reply.body_chunks.push_back(text_stream);
   server->enqueue(std::move(final_reply));
 
   harnesscpp::ToolRegistry tools;
-  const auto added = tools.add<^^weather>();
+  const auto added = tools.add<^^order_status>();
   if (!added) {
     std::cerr << added.error().message << '\n';
     return 1;
@@ -56,13 +60,15 @@ int main() {
     return 1;
   }
 
-  auto conversation = harnesscpp::Conversation::create();
+  harnesscpp::ConversationConfig instructions;
+  instructions.system_prompt = "Use order_status to look up orders.";
+  auto conversation = harnesscpp::Conversation::create(instructions);
   if (!conversation) {
     std::cerr << conversation.error().message << '\n';
     return 1;
   }
 
-  const std::string question = "Umbrella today?";
+  const std::string question = "Where is order 1042?";
   const auto reply = harness->send_and_wait(*conversation, question);
   if (!reply) {
     std::cerr << reply.error().message << '\n';
@@ -72,7 +78,8 @@ int main() {
   const auto requests = server->requests();
   const bool called_once = reply->tool_call_count == 1;
   const bool sent_result =
-      requests.size() == 2 && requests[1].body.contains("Oslo: 18C and sunny");
+      requests.size() == 2 &&
+      requests[1].body.contains("Out for delivery. Expected by 6 PM.");
   if (!called_once || !sent_result || reply->text != expected) {
     std::cerr << "failed\n";
     return 1;
