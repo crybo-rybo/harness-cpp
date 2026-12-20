@@ -5,12 +5,12 @@
 #include "runtime/worker.hpp"
 
 #include <cstdint>
+#include <harnesscpp/config.hpp>
+#include <harnesscpp/harness.hpp>
+#include <harnesscpp/tool_registry.hpp>
 #include <memory>
-#include <scry/config.hpp>
-#include <scry/harness.hpp>
-#include <scry/tool_registry.hpp>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 class HarnessTestAccess final {
 public:
@@ -24,4 +24,4 @@ public:
          WorkerTimeSource time = {}, ToolRegistry tools = {});
 };
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

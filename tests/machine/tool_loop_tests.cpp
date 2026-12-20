@@ -8,7 +8,7 @@
 #include <vector>
 
 using namespace std::chrono_literals;
-using namespace scry::detail::machine_test;
+using namespace harnesscpp::detail::machine_test;
 
 namespace {
 
@@ -31,7 +31,7 @@ const Message& message_at(const std::vector<Message>& messages, const std::size_
 }
 
 void check_rejected_response(ModelResponse response,
-                             const scry::ErrorCategory category) {
+                             const harnesscpp::ErrorCategory category) {
   const auto provider_request_id = response.provider_request_id;
   auto machine = make_machine();
   begin(machine);
@@ -100,7 +100,7 @@ TEST_CASE("multi-round completion carries the transactional transcript and total
   CHECK(commit.attempt_count == 3);
   CHECK(commit.usage.input_tokens == 18);
   CHECK(commit.usage.output_tokens == 23);
-  CHECK(commit.finish_reason == scry::FinishReason::completed);
+  CHECK(commit.finish_reason == harnesscpp::FinishReason::completed);
   CHECK(commit.provider_request_id == "final-request");
   // The user message the turn opened with, then one assistant/results pair per
   // tool round, then the final assistant reply.
@@ -178,7 +178,7 @@ TEST_CASE("tool-round cap fails before publishing any call from excess round") {
   const auto excess =
       machine.on_model_completed(tool_response({tool_call("call-2", "again")}));
   const auto& error = expect_action<ErrorEvent>(excess).error;
-  CHECK(error.category == scry::ErrorCategory::max_tool_rounds);
+  CHECK(error.category == harnesscpp::ErrorCategory::max_tool_rounds);
   CHECK(error.turn_id == turn_id);
   CHECK(error.attempt == 2);
   CHECK(error.provider_request_id == "tool-request");
@@ -186,7 +186,7 @@ TEST_CASE("tool-round cap fails before publishing any call from excess round") {
 }
 
 TEST_CASE("model completion validates finish and content consistency") {
-  using scry::ErrorCategory;
+  using harnesscpp::ErrorCategory;
 
   SECTION("tool-use finish requires at least one call") {
     check_rejected_response(tool_response({TextBlock{.text = "none"}}),
@@ -195,7 +195,7 @@ TEST_CASE("model completion validates finish and content consistency") {
 
   SECTION("calls require a tool-use finish") {
     auto response = tool_response();
-    response.finish_reason = scry::FinishReason::completed;
+    response.finish_reason = harnesscpp::FinishReason::completed;
     check_rejected_response(std::move(response), ErrorCategory::protocol);
   }
 
@@ -210,7 +210,7 @@ TEST_CASE("model completion validates finish and content consistency") {
 }
 
 TEST_CASE("model completion validates tool call identities and arguments") {
-  using scry::ErrorCategory;
+  using harnesscpp::ErrorCategory;
 
   SECTION("call ID must be non-empty") {
     check_rejected_response(tool_response({tool_call("", "lookup")}),
@@ -272,7 +272,7 @@ TEST_CASE("tool argument byte limit is exact and checked before dispatch") {
     const auto action = machine.on_model_completed(
         tool_response({tool_call("call-1", "tool", R"({"ab":1})")}));
     CHECK(expect_action<ErrorEvent>(action).error.category ==
-          scry::ErrorCategory::resource_limit);
+          harnesscpp::ErrorCategory::resource_limit);
   }
 }
 
@@ -287,7 +287,7 @@ TEST_CASE("tool argument byte limit counts the canonical text") {
     const auto action = machine.on_model_completed(
         tool_response({tool_call("call-1", "tool", R"({"v":1e15})")}));
     CHECK(expect_action<ErrorEvent>(action).error.category ==
-          scry::ErrorCategory::resource_limit);
+          harnesscpp::ErrorCategory::resource_limit);
   }
 
   SECTION("the same arguments fit a limit of their canonical size") {
@@ -329,7 +329,7 @@ TEST_CASE("tool arguments nest no deeper than a request body can carry them") {
     const auto action = machine.on_model_completed(
         tool_response({tool_call("call-1", "tool", nested_arguments(252))}));
     CHECK(expect_action<ErrorEvent>(action).error.category ==
-          scry::ErrorCategory::protocol);
+          harnesscpp::ErrorCategory::protocol);
   }
 }
 
@@ -343,18 +343,19 @@ TEST_CASE("tool-call IDs remain unique across the full turn") {
 
   const auto duplicate = machine.on_model_completed(tool_response());
   CHECK(expect_action<ErrorEvent>(duplicate).error.category ==
-        scry::ErrorCategory::protocol);
+        harnesscpp::ErrorCategory::protocol);
 }
 
 TEST_CASE("framework tool execution failure terminates from awaiting tool") {
   auto machine = make_machine();
   enter_awaiting_tool(machine);
 
-  auto framework_error = error(scry::ErrorCategory::resource_limit, "result too large");
+  auto framework_error =
+      error(harnesscpp::ErrorCategory::resource_limit, "result too large");
   framework_error.provider_request_id.clear();
   const auto failed = machine.on_tool_failure(std::move(framework_error));
   const auto& published = expect_action<ErrorEvent>(failed).error;
-  CHECK(published.category == scry::ErrorCategory::resource_limit);
+  CHECK(published.category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(published.message == "result too large");
   CHECK(published.turn_id == turn_id);
   CHECK(published.attempt == 1);
@@ -370,7 +371,7 @@ TEST_CASE("retry caps and elapsed windows reset for each model request") {
   begin(machine, 0ms);
 
   auto failed =
-      machine.on_attempt_failed(error(scry::ErrorCategory::network), at(100ms));
+      machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network), at(100ms));
   auto wake = machine.on_retry_wake(expect_action<ScheduleRetryWake>(failed).deadline);
   static_cast<void>(expect_action<IssueModelRequest>(wake));
   CHECK(machine.attempt_count() == 2);
@@ -381,7 +382,8 @@ TEST_CASE("retry caps and elapsed windows reset for each model request") {
   static_cast<void>(expect_action<IssueModelRequest>(next));
   CHECK(machine.attempt_count() == 3);
 
-  failed = machine.on_attempt_failed(error(scry::ErrorCategory::network), at(10'100ms));
+  failed = machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network),
+                                     at(10'100ms));
   const auto& schedule = expect_action<ScheduleRetryWake>(failed);
   wake = machine.on_retry_wake(schedule.deadline);
   static_cast<void>(expect_action<IssueModelRequest>(wake));
@@ -395,7 +397,7 @@ TEST_CASE("retry attempts reissue one shared request snapshot") {
   const auto* snapshot = issued.request.get();
 
   const auto failed =
-      machine.on_attempt_failed(error(scry::ErrorCategory::network), at(1ms));
+      machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network), at(1ms));
   const auto deadline = expect_action<ScheduleRetryWake>(failed).deadline;
   const auto retry = machine.on_retry_wake(deadline);
   const auto& reissued = expect_action<IssueModelRequest>(retry);

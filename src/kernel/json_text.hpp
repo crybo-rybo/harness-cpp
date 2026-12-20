@@ -2,13 +2,13 @@
 
 #include "kernel/error.hpp"
 
+#include <harnesscpp/error.hpp>
 #include <schemacpp/json.hpp>
-#include <scry/error.hpp>
 #include <string_view>
 
-// Scry's text-level JSON operations, which the rest of src/ uses. Scry has no
-// JSON implementation of its own: these are thin layers over schemacpp's public
-// C++23 JSON core (<schemacpp/json.hpp>) that report a failure as a Scry Error
+// harnesscpp's text-level JSON operations, which the rest of src/ uses. harnesscpp has
+// no JSON implementation of its own: these are thin layers over schemacpp's public
+// C++23 JSON core (<schemacpp/json.hpp>) that report a failure as a harnesscpp Error
 // under the caller's category. Outside them, parsed JSON is read through
 // schemacpp::JsonView and typed values through schemacpp's codec.
 //
@@ -16,7 +16,7 @@
 // second part is schemacpp::JsonView::parse()'s sentence. That sentence holds only
 // fixed words and a position, so it repeats none of the text. A root of the wrong
 // kind fails with `failure_message` alone.
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 // Validates JSON text without materializing a document; see
 // schemacpp::is_valid_json. The object variant also requires the root to be an
@@ -48,4 +48,4 @@ canonicalize_json_object(const schemacpp::Json& json, ErrorCategory category,
 // `{"error":<message>}`, with the message quoted by schemacpp::escape_json_string.
 [[nodiscard]] schemacpp::Json make_json_error_object(std::string_view message);
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

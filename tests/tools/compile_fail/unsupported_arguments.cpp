@@ -1,10 +1,10 @@
-#include <scry/tool_registry.hpp>
+#include <harnesscpp/tool_registry.hpp>
 
 struct UnsupportedArguments {
   char value{};
 };
 
-void register_tool(scry::ToolRegistry& registry) {
+void register_tool(harnesscpp::ToolRegistry& registry) {
   const auto status = registry.add<UnsupportedArguments>(
       {
           .name = "unsupported_arguments",

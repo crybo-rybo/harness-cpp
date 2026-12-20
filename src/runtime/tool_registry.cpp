@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 const RegisteredTool* find_tool(const ToolSnapshot& tools,
                                 const std::string_view name) noexcept {
@@ -22,9 +22,9 @@ const RegisteredTool* find_tool(const ToolSnapshot& tools,
   return found == tools.end() ? nullptr : found->get();
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail
 
-namespace scry {
+namespace harnesscpp {
 namespace {
 
 // The ToolRegistry::to_json() document, borrowed from the registered definitions.
@@ -250,9 +250,9 @@ Result<schemacpp::Json> ToolRegistry::to_json() const {
   return std::move(*encoded);
 }
 
-} // namespace scry
+} // namespace harnesscpp
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 void ToolRegistryAccess::ensure_active(ToolRegistry& tools) {
   if (tools.impl_ == nullptr) {
@@ -265,4 +265,4 @@ FrozenToolSnapshot ToolRegistryAccess::snapshot(ToolRegistry& tools) {
   return tools.impl_->snapshot();
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

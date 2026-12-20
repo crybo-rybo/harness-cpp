@@ -1,18 +1,18 @@
 #pragma once
 
 #include <cstddef>
+#include <harnesscpp/config.hpp>
+#include <harnesscpp/events.hpp>
+#include <harnesscpp/message.hpp>
+#include <harnesscpp/tool.hpp>
 #include <limits>
 #include <memory>
 #include <schemacpp/json.hpp>
-#include <scry/config.hpp>
-#include <scry/events.hpp>
-#include <scry/message.hpp>
-#include <scry/tool.hpp>
 #include <string>
 #include <variant>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 // Immutable collections shared across threads and turns. One shared pointer
 // covers the whole vector rather than each element, so handing a snapshot to
@@ -94,4 +94,4 @@ message_payload_bytes(const Message& message) noexcept {
   return total;
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

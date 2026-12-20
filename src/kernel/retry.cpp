@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <limits>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 namespace {
 
 using MillisecondsRep = std::chrono::milliseconds::rep;
@@ -78,4 +78,4 @@ retry_delay(const RetryPolicy& policy, const std::uint32_t failed_attempt,
   return std::min(delay, max_backoff);
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

@@ -5,17 +5,17 @@
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <harnesscpp/config.hpp>
 #include <optional>
-#include <scry/config.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 namespace {
-using namespace scry;
-using namespace scry::detail;
-using namespace scry::test_fixtures;
+using namespace harnesscpp;
+using namespace harnesscpp::detail;
+using namespace harnesscpp::test_fixtures;
 [[nodiscard]] ProviderDecodeState text_state(const ProviderAdapter& adapter) {
   ProviderDecodeState state;
   start_anthropic_message(adapter, state);

@@ -18,7 +18,7 @@
 #include <variant>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -487,7 +487,7 @@ void apply_stop_reason(const std::optional<std::string>& reason,
   return {};
 }
 
-// Scry drops thinking text and signatures, so it keeps no thinking bytes and
+// harnesscpp drops thinking text and signatures, so it keeps no thinking bytes and
 // consumes no semantic output.
 [[nodiscard]] Status skip_thinking_delta(const EventContext& context) {
   if (context.decode.active_skipped != AnthropicSkippedBlock::thinking) {
@@ -646,4 +646,4 @@ std::unique_ptr<ProviderAdapter> make_provider_adapter(const ProviderDialect dia
   std::unreachable();
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

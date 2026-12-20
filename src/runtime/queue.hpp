@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 // The bytes an event holds against its turn's queue budget.
 [[nodiscard]] std::size_t event_payload_bytes(const WorkerEvent& event) noexcept;
@@ -70,4 +70,4 @@ private:
   std::unordered_map<TurnId, std::size_t, TurnIdHash> bytes_by_turn_{};
 };
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

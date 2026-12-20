@@ -1,21 +1,21 @@
-# Scry
+# harnesscpp
 
-Scry is a C++26 library for putting an LLM inside your application. You send a
-message; Scry streams the reply, runs the C++ functions the model calls as
+harnesscpp is a C++26 library for putting an LLM inside your application. You send a
+message; harnesscpp streams the reply, runs the C++ functions the model calls as
 tools, and keeps the conversation history.
 
 A tool is an ordinary annotated function. Static reflection generates its JSON
 schema and argument decoding, so there is no JSON to write. Network I/O happens
 on a background thread, and your tools and callbacks run on yours.
 
-Scry works with Anthropic and with any OpenAI-compatible server, such as Ollama.
+harnesscpp works with Anthropic and with any OpenAI-compatible server, such as Ollama.
 
 ## Quickstart
 
 <!-- examples/quickstart.cpp -->
 ```cpp
+#include <harnesscpp/harnesscpp.hpp>
 #include <iostream>
-#include <scry/scry.hpp>
 #include <string>
 #include <utility>
 
@@ -27,19 +27,19 @@ Scry works with Anthropic and with any OpenAI-compatible server, such as Ollama.
 }
 
 int main() {
-  scry::ToolRegistry tools;
+  harnesscpp::ToolRegistry tools;
   if (auto added = tools.add<^^weather>(); !added) {
     std::cerr << added.error().message << '\n';
     return 1;
   }
 
   // A local Ollama server: `ollama pull qwen2.5:7b`.
-  auto harness =
-      scry::Harness::create({.base_url = "http://127.0.0.1:11434/v1",
-                             .model = "qwen2.5:7b",
-                             .dialect = scry::ProviderDialect::openai_compatible},
-                            std::move(tools));
-  auto conversation = scry::Conversation::create();
+  auto harness = harnesscpp::Harness::create(
+      {.base_url = "http://127.0.0.1:11434/v1",
+       .model = "qwen2.5:7b",
+       .dialect = harnesscpp::ProviderDialect::openai_compatible},
+      std::move(tools));
+  auto conversation = harnesscpp::Conversation::create();
   if (!harness || !conversation) {
     std::cerr << (harness ? conversation.error() : harness.error()).message << '\n';
     return 1;
@@ -63,25 +63,25 @@ Linux or macOS. Clang and MSVC do not support C++26 reflection yet.
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
-  scry
+  harnesscpp
   GIT_REPOSITORY https://github.com/crybo-rybo/scry.git
   GIT_TAG main # Pin a revision containing the schemacpp upgrade for reproducible builds.
 )
-FetchContent_MakeAvailable(scry)
-target_link_libraries(app PRIVATE scry::scry)
+FetchContent_MakeAvailable(harnesscpp)
+target_link_libraries(app PRIVATE harnesscpp::harnesscpp)
 ```
 
-The `scry::scry` target brings the compiler flags with it, along with
+The `harnesscpp::harnesscpp` target brings the compiler flags with it, along with
 [schemacpp v0.10.0](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.10.0)
 for reflection. Scry v0.12.0 predates the rename. To build against a local
-checkout, set `FETCHCONTENT_SOURCE_DIR_SCRY` to its absolute path. See the
+checkout, set `FETCHCONTENT_SOURCE_DIR_HARNESSCPP` to its absolute path. See the
 [migration notes](docs/schemacpp.md) for build options and API changes.
 
-To use an installed copy instead, build and install Scry:
+To use an installed copy instead, build and install harnesscpp:
 
 ```sh
 cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_COMPILER=g++-16 -DSCRY_BUILD_TESTS=OFF -DSCRY_BUILD_EXAMPLES=OFF
+  -DCMAKE_CXX_COMPILER=g++-16 -DHARNESSCPP_BUILD_TESTS=OFF -DHARNESSCPP_BUILD_EXAMPLES=OFF
 cmake --build build/release
 cmake --install build/release --prefix /your/prefix
 ```
@@ -89,16 +89,16 @@ cmake --install build/release --prefix /your/prefix
 Then configure your project with `-DCMAKE_PREFIX_PATH=/your/prefix`:
 
 ```cmake
-find_package(scry 0.12.0 CONFIG REQUIRED)
-target_link_libraries(app PRIVATE scry::scry)
+find_package(harnesscpp 0.13.0 CONFIG REQUIRED)
+target_link_libraries(app PRIVATE harnesscpp::harnesscpp)
 ```
 
-Scry is pre-1.0: a minor release can change the API.
+harnesscpp is pre-1.0: a minor release can change the API.
 
 ## Learn more
 
 The [guide](docs/guide.md) covers each task in a few lines. The public headers in
-[include/scry/](include/scry/) are the API reference. Each example is one short
+[include/harnesscpp/](include/harnesscpp/) are the API reference. Each example is one short
 file:
 
 | Example | Shows |
@@ -109,7 +109,7 @@ file:
 | [typed_answer.cpp](examples/typed_answer.cpp) | A reply that is a C++ struct |
 | [testing_scripted.cpp](examples/testing_scripted.cpp) | Testing your application without a model |
 
-## Build and test Scry
+## Build and test harnesscpp
 
 ```sh
 ./scripts/test.sh                # PRESET=asan or PRESET=tsan for the sanitizers

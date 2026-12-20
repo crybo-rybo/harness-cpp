@@ -5,12 +5,12 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <harnesscpp/config.hpp>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/harness.hpp>
 #include <limits>
 #include <new>
 #include <optional>
-#include <scry/config.hpp>
-#include <scry/error.hpp>
-#include <scry/harness.hpp>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -19,7 +19,7 @@
 namespace {
 
 using namespace std::chrono_literals;
-using scry::Config;
+using harnesscpp::Config;
 
 [[nodiscard]] Config valid_config() {
   return {
@@ -31,7 +31,7 @@ using scry::Config;
 
 [[nodiscard]] Config openai_config() {
   auto config = valid_config();
-  config.dialect = scry::ProviderDialect::openai_compatible;
+  config.dialect = harnesscpp::ProviderDialect::openai_compatible;
   return config;
 }
 
@@ -55,7 +55,7 @@ constexpr std::string_view bad_timeouts =
     "transport timeouts must be greater than 0 (transfer may be unset)";
 constexpr std::string_view bad_header = "extra header name or value is invalid";
 constexpr std::string_view header_collision =
-    "extra header collides with a Scry-managed header";
+    "extra header collides with a harnesscpp-managed header";
 constexpr std::string_view bad_path =
     "proxy or CA bundle path contains invalid characters";
 
@@ -74,14 +74,14 @@ template <typename Mutate>
 [[nodiscard]] Config with_header(std::string name, std::string value) {
   return with([&](Config& c) {
     c.extra_headers = {
-        scry::HttpHeader{.name = std::move(name), .value = std::move(value)}};
+        harnesscpp::HttpHeader{.name = std::move(name), .value = std::move(value)}};
   });
 }
 
 void require_rejected(const Config& config, const std::string_view message) {
-  const auto status = scry::detail::validate_config(config);
+  const auto status = harnesscpp::detail::validate_config(config);
   REQUIRE_FALSE(status);
-  CHECK(status.error().category == scry::ErrorCategory::invalid_config);
+  CHECK(status.error().category == harnesscpp::ErrorCategory::invalid_config);
   CHECK(status.error().message == message);
 }
 
@@ -92,36 +92,37 @@ TEST_CASE("configuration accepts every valid shape") {
       valid_config(),
       with([](Config& c) { c.base_url = "http://localhost:8080/v1"; }),
       with([](Config& c) {
-        c.extra_headers = {scry::HttpHeader{.name = "x-scry-example", .value = "1"}};
+        c.extra_headers = {
+            harnesscpp::HttpHeader{.name = "x-harnesscpp-example", .value = "1"}};
         c.proxy = "http://proxy.internal:3128";
         c.ca_bundle_path = "/etc/ssl/certs/corporate.pem";
       }),
-      with_header("x-scry-example", "before\tafter"),
+      with_header("x-harnesscpp-example", "before\tafter"),
       with([](Config& c) { c.max_tool_calls_per_turn.reset(); }),
       with([](Config& c) { c.max_tool_calls_per_turn = 1; }),
       with([](Config& c) { c.timeouts.transfer = {}; }),
-      with([](Config& c) { c.reasoning_mode = scry::ReasoningMode::disabled; },
+      with([](Config& c) { c.reasoning_mode = harnesscpp::ReasoningMode::disabled; },
            openai_config()),
       // An unset max_tokens is omitted from the request; the server default applies.
       with([](Config& c) { c.sampling.max_tokens.reset(); }, openai_config()),
   };
   for (const auto& config : accepted) {
-    CHECK(scry::detail::validate_config(config));
+    CHECK(harnesscpp::detail::validate_config(config));
   }
 
   for (const std::optional<double> temp :
        {std::optional<double>{}, std::optional{0.0}, std::optional{1.0}}) {
-    CHECK(scry::detail::validate_config(
+    CHECK(harnesscpp::detail::validate_config(
         with([temp](Config& c) { c.sampling.temperature = temp; })));
   }
 
   // OpenAI-compatible local servers need no auth and take wider sampling bounds.
   for (const std::optional<double> temp :
        {std::optional<double>{}, std::optional{0.0}, std::optional{1.5}}) {
-    CHECK(scry::detail::validate_config(
+    CHECK(harnesscpp::detail::validate_config(
         with([temp](Config& c) { c.sampling.temperature = temp; }, openai_config())));
   }
-  CHECK(scry::detail::validate_config(with(
+  CHECK(harnesscpp::detail::validate_config(with(
       [](Config& c) {
         c.api_key.clear();
         c.sampling.temperature = 2.0;
@@ -132,7 +133,7 @@ TEST_CASE("configuration accepts every valid shape") {
   // Every seed value is the server's to interpret, including both extremes.
   for (const auto seed :
        {std::uint32_t{0}, std::numeric_limits<std::uint32_t>::max()}) {
-    CHECK(scry::detail::validate_config(
+    CHECK(harnesscpp::detail::validate_config(
         with([seed](Config& c) { c.sampling.seed = seed; }, openai_config())));
   }
 }
@@ -152,16 +153,17 @@ TEST_CASE("configuration rejects invalid or colliding headers") {
     std::string_view message{};
   };
   const auto [name, value, message] = GENERATE(
-      HeaderCase{"", "1", bad_header}, HeaderCase{"x scry", "1", bad_header},
-      HeaderCase{"x-scry-example", "1\r\nx-evil: 2", bad_header},
+      HeaderCase{"", "1", bad_header}, HeaderCase{"x harnesscpp", "1", bad_header},
+      HeaderCase{"x-harnesscpp-example", "1\r\nx-evil: 2", bad_header},
       // Every control byte but tab is rejected: curl takes a C string, so NUL
       // truncates.
-      HeaderCase{"x-scry-example", std::string_view{"before\0after", 12}, bad_header},
-      HeaderCase{"x-scry-example",
+      HeaderCase{"x-harnesscpp-example", std::string_view{"before\0after", 12},
+                 bad_header},
+      HeaderCase{"x-harnesscpp-example",
                  "before\x01"
                  "after",
                  bad_header},
-      HeaderCase{"x-scry-example",
+      HeaderCase{"x-harnesscpp-example",
                  "before\x7f"
                  "after",
                  bad_header},
@@ -218,15 +220,15 @@ TEST_CASE("configuration rejects each invalid field with its own message") {
        line_break_key},
       // Reasoning and dialect. The enum casts reach the -Wreturn-type fallbacks.
       {"Anthropic reasoning disabled",
-       with([](Config& c) { c.reasoning_mode = scry::ReasoningMode::disabled; }),
+       with([](Config& c) { c.reasoning_mode = harnesscpp::ReasoningMode::disabled; }),
        "reasoning_mode = disabled requires the OpenAI-compatible provider dialect"},
       {"unknown reasoning mode", with([](Config& c) {
-         c.reasoning_mode =
-             static_cast<scry::ReasoningMode>(std::numeric_limits<std::uint8_t>::max());
+         c.reasoning_mode = static_cast<harnesscpp::ReasoningMode>(
+             std::numeric_limits<std::uint8_t>::max());
        }),
        "reasoning_mode is invalid"},
       {"unknown dialect", with([](Config& c) {
-         c.dialect = static_cast<scry::ProviderDialect>(
+         c.dialect = static_cast<harnesscpp::ProviderDialect>(
              std::numeric_limits<std::uint8_t>::max());
        }),
        "the configured provider dialect is not available"},
@@ -289,19 +291,21 @@ TEST_CASE("configuration rejects each invalid field with its own message") {
 TEST_CASE("configuration rejects a zero value for every resource limit") {
   struct LimitCase {
     std::string_view name{};
-    std::size_t scry::ResourceLimits::* member{};
+    std::size_t harnesscpp::ResourceLimits::* member{};
   };
   const auto [name, member] = GENERATE(
-      LimitCase{"max_pending_turns", &scry::ResourceLimits::max_pending_turns},
-      LimitCase{"max_sse_event_bytes", &scry::ResourceLimits::max_sse_event_bytes},
-      LimitCase{"max_response_bytes", &scry::ResourceLimits::max_response_bytes},
+      LimitCase{"max_pending_turns", &harnesscpp::ResourceLimits::max_pending_turns},
+      LimitCase{"max_sse_event_bytes",
+                &harnesscpp::ResourceLimits::max_sse_event_bytes},
+      LimitCase{"max_response_bytes", &harnesscpp::ResourceLimits::max_response_bytes},
       LimitCase{"max_tool_arguments_bytes",
-                &scry::ResourceLimits::max_tool_arguments_bytes},
-      LimitCase{"max_tool_result_bytes", &scry::ResourceLimits::max_tool_result_bytes},
+                &harnesscpp::ResourceLimits::max_tool_arguments_bytes},
+      LimitCase{"max_tool_result_bytes",
+                &harnesscpp::ResourceLimits::max_tool_result_bytes},
       LimitCase{"max_queued_event_bytes_per_turn",
-                &scry::ResourceLimits::max_queued_event_bytes_per_turn},
+                &harnesscpp::ResourceLimits::max_queued_event_bytes_per_turn},
       LimitCase{"max_conversation_bytes",
-                &scry::ResourceLimits::max_conversation_bytes});
+                &harnesscpp::ResourceLimits::max_conversation_bytes});
   CAPTURE(name);
   auto config = valid_config();
   config.limits.*member = 0;
@@ -309,29 +313,29 @@ TEST_CASE("configuration rejects a zero value for every resource limit") {
 }
 
 TEST_CASE("Harness::validate runs the create-time configuration checks") {
-  CHECK(scry::Harness::validate(valid_config()));
+  CHECK(harnesscpp::Harness::validate(valid_config()));
 
   const auto rejected =
-      scry::Harness::validate(with([](Config& c) { c.model.clear(); }));
+      harnesscpp::Harness::validate(with([](Config& c) { c.model.clear(); }));
   REQUIRE_FALSE(rejected);
-  CHECK(rejected.error().category == scry::ErrorCategory::invalid_config);
+  CHECK(rejected.error().category == harnesscpp::ErrorCategory::invalid_config);
   CHECK(rejected.error().message == "model must not be empty");
 
-  CHECK_FALSE(scry::Harness::validate(Config{}));
+  CHECK_FALSE(harnesscpp::Harness::validate(Config{}));
 }
 
 TEST_CASE(
     "worker thread startup failures are translated without hiding allocation failure") {
-  const auto unavailable = scry::detail::translate_worker_start_failure<int>([] {
+  const auto unavailable = harnesscpp::detail::translate_worker_start_failure<int>([] {
     throw std::system_error{
         std::make_error_code(std::errc::resource_unavailable_try_again)};
     return 0;
   });
   REQUIRE_FALSE(unavailable);
-  CHECK(unavailable.error().category == scry::ErrorCategory::resource_limit);
+  CHECK(unavailable.error().category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(unavailable.error().message == "Harness worker thread could not be started");
 
-  CHECK_THROWS_AS(scry::detail::translate_worker_start_failure<int>([] {
+  CHECK_THROWS_AS(harnesscpp::detail::translate_worker_start_failure<int>([] {
                     throw std::bad_alloc{};
                     return 0;
                   }),

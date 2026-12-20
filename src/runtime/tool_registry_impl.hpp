@@ -4,14 +4,14 @@
 
 #include <concepts>
 #include <functional>
+#include <harnesscpp/tool_registry.hpp>
 #include <memory>
-#include <scry/tool_registry.hpp>
 #include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 // Internal handler shape stored by ToolRegistry and invoked at dispatch time.
 // Borrowing the argument JSON lets reflected tools decode directly from the
@@ -77,9 +77,9 @@ struct FrozenToolSnapshot {
 [[nodiscard]] const RegisteredTool* find_tool(const ToolSnapshot& tools,
                                               std::string_view name) noexcept;
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail
 
-namespace scry {
+namespace harnesscpp {
 
 class ToolRegistry::Impl final {
 public:
@@ -96,9 +96,9 @@ private:
   detail::FrozenToolSnapshot frozen_{};
 };
 
-} // namespace scry
+} // namespace harnesscpp
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 /// Reaches the registry's implementation from the runtime without exposing it
 /// on the public surface. Only a Harness needs this; hosts use ToolRegistry.
@@ -114,4 +114,4 @@ public:
   [[nodiscard]] static FrozenToolSnapshot snapshot(ToolRegistry& tools);
 };
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

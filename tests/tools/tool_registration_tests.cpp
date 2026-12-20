@@ -2,9 +2,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
+#include <harnesscpp/tool_registry.hpp>
 #include <memory>
 #include <optional>
-#include <scry/tool_registry.hpp>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -54,7 +54,7 @@ namespace grid {
 // The context, then one aggregate: exactly like add<StrideArguments>(), and named
 // by annotation rather than by the function.
 [[ = schemacpp::tool{"Stride east"}, = schemacpp::name{"stride_east"} ]] inline Position
-    stride(const scry::ToolCallContext& context, StrideArguments arguments) {
+    stride(const harnesscpp::ToolCallContext& context, StrideArguments arguments) {
   return {.x = arguments.tiles, .y = static_cast<std::int32_t>(context.round)};
 }
 
@@ -100,7 +100,7 @@ public:
   [[= schemacpp::tool{"Reset the counter"}]] void reset() { value_ = 0; }
 
   [[= schemacpp::tool{"Name the call being serviced"}]] std::string
-      whoami(const scry::ToolCallContext& context) const {
+      whoami(const harnesscpp::ToolCallContext& context) const {
     return std::string{context.tool_name};
   }
 
@@ -151,7 +151,7 @@ struct Box {
   }
 
   [[= schemacpp::tool{"Name the call being serviced"}]] std::string
-      whoami(this const Box&, const scry::ToolCallContext& context) {
+      whoami(this const Box&, const harnesscpp::ToolCallContext& context) {
     return std::string{context.tool_name};
   }
 
@@ -260,7 +260,8 @@ namespace network {
 
 } // namespace network
 
-// Context-supplied parameters via schemacpp::supplier<Param, scry::ToolCallContext>.
+// Context-supplied parameters via schemacpp::supplier<Param,
+// harnesscpp::ToolCallContext>.
 struct CallBadge {
   std::string label;
 };
@@ -271,17 +272,18 @@ struct FirstRoundOnly {
 
 } // namespace registration
 
-template <> struct schemacpp::supplier<registration::CallBadge, scry::ToolCallContext> {
-  static registration::CallBadge supply(const scry::ToolCallContext& context) {
+template <>
+struct schemacpp::supplier<registration::CallBadge, harnesscpp::ToolCallContext> {
+  static registration::CallBadge supply(const harnesscpp::ToolCallContext& context) {
     return {.label =
                 std::string{context.call_id} + ":" + std::to_string(context.round)};
   }
 };
 
 template <>
-struct schemacpp::supplier<registration::FirstRoundOnly, scry::ToolCallContext> {
+struct schemacpp::supplier<registration::FirstRoundOnly, harnesscpp::ToolCallContext> {
   static schemacpp::Result<registration::FirstRoundOnly>
-  supply(const scry::ToolCallContext& context) {
+  supply(const harnesscpp::ToolCallContext& context) {
     if (context.round > 1) {
       return schemacpp::fail("tool is only allowed in round 1",
                              "refused call in round " + std::to_string(context.round));
@@ -309,15 +311,15 @@ namespace {
 
 // Invokes a registered tool the way dispatch does, naming the call it stands in
 // for. The snapshot is released on return, so it never extends a toolbox's life.
-[[nodiscard]] scry::Result<schemacpp::Json> call(scry::ToolRegistry& registry,
-                                                 const std::string_view name,
-                                                 std::string arguments,
-                                                 const std::uint32_t round = 2) {
-  const auto snapshot = scry::detail::ToolRegistryAccess::snapshot(registry).entries;
-  const auto* tool = scry::detail::find_tool(*snapshot, name);
+[[nodiscard]] harnesscpp::Result<schemacpp::Json>
+call(harnesscpp::ToolRegistry& registry, const std::string_view name,
+     std::string arguments, const std::uint32_t round = 2) {
+  const auto snapshot =
+      harnesscpp::detail::ToolRegistryAccess::snapshot(registry).entries;
+  const auto* tool = harnesscpp::detail::find_tool(*snapshot, name);
   REQUIRE(tool != nullptr);
   return tool->handler(
-      scry::ToolCallContext{
+      harnesscpp::ToolCallContext{
           .call_id = "call-1",
           .tool_name = tool->definition.name,
           .round = round,
@@ -325,15 +327,16 @@ namespace {
       schemacpp::Json{.text = std::move(arguments)});
 }
 
-[[nodiscard]] std::string schema_of(scry::ToolRegistry& registry,
+[[nodiscard]] std::string schema_of(harnesscpp::ToolRegistry& registry,
                                     const std::string_view name) {
-  const auto snapshot = scry::detail::ToolRegistryAccess::snapshot(registry).entries;
-  const auto* tool = scry::detail::find_tool(*snapshot, name);
+  const auto snapshot =
+      harnesscpp::detail::ToolRegistryAccess::snapshot(registry).entries;
+  const auto* tool = harnesscpp::detail::find_tool(*snapshot, name);
   REQUIRE(tool != nullptr);
   return tool->definition.input_schema.text;
 }
 
-void check_call(scry::ToolRegistry& registry, const std::string_view name,
+void check_call(harnesscpp::ToolRegistry& registry, const std::string_view name,
                 std::string arguments, const std::string_view expected,
                 const std::uint32_t round = 2) {
   INFO(name << ' ' << arguments);
@@ -376,7 +379,7 @@ TEST_CASE(
     "compact schemas share repeated objects across reflected registration forms") {
   using registration::Route;
   using schemacpp::SchemaMode::compact;
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add<^^registration::endpoint, compact>());
   REQUIRE(registry.add<Route, compact>({.name = "copy"},
                                        [](Route route) { return route.to; }));
@@ -396,7 +399,7 @@ TEST_CASE(
 }
 
 TEST_CASE("plain parameters are synthesized into one required argument object") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add<^^registration::grid::offset>());
   CHECK(schema_of(registry, "offset") ==
         std::string{R"({"additionalProperties":false,"properties":{"dx":)"} +
@@ -411,7 +414,7 @@ TEST_CASE("plain parameters are synthesized into one required argument object") 
 }
 
 TEST_CASE("a namespace registers every annotated function in declaration order") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add<^^registration::grid>());
   CHECK(registry.names() ==
         std::vector<std::string>{"origin", "offset", "stride_east"});
@@ -422,7 +425,7 @@ TEST_CASE("a namespace registers every annotated function in declaration order")
 }
 
 TEST_CASE("a tool with several defaulted parameters states their order in its schema") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add<^^registration::planting::plant>());
   CHECK(
       schema_of(registry, "plant") ==
@@ -440,7 +443,7 @@ TEST_CASE("a shared toolbox binds every tool to the object the host still holds"
   auto counter = std::make_shared<registration::Counter>();
   std::weak_ptr<registration::Counter> observer = counter;
   {
-    scry::ToolRegistry registry;
+    harnesscpp::ToolRegistry registry;
     REQUIRE(registry.add(counter));
     CHECK(registry.names() ==
           std::vector<std::string>{"increment", "read", "reset", "whoami", "one"});
@@ -467,35 +470,35 @@ TEST_CASE("an owned toolbox is moved in and keeps its state across its tools") {
   registration::Counter counter;
   static_cast<void>(counter.increment(10));
 
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add(std::move(counter)));
   REQUIRE(call(registry, "increment", R"({"by":1})"));
   check_call(registry, "read", "{}", "11");
 }
 
 TEST_CASE("a const toolbox registers its const tools") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add(
       std::make_shared<const registration::Reader>(registration::Reader{.fixed = 7})));
   check_call(registry, "peek", "{}", "7");
 }
 
 TEST_CASE("a null toolbox is rejected") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   const auto status = registry.add(std::shared_ptr<registration::Counter>{});
   REQUIRE_FALSE(status);
-  CHECK(status.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(status.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(registry.empty());
 }
 
 TEST_CASE("a toolbox that collides on its third tool registers none of them") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add(std::make_shared<registration::Counter>()));
   const auto before = registry.names();
 
   const auto status = registry.add(registration::Colliding{});
   REQUIRE_FALSE(status);
-  CHECK(status.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(status.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(status.error().message == R"(a tool named "reset" is already registered)");
   CHECK(registry.names() == before);
   CHECK_FALSE(registry.contains("alpha"));
@@ -503,7 +506,7 @@ TEST_CASE("a toolbox that collides on its third tool registers none of them") {
 }
 
 TEST_CASE("the manifest shows the schemas generated for every registration form") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add<^^registration::grid>());
   REQUIRE(registry.add(registration::Reader{}));
 
@@ -526,7 +529,7 @@ TEST_CASE("the manifest shows the schemas generated for every registration form"
 
 TEST_CASE("explicit object parameters bind the toolbox, not an argument") {
   auto box = std::make_shared<registration::Box>();
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add(box));
   CHECK(registry.names() ==
         std::vector<std::string>{"read", "copy", "add_to", "whoami", "bump"});
@@ -563,19 +566,19 @@ TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without cha
   const auto verify_overload = [&](const std::string_view tool_name,
                                    const std::string_view expected_output,
                                    auto&& register_with) {
-    scry::ToolRegistry strict_registry;
+    harnesscpp::ToolRegistry strict_registry;
     REQUIRE(register_with(strict_registry, std::optional<schemacpp::DecodeOptions>{}));
     const std::string strict_schema = schema_of(strict_registry, tool_name);
 
     const auto strict_rejected =
         call(strict_registry, tool_name, std::string{stringified_both_json});
     REQUIRE_FALSE(strict_rejected);
-    CHECK(strict_rejected.error().category == scry::ErrorCategory::tool);
+    CHECK(strict_rejected.error().category == harnesscpp::ErrorCategory::tool);
 
     // Either option must work without implicitly enabling the other.
     for (const bool scalars : {true, false}) {
       CAPTURE(tool_name, scalars);
-      scry::ToolRegistry registry;
+      harnesscpp::ToolRegistry registry;
       REQUIRE(register_with(registry,
                             schemacpp::DecodeOptions{.coerce_scalars = scalars,
                                                      .coerce_structures = !scalars}));
@@ -587,7 +590,7 @@ TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without cha
       CHECK_FALSE(call(registry, tool_name, std::string{refused}));
     }
 
-    scry::ToolRegistry coerced_registry;
+    harnesscpp::ToolRegistry coerced_registry;
     REQUIRE(register_with(
         coerced_registry,
         schemacpp::DecodeOptions{.coerce_scalars = true, .coerce_structures = true}));
@@ -601,21 +604,21 @@ TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without cha
     const auto range_err =
         call(coerced_registry, tool_name, std::string{out_of_range_coerced_json});
     REQUIRE_FALSE(range_err);
-    CHECK(range_err.error().category == scry::ErrorCategory::tool);
+    CHECK(range_err.error().category == harnesscpp::ErrorCategory::tool);
     CHECK(range_err.error().model_message == "$.count must be at most 10");
 
     const auto check_err =
         call(coerced_registry, tool_name, std::string{failed_check_coerced_json});
     REQUIRE_FALSE(check_err);
-    CHECK(check_err.error().category == scry::ErrorCategory::tool);
+    CHECK(check_err.error().category == harnesscpp::ErrorCategory::tool);
     CHECK(check_err.error().model_message == "$.count must be even");
   };
 
   SECTION("add<Args>(metadata, handler, options)") {
     verify_overload("summarize_handler", R"({"enabled":true,"total":15})",
-                    [](scry::ToolRegistry& registry,
+                    [](harnesscpp::ToolRegistry& registry,
                        const std::optional<schemacpp::DecodeOptions> options) {
-                      scry::ToolMetadata metadata{
+                      harnesscpp::ToolMetadata metadata{
                           .name = "summarize_handler",
                           .description = "Summarize coerced arguments",
                       };
@@ -632,7 +635,7 @@ TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without cha
 
   SECTION("add<^^Entity>(options)") {
     verify_overload("summarize_params", R"({"enabled":true,"total":15})",
-                    [](scry::ToolRegistry& registry,
+                    [](harnesscpp::ToolRegistry& registry,
                        const std::optional<schemacpp::DecodeOptions> options) {
                       return options
                                  ? registry.add<^^registration::coerced_tools>(*options)
@@ -642,7 +645,7 @@ TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without cha
 
   SECTION("add(std::shared_ptr<Toolbox>, options)") {
     verify_overload("summarize_member", R"({"enabled":true,"total":25})",
-                    [](scry::ToolRegistry& registry,
+                    [](harnesscpp::ToolRegistry& registry,
                        const std::optional<schemacpp::DecodeOptions> options) {
                       auto toolbox = std::make_shared<registration::CoercedToolbox>(
                           registration::CoercedToolbox{.bias = 10});
@@ -653,7 +656,7 @@ TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without cha
 
   SECTION("add(Toolbox&&, options)") {
     verify_overload("summarize_member", R"({"enabled":true,"total":35})",
-                    [](scry::ToolRegistry& registry,
+                    [](harnesscpp::ToolRegistry& registry,
                        const std::optional<schemacpp::DecodeOptions> options) {
                       registration::CoercedToolbox toolbox{.bias = 20};
                       return options ? registry.add(std::move(toolbox), *options)
@@ -663,14 +666,14 @@ TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without cha
 }
 
 TEST_CASE("member validators with fail report model, host, and issue diagnostics") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add<^^registration::ranges>());
 
   check_call(registry, "span", R"({"low":2,"high":7})", "5");
 
   const auto rejected = call(registry, "span", R"({"low":8,"high":3})");
   REQUIRE_FALSE(rejected);
-  CHECK(rejected.error().category == scry::ErrorCategory::tool);
+  CHECK(rejected.error().category == harnesscpp::ErrorCategory::tool);
   CHECK(rejected.error().model_message == "$ must have low at most high");
   CHECK(rejected.error().message == "$ inverted interval bounds");
   REQUIRE(rejected.error().issues.size() == 1);
@@ -680,7 +683,7 @@ TEST_CASE("member validators with fail report model, host, and issue diagnostics
 }
 
 TEST_CASE("return-value constraint violations report host-only tool errors") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add<^^registration::network>());
 
   check_call(registry, "connect", R"({"host":"localhost"})", "8080");
@@ -688,7 +691,7 @@ TEST_CASE("return-value constraint violations report host-only tool errors") {
   // Return-value constraint violation is a host-only tool error.
   const auto invalid_return = call(registry, "connect", R"({"host":"invalid-return"})");
   REQUIRE_FALSE(invalid_return);
-  CHECK(invalid_return.error().category == scry::ErrorCategory::tool);
+  CHECK(invalid_return.error().category == harnesscpp::ErrorCategory::tool);
   CHECK(invalid_return.error().message == "result $ must be at least 1");
   CHECK(invalid_return.error().model_message.empty());
   CHECK(invalid_return.error().tool_stage == schemacpp::ErrorStage::result_validation);
@@ -697,7 +700,7 @@ TEST_CASE("return-value constraint violations report host-only tool errors") {
 
 TEST_CASE("schemacpp::supplier fills parameters from ToolCallContext and forwards "
           "refusals") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add<^^registration::supplied>());
 
   // Supplied parameters are omitted from the generated JSON schema.
@@ -715,13 +718,13 @@ TEST_CASE("schemacpp::supplier fills parameters from ToolCallContext and forward
 
   const auto refused = call(registry, "first_only", R"({"note":"late"})", 2);
   REQUIRE_FALSE(refused);
-  CHECK(refused.error().category == scry::ErrorCategory::tool);
+  CHECK(refused.error().category == harnesscpp::ErrorCategory::tool);
   CHECK(refused.error().model_message == "tool is only allowed in round 1");
   CHECK(refused.error().message == "refused call in round 2");
 }
 
 TEST_CASE("ToolRegistry::add accepts pre-bound schemacpp tools and batches") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
 
   // Context-free batch from schemacpp::bind<Entity>().
   REQUIRE(registry.add(schemacpp::bind<^^registration::garden>()));
@@ -749,21 +752,21 @@ TEST_CASE("ToolRegistry::add accepts pre-bound schemacpp tools and batches") {
   check_call(registry, "inspect", R"({"n":7})", "14");
   const auto bad_inspect = call(registry, "inspect", R"({"n":"oops"})");
   REQUIRE_FALSE(bad_inspect);
-  CHECK(bad_inspect.error().category == scry::ErrorCategory::tool);
+  CHECK(bad_inspect.error().category == harnesscpp::ErrorCategory::tool);
   CHECK(bad_inspect.error().model_message == "n must be a non-negative integer");
   CHECK(bad_inspect.error().message == "host diagnostic: invalid n");
 
   // Context-bearing batch released from a schemacpp::ToolSet<ToolCallContext>.
-  auto set = schemacpp::ToolSet<scry::ToolCallContext>::make(
-      schemacpp::bind<^^registration::supplied, scry::ToolCallContext>());
+  auto set = schemacpp::ToolSet<harnesscpp::ToolCallContext>::make(
+      schemacpp::bind<^^registration::supplied, harnesscpp::ToolCallContext>());
   REQUIRE(set);
   REQUIRE(registry.add(set->release()));
   check_call(registry, "stamp", R"({"note":"via-toolset"})",
              R"("call-1:2:via-toolset")");
 
   // Single context-bearing BoundTool.
-  auto who = make_bound_tool<scry::ToolCallContext>("who");
-  who.invoke = [](const scry::ToolCallContext& ctx,
+  auto who = make_bound_tool<harnesscpp::ToolCallContext>("who");
+  who.invoke = [](const harnesscpp::ToolCallContext& ctx,
                   const schemacpp::JsonView&) -> schemacpp::Result<schemacpp::Json> {
     return schemacpp::encode(ctx.call_id);
   };
@@ -773,7 +776,8 @@ TEST_CASE("ToolRegistry::add accepts pre-bound schemacpp tools and batches") {
   // Empty batch is a no-op on an active registry.
   const auto before = registry.size();
   REQUIRE(registry.add(std::vector<schemacpp::BoundTool<>>{}));
-  REQUIRE(registry.add(std::vector<schemacpp::BoundTool<scry::ToolCallContext>>{}));
+  REQUIRE(
+      registry.add(std::vector<schemacpp::BoundTool<harnesscpp::ToolCallContext>>{}));
   CHECK(registry.size() == before);
 
   // Validation failures: empty handler (both context shapes), empty name,
@@ -782,22 +786,25 @@ TEST_CASE("ToolRegistry::add accepts pre-bound schemacpp tools and batches") {
   unhandled_void.invoke = {};
   const auto missing_void_handler = registry.add(std::move(unhandled_void));
   REQUIRE_FALSE(missing_void_handler);
-  CHECK(missing_void_handler.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(missing_void_handler.error().category ==
+        harnesscpp::ErrorCategory::invalid_argument);
 
   const auto missing_ctx_handler =
-      registry.add(make_bound_tool<scry::ToolCallContext>("unhandled_ctx"));
+      registry.add(make_bound_tool<harnesscpp::ToolCallContext>("unhandled_ctx"));
   REQUIRE_FALSE(missing_ctx_handler);
-  CHECK(missing_ctx_handler.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(missing_ctx_handler.error().category ==
+        harnesscpp::ErrorCategory::invalid_argument);
 
   const auto empty_name = registry.add(make_bound_tool(""));
   REQUIRE_FALSE(empty_name);
-  CHECK(empty_name.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(empty_name.error().category == harnesscpp::ErrorCategory::invalid_argument);
 
   for (const std::string_view bad_schema : {"{", "[]"}) {
     const auto invalid_schema =
         registry.add(make_bound_tool("bad_schema", std::string{bad_schema}));
     REQUIRE_FALSE(invalid_schema);
-    CHECK(invalid_schema.error().category == scry::ErrorCategory::invalid_argument);
+    CHECK(invalid_schema.error().category ==
+          harnesscpp::ErrorCategory::invalid_argument);
   }
 
   std::vector<schemacpp::BoundTool<>> existing_dup_batch{};
@@ -805,7 +812,7 @@ TEST_CASE("ToolRegistry::add accepts pre-bound schemacpp tools and batches") {
   existing_dup_batch.push_back(make_bound_tool("water"));
   const auto existing_dup = registry.add(std::move(existing_dup_batch));
   REQUIRE_FALSE(existing_dup);
-  CHECK(existing_dup.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(existing_dup.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(registry.size() == before);
   CHECK_FALSE(registry.contains("fresh"));
 
@@ -814,20 +821,20 @@ TEST_CASE("ToolRegistry::add accepts pre-bound schemacpp tools and batches") {
   intra_dup_batch.push_back(make_bound_tool("twin"));
   const auto intra_dup = registry.add(std::move(intra_dup_batch));
   REQUIRE_FALSE(intra_dup);
-  CHECK(intra_dup.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(intra_dup.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(registry.size() == before);
   CHECK_FALSE(registry.contains("twin"));
 
   // A moved-from (inactive) registry rejects even an empty batch.
-  scry::ToolRegistry moved_into = std::move(registry);
+  harnesscpp::ToolRegistry moved_into = std::move(registry);
   const auto inactive = registry.add(std::vector<schemacpp::BoundTool<>>{});
   REQUIRE_FALSE(inactive);
-  CHECK(inactive.error().category == scry::ErrorCategory::invalid_state);
+  CHECK(inactive.error().category == harnesscpp::ErrorCategory::invalid_state);
   CHECK(moved_into.size() == before);
 }
 
 TEST_CASE("ToolRegistry::add empties a schemacpp::ToolSet into the registry") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
 
   auto plain = schemacpp::ToolSet<>::make(schemacpp::bind<^^registration::garden>());
   REQUIRE(plain);
@@ -836,8 +843,8 @@ TEST_CASE("ToolRegistry::add empties a schemacpp::ToolSet into the registry") {
   CHECK(registry.names() == std::vector<std::string>{"water"});
   check_call(registry, "water", R"({"bed":1})", "11.5");
 
-  auto contextual = schemacpp::ToolSet<scry::ToolCallContext>::make(
-      schemacpp::bind<^^registration::supplied, scry::ToolCallContext>());
+  auto contextual = schemacpp::ToolSet<harnesscpp::ToolCallContext>::make(
+      schemacpp::bind<^^registration::supplied, harnesscpp::ToolCallContext>());
   REQUIRE(contextual);
   REQUIRE(registry.add(std::move(*contextual)));
   CHECK(contextual->tools().empty());
@@ -851,24 +858,24 @@ TEST_CASE("ToolRegistry::add empties a schemacpp::ToolSet into the registry") {
   REQUIRE(colliding);
   const auto duplicate = registry.add(std::move(*colliding));
   REQUIRE_FALSE(duplicate);
-  CHECK(duplicate.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(duplicate.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(colliding->tools().empty());
   CHECK(registry.size() == before);
 }
 
 TEST_CASE("ToolRegistry::add of schemacpp::bind() on a null toolbox is a no-op") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   const std::shared_ptr<registration::Reader> missing{};
 
   // bind() binds no tools for a null pointer, so the batch is empty and its
   // registration succeeds without registering anything.
   REQUIRE(registry.add(schemacpp::bind(missing)));
-  REQUIRE(registry.add(schemacpp::bind<scry::ToolCallContext>(missing)));
+  REQUIRE(registry.add(schemacpp::bind<harnesscpp::ToolCallContext>(missing)));
   CHECK(registry.empty());
 
   // add(std::shared_ptr<Toolbox>) is the form that rejects a null toolbox.
   const auto rejected = registry.add(missing);
   REQUIRE_FALSE(rejected);
-  CHECK(rejected.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(rejected.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(registry.empty());
 }

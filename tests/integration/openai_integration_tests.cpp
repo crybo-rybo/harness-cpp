@@ -1,16 +1,16 @@
 #include "support/harness_test_support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <harnesscpp/harnesscpp.hpp>
 #include <optional>
 #include <schemacpp/codec.hpp>
-#include <scry/scry.hpp>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
-using namespace scry::test_support;
+using namespace harnesscpp::test_support;
 
 namespace {
 
@@ -33,15 +33,15 @@ const std::string openai_final_stream =
 const std::string anthropic_final_stream =
     anthropic_text_stream("anthropic", "msg-final", {}, 2, 1);
 
-[[nodiscard]] scry::Config openai_config() {
+[[nodiscard]] harnesscpp::Config openai_config() {
   auto config = test_config();
   config.api_key.clear();
   config.model = "local-model";
-  config.dialect = scry::ProviderDialect::openai_compatible;
+  config.dialect = harnesscpp::ProviderDialect::openai_compatible;
   return config;
 }
 
-[[nodiscard]] scry::Config anthropic_config() {
+[[nodiscard]] harnesscpp::Config anthropic_config() {
   auto config = test_config();
   config.api_key = "anthropic-test-key";
   config.model = "anthropic-model";
@@ -62,7 +62,7 @@ const std::string anthropic_final_stream =
   return response;
 }
 
-[[nodiscard]] scry::ToolDefinition lookup_tool() {
+[[nodiscard]] harnesscpp::ToolDefinition lookup_tool() {
   return {
       .name = "lookup",
       .description = "Look up a city",
@@ -119,34 +119,35 @@ TEST_CASE("OpenAI-compatible config drives a fragmented transactional tool round
   auto config = openai_config();
   // The endpoint path is appended to a base URL that already ends in /v1/.
   config.base_url = server.url() + "/v1/";
-  auto harness = unwrap(scry::Harness::create(config));
+  auto harness = unwrap(harnesscpp::Harness::create(config));
 
   std::string arguments;
   std::thread::id handler_thread;
   REQUIRE(harness.tools().add_dynamic(
-      lookup_tool(), [&](schemacpp::Json value) -> scry::Result<schemacpp::Json> {
+      lookup_tool(), [&](schemacpp::Json value) -> harnesscpp::Result<schemacpp::Json> {
         arguments = std::move(value.text);
         handler_thread = std::this_thread::get_id();
         return schemacpp::Json{.text = R"({"forecast":"sunny"})"};
       }));
-  auto conversation = scry::Conversation::create(
+  auto conversation = harnesscpp::Conversation::create(
       {.system_prompt = "Use the lookup tool before answering."});
   REQUIRE(conversation);
   std::vector<std::string> timeline;
-  std::optional<scry::Completion> completion;
-  auto turn = harness.send(*conversation, "Weather in Boston?",
-                           {
-                               .on_tool_call =
-                                   [&](const scry::ToolCall& call) {
-                                     timeline.push_back("tool:" + call.name);
-                                   },
-                               .on_finished =
-                                   [&](scry::Result<scry::Completion> finished) {
-                                     REQUIRE(finished);
-                                     timeline.emplace_back("complete");
-                                     completion = std::move(*finished);
-                                   },
-                           });
+  std::optional<harnesscpp::Completion> completion;
+  auto turn =
+      harness.send(*conversation, "Weather in Boston?",
+                   {
+                       .on_tool_call =
+                           [&](const harnesscpp::ToolCall& call) {
+                             timeline.push_back("tool:" + call.name);
+                           },
+                       .on_finished =
+                           [&](harnesscpp::Result<harnesscpp::Completion> finished) {
+                             REQUIRE(finished);
+                             timeline.emplace_back("complete");
+                             completion = std::move(*finished);
+                           },
+                   });
   REQUIRE(turn);
   REQUIRE(pump_until(harness, [&] { return completion.has_value(); }));
 
@@ -183,12 +184,12 @@ TEST_CASE("concurrent Harnesses keep Anthropic and OpenAI dialect state isolated
   auto openai = make_harness_fixture(
       openai_config(), {byte_chunked_response(openai_final_stream, "openai-request")});
 
-  std::optional<scry::Completion> anthropic_completion;
-  std::optional<scry::Completion> openai_completion;
-  const auto capture = [](std::optional<scry::Completion>& target) {
-    return scry::TurnCallbacks{
+  std::optional<harnesscpp::Completion> anthropic_completion;
+  std::optional<harnesscpp::Completion> openai_completion;
+  const auto capture = [](std::optional<harnesscpp::Completion>& target) {
+    return harnesscpp::TurnCallbacks{
         .on_finished =
-            [&target](scry::Result<scry::Completion> finished) {
+            [&target](harnesscpp::Result<harnesscpp::Completion> finished) {
               REQUIRE(finished);
               target = std::move(*finished);
             },

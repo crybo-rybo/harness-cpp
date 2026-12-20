@@ -1,9 +1,9 @@
 #include "support/harness_test_support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <harnesscpp/harnesscpp.hpp>
 #include <memory>
 #include <optional>
-#include <scry/scry.hpp>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -11,7 +11,7 @@
 #include <variant>
 #include <vector>
 
-using namespace scry::test_support;
+using namespace harnesscpp::test_support;
 
 namespace {
 
@@ -27,7 +27,7 @@ const std::string correlated_stream =
   return anthropic_text_stream(std::string(600, 'x'), "msg_large", {}, 1, 1);
 }
 
-[[nodiscard]] scry::ToolDefinition tool() {
+[[nodiscard]] harnesscpp::ToolDefinition tool() {
   return {
       .name = "coverage_tool",
       .description = "runtime coverage tool",
@@ -42,10 +42,10 @@ TEST_CASE("moved-from public runtime handles remain safely observable") {
   server.enqueue(scripted_response(completed_stream));
   auto config = test_config();
   config.base_url = server.url();
-  auto harness_result = scry::Harness::create(config);
+  auto harness_result = harnesscpp::Harness::create(config);
   REQUIRE(harness_result);
   auto harness = std::move(*harness_result);
-  auto conversation_result = scry::Conversation::create();
+  auto conversation_result = harnesscpp::Conversation::create();
   REQUIRE(conversation_result);
   auto conversation = std::move(*conversation_result);
 
@@ -54,7 +54,7 @@ TEST_CASE("moved-from public runtime handles remain safely observable") {
   CHECK(conversation_result->message_count() == 0);
   auto inactive_send = harness_result->send(conversation, "question");
   REQUIRE_FALSE(inactive_send);
-  CHECK(inactive_send.error().category == scry::ErrorCategory::invalid_state);
+  CHECK(inactive_send.error().category == harnesscpp::ErrorCategory::invalid_state);
   auto moved_conversation_send = harness.send(*conversation_result, "question");
   REQUIRE_FALSE(moved_conversation_send);
 
@@ -73,8 +73,8 @@ TEST_CASE("moved-from public runtime handles remain safely observable") {
 }
 
 TEST_CASE("a Turn does not cancel after its Harness has been destroyed") {
-  std::optional<scry::Turn> survivor;
-  scry::TurnId accepted_id{};
+  std::optional<harnesscpp::Turn> survivor;
+  harnesscpp::TurnId accepted_id{};
   {
     auto fixture =
         make_harness_fixture(test_config(), {scripted_response(completed_stream)});
@@ -96,19 +96,19 @@ TEST_CASE("a completed turn publishes its history, busy state, and finished flag
       make_harness_fixture(test_config(), {scripted_response(completed_stream)});
   auto& harness = fixture.harness;
   auto conversation =
-      unwrap(scry::Conversation::create({.system_prompt = "Be brief."}));
+      unwrap(harnesscpp::Conversation::create({.system_prompt = "Be brief."}));
   CHECK(conversation.system_prompt() == "Be brief.");
   CHECK_FALSE(conversation.busy());
 
   bool finished = false;
-  const auto turn =
-      unwrap(harness.send(conversation, "question",
-                          {
-                              .on_finished =
-                                  [&finished](scry::Result<scry::Completion> outcome) {
-                                    finished = outcome.has_value();
-                                  },
-                          }));
+  const auto turn = unwrap(harness.send(
+      conversation, "question",
+      {
+          .on_finished =
+              [&finished](harnesscpp::Result<harnesscpp::Completion> outcome) {
+                finished = outcome.has_value();
+              },
+      }));
   CHECK(conversation.busy());
   CHECK_FALSE(turn.finished());
 
@@ -118,12 +118,12 @@ TEST_CASE("a completed turn publishes its history, busy state, and finished flag
 
   const auto& messages = conversation.messages();
   REQUIRE(messages.size() == 2);
-  CHECK(messages[0].role == scry::Role::user);
-  const auto* asked = std::get_if<scry::TextBlock>(&messages[0].content.at(0));
+  CHECK(messages[0].role == harnesscpp::Role::user);
+  const auto* asked = std::get_if<harnesscpp::TextBlock>(&messages[0].content.at(0));
   REQUIRE(asked != nullptr);
   CHECK(asked->text == "question");
-  CHECK(messages[1].role == scry::Role::assistant);
-  const auto* answered = std::get_if<scry::TextBlock>(&messages[1].content.at(0));
+  CHECK(messages[1].role == harnesscpp::Role::assistant);
+  const auto* answered = std::get_if<harnesscpp::TextBlock>(&messages[1].content.at(0));
   REQUIRE(answered != nullptr);
   CHECK(answered->text == "coverage answer");
 }
@@ -146,19 +146,18 @@ TEST_CASE("Harness::cancel addresses an in-flight turn by identifier") {
       make_harness_fixture(test_config(), {{.hold = true}});
 
   bool cancelled = false;
-  const auto turn =
-      unwrap(harness.send(conversation, "hold the transfer",
-                          {
-                              .on_finished =
-                                  [&cancelled](scry::Result<scry::Completion> outcome) {
-                                    cancelled =
-                                        !outcome && outcome.error().category ==
-                                                        scry::ErrorCategory::cancelled;
-                                  },
-                          }));
+  const auto turn = unwrap(harness.send(
+      conversation, "hold the transfer",
+      {
+          .on_finished =
+              [&cancelled](harnesscpp::Result<harnesscpp::Completion> outcome) {
+                cancelled = !outcome && outcome.error().category ==
+                                            harnesscpp::ErrorCategory::cancelled;
+              },
+      }));
   REQUIRE(server.wait_for_request(1));
 
-  CHECK_FALSE(harness.cancel(scry::TurnId{999}));
+  CHECK_FALSE(harness.cancel(harnesscpp::TurnId{999}));
   CHECK(harness.cancel(turn.id()));
   CHECK_FALSE(harness.cancel(turn.id()));
   REQUIRE(pump_until(harness, [&cancelled] { return cancelled; }));
@@ -181,11 +180,13 @@ TEST_CASE("Harness::disconnect stops delivery while the turn still runs") {
           .on_text_delta =
               [&streamed](std::string_view delta) { streamed.append(delta); },
           .on_finished =
-              [&reported](scry::Result<scry::Completion>) { reported = true; },
+              [&reported](harnesscpp::Result<harnesscpp::Completion>) {
+                reported = true;
+              },
       }));
   REQUIRE(server.wait_for_request(1));
 
-  CHECK_FALSE(harness.disconnect(scry::TurnId{999}));
+  CHECK_FALSE(harness.disconnect(harnesscpp::TurnId{999}));
   CHECK(harness.disconnect(turn.id()));
   CHECK_FALSE(harness.disconnect(turn.id()));
   // Disconnection stopped the reporting; cancellation still stops the work,
@@ -201,16 +202,16 @@ TEST_CASE("Harness::disconnect stops delivery while the turn still runs") {
 }
 
 TEST_CASE("construction and synchronous admission failures are immediate") {
-  auto public_invalid = scry::Harness::create(scry::Config{});
+  auto public_invalid = harnesscpp::Harness::create(harnesscpp::Config{});
   REQUIRE_FALSE(public_invalid);
-  CHECK(public_invalid.error().category == scry::ErrorCategory::invalid_config);
+  CHECK(public_invalid.error().category == harnesscpp::ErrorCategory::invalid_config);
 
   // Admission fails before any transfer, so this Harness needs no server.
   auto config = test_config();
   config.limits.max_conversation_bytes = 1;
-  auto harness = scry::Harness::create(config);
-  auto prompted = scry::Conversation::create({.system_prompt = "too large"});
-  auto empty = scry::Conversation::create();
+  auto harness = harnesscpp::Harness::create(config);
+  auto prompted = harnesscpp::Conversation::create({.system_prompt = "too large"});
+  auto empty = harnesscpp::Conversation::create();
   REQUIRE(harness);
   REQUIRE(prompted);
   REQUIRE(empty);
@@ -228,7 +229,7 @@ TEST_CASE("a rejected send leaves the conversation and tool registry reusable") 
 
   const auto rejected = harness.send(fixture.conversation, "");
   REQUIRE_FALSE(rejected);
-  CHECK(rejected.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(rejected.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(fixture.conversation.empty());
   CHECK_FALSE(fixture.conversation.busy());
   CHECK(fixture.server.requests().empty());
@@ -265,7 +266,7 @@ TEST_CASE("oversized terminal diagnostics are bounded before publication") {
       fixture.harness.send_and_wait(fixture.conversation, "bound the diagnostic");
 
   REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::network);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::network);
   CHECK(completion.error().message ==
         "turn failed; diagnostic exceeded the event buffer");
   CHECK(completion.error().provider_detail.empty());
@@ -288,7 +289,7 @@ TEST_CASE("accepted results redact the configured API key from correlation field
                   },
                   scripted_response(completed_stream, config.api_key),
               });
-  auto completed_conversation = unwrap(scry::Conversation::create());
+  auto completed_conversation = unwrap(harnesscpp::Conversation::create());
 
   const auto failure =
       fixture.harness.send_and_wait(fixture.conversation, "redact the failure");
@@ -352,7 +353,7 @@ TEST_CASE("an oversized streamed delta terminates with a queue-limit error") {
   // The queue rejects the delta inside the transport's response sink, and the
   // transport preserves the inner queue-limit diagnostic.
   REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::resource_limit);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(completion.error().message == "turn events exceed the configured queue limit");
   CHECK(fixture.conversation.empty());
 }
@@ -381,7 +382,7 @@ TEST_CASE("send_and_wait disconnects its turn when another turn's callback throw
           .on_text_delta =
               [](std::string_view) { throw std::runtime_error("host callback"); },
       }));
-  auto second = unwrap(scry::Conversation::create());
+  auto second = unwrap(harnesscpp::Conversation::create());
 
   REQUIRE_THROWS_AS(fixture.harness.send_and_wait(second, "second"),
                     std::runtime_error);
@@ -401,12 +402,15 @@ TEST_CASE("a finished turn releases its callback captures while its handle lives
   const std::weak_ptr<int> observed = captured;
   bool finished = false;
 
-  auto turn = unwrap(fixture.harness.send(
-      fixture.conversation, "release the captures",
-      {
-          .on_finished = [&finished, held = std::move(captured)](
-                             scry::Result<scry::Completion>) { finished = *held == 5; },
-      }));
+  auto turn = unwrap(
+      fixture.harness.send(fixture.conversation, "release the captures",
+                           {
+                               .on_finished =
+                                   [&finished, held = std::move(captured)](
+                                       harnesscpp::Result<harnesscpp::Completion>) {
+                                     finished = *held == 5;
+                                   },
+                           }));
 
   REQUIRE(pump_until(fixture.harness, [&turn] { return turn.finished(); }));
   CHECK(finished);

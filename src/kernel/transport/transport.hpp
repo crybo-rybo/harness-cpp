@@ -3,16 +3,16 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <harnesscpp/config.hpp>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/unique_function.hpp>
 #include <optional>
-#include <scry/config.hpp>
-#include <scry/error.hpp>
-#include <scry/unique_function.hpp>
 #include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 struct TransportRequest {
   std::string url{};
@@ -86,4 +86,4 @@ void append_error_body(std::string& body, std::string_view chunk);
 
 } // namespace transport_policy
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

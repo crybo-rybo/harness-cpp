@@ -1,11 +1,13 @@
 #pragma once
 
 #if !defined(__cpp_impl_reflection)
-#error "Scry requires a compiler implementing P2996 (GCC 16.2 or newer)"
+#error "harnesscpp requires a compiler implementing P2996 (GCC 16.2 or newer)"
 #endif
 
 #include <concepts>
 #include <cstddef>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/tool.hpp>
 #include <memory>
 #include <meta>
 #include <schemacpp/codec.hpp>
@@ -13,15 +15,13 @@
 #include <schemacpp/diagnostics.hpp>
 #include <schemacpp/json.hpp>
 #include <schemacpp/tools.hpp>
-#include <scry/error.hpp>
-#include <scry/tool.hpp>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
-namespace scry {
+namespace harnesscpp {
 
 namespace detail {
 class ToolRegistryAccess;
@@ -438,7 +438,8 @@ Status ToolRegistry::add(ToolMetadata metadata, Handler&& handler,
 template <std::meta::info Entity, schemacpp::SchemaMode Mode, typename Tools>
 Status ToolRegistry::add(schemacpp::DecodeOptions options) {
   constexpr std::string_view problem =
-      schemacpp::tools_diagnostic<Entity, ToolCallContext>("scry::ToolRegistry::add");
+      schemacpp::tools_diagnostic<Entity, ToolCallContext>(
+          "harnesscpp::ToolRegistry::add");
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
     return {};
@@ -483,4 +484,4 @@ Status ToolRegistry::add(Toolbox&& toolbox, schemacpp::DecodeOptions options) {
   }
 }
 
-} // namespace scry
+} // namespace harnesscpp

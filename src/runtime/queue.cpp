@@ -7,7 +7,7 @@
 #include <utility>
 #include <variant>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 namespace {
 
 // The text an error's issues carry: reasons, unknown keys and path segments.
@@ -219,4 +219,4 @@ bool EventQueue::wait_for_data(const std::chrono::milliseconds timeout) {
   return ready_.wait_for(lock, timeout, [this] { return !values_.empty(); });
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

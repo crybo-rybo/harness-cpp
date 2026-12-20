@@ -9,7 +9,7 @@
 #include <string_view>
 #include <utility>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 namespace {
 
 [[nodiscard]] Status invalid(std::string message) {
@@ -184,8 +184,8 @@ struct SamplingRules {
 }
 
 [[nodiscard]] bool collides_with_managed_header(const std::string_view name) noexcept {
-  // Every header Scry sets itself for either dialect. A host header with one of
-  // these names would either duplicate or shadow a Scry-managed value.
+  // Every header harnesscpp sets itself for either dialect. A host header with one of
+  // these names would either duplicate or shadow a harnesscpp-managed value.
   constexpr std::array<std::string_view, 5> managed{
       "content-type", "accept", "authorization", "x-api-key", "anthropic-version",
   };
@@ -203,7 +203,7 @@ struct SamplingRules {
         return collides_with_managed_header(header.name);
       });
   if (collision) {
-    return invalid("extra header collides with a Scry-managed header");
+    return invalid("extra header collides with a harnesscpp-managed header");
   }
   constexpr auto control = std::string_view{"\0\r\n", 3};
   constexpr auto control_and_space = std::string_view{"\0\r\n \t", 5};
@@ -232,4 +232,4 @@ Status validate_config(const Config& config) {
   return validate_network_options(config);
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

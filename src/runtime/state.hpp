@@ -3,11 +3,11 @@
 #include "core/model.hpp"
 
 #include <cstddef>
+#include <harnesscpp/conversation.hpp>
 #include <memory>
-#include <scry/conversation.hpp>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 struct ConversationState {
   ConversationConfig config{};
@@ -21,12 +21,12 @@ struct ConversationState {
   bool busy{false};
 };
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail
 
-namespace scry {
+namespace harnesscpp {
 
 // The public handle's state is the shared state itself, so a route holds the
 // same block the handle does and every accessor is one hop away.
 class Conversation::Impl final : public detail::ConversationState {};
 
-} // namespace scry
+} // namespace harnesscpp

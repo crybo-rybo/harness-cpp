@@ -1,8 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
+#include <harnesscpp/conversation.hpp>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/message.hpp>
 #include <schemacpp/json.hpp>
-#include <scry/conversation.hpp>
-#include <scry/error.hpp>
-#include <scry/message.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -21,9 +21,9 @@ namespace {
 
 void require_invalid_document(const std::string_view input) {
   auto conversation =
-      scry::Conversation::from_json(schemacpp::Json{.text = std::string{input}});
+      harnesscpp::Conversation::from_json(schemacpp::Json{.text = std::string{input}});
   REQUIRE_FALSE(conversation);
-  CHECK(conversation.error().category == scry::ErrorCategory::invalid_config);
+  CHECK(conversation.error().category == harnesscpp::ErrorCategory::invalid_config);
 }
 
 } // namespace
@@ -37,14 +37,14 @@ TEST_CASE("Conversation::create accepts every configuration") {
   };
 
   for (const auto& prompt : prompts) {
-    auto created = scry::Conversation::create({.system_prompt = prompt});
+    auto created = harnesscpp::Conversation::create({.system_prompt = prompt});
     REQUIRE(created);
     CHECK(created->empty());
     CHECK(created->message_count() == 0);
 
     const auto encoded = created->to_json();
     REQUIRE(encoded);
-    auto restored = scry::Conversation::from_json(*encoded);
+    auto restored = harnesscpp::Conversation::from_json(*encoded);
     REQUIRE(restored);
     CHECK(restored->empty());
     CHECK(restored->message_count() == 0);
@@ -56,7 +56,7 @@ TEST_CASE("Conversation::create accepts every configuration") {
 }
 
 TEST_CASE("Conversation persistence uses a canonical versioned document") {
-  auto created = scry::Conversation::create();
+  auto created = harnesscpp::Conversation::create();
   REQUIRE(created);
   auto empty = created->to_json();
   REQUIRE(empty);
@@ -75,7 +75,7 @@ TEST_CASE("Conversation persistence uses a canonical versioned document") {
       {"role":"assistant","content":[{"type":"text","text":"Answer"}]}
     ]
   })";
-  auto restored = scry::Conversation::from_json({.text = input});
+  auto restored = harnesscpp::Conversation::from_json({.text = input});
   REQUIRE(restored);
   CHECK_FALSE(restored->empty());
   CHECK(restored->message_count() == 4);
@@ -86,7 +86,7 @@ TEST_CASE("Conversation persistence uses a canonical versioned document") {
       encoded->text ==
       R"({"messages":[{"content":[{"text":"Question","type":"text"}],"role":"user"},{"content":[{"arguments":{"a":1,"z":2},"id":"call-1","name":"lookup","type":"tool_call"}],"role":"assistant"},{"content":[{"is_error":false,"result":{"a":[true,3],"z":null},"tool_call_id":"call-1","type":"tool_result"}],"role":"user"},{"content":[{"text":"Answer","type":"text"}],"role":"assistant"}],"system_prompt":"Guide\ncarefully.","version":1})");
 
-  auto round_trip = scry::Conversation::from_json(*encoded);
+  auto round_trip = harnesscpp::Conversation::from_json(*encoded);
   REQUIRE(round_trip);
   auto reencoded = round_trip->to_json();
   REQUIRE(reencoded);
@@ -108,7 +108,7 @@ TEST_CASE(
       {"role":"assistant","content":[{"type":"text","text":"Answer"}]}
     ]
   })";
-  const auto restored = scry::Conversation::from_json({.text = input});
+  const auto restored = harnesscpp::Conversation::from_json({.text = input});
   REQUIRE(restored);
   CHECK(restored->system_prompt() == "Guide carefully.");
   CHECK_FALSE(restored->busy());
@@ -116,32 +116,35 @@ TEST_CASE(
   const auto& messages = restored->messages();
   REQUIRE(messages.size() == 4);
   CHECK(messages.size() == restored->message_count());
-  CHECK(messages[0].role == scry::Role::user);
-  CHECK(messages[1].role == scry::Role::assistant);
-  CHECK(messages[2].role == scry::Role::user);
-  CHECK(messages[3].role == scry::Role::assistant);
+  CHECK(messages[0].role == harnesscpp::Role::user);
+  CHECK(messages[1].role == harnesscpp::Role::assistant);
+  CHECK(messages[2].role == harnesscpp::Role::user);
+  CHECK(messages[3].role == harnesscpp::Role::assistant);
 
   REQUIRE(messages[0].content.size() == 1);
-  const auto* question = std::get_if<scry::TextBlock>(&messages[0].content.front());
+  const auto* question =
+      std::get_if<harnesscpp::TextBlock>(&messages[0].content.front());
   REQUIRE(question != nullptr);
   CHECK(question->text == "Question");
 
   REQUIRE(messages[1].content.size() == 1);
-  const auto* call = std::get_if<scry::ToolCallBlock>(&messages[1].content.front());
+  const auto* call =
+      std::get_if<harnesscpp::ToolCallBlock>(&messages[1].content.front());
   REQUIRE(call != nullptr);
   CHECK(call->id == "call-1");
   CHECK(call->name == "lookup");
   CHECK(call->arguments.text == R"({"a":1,"z":2})");
 
   REQUIRE(messages[2].content.size() == 1);
-  const auto* result = std::get_if<scry::ToolResultBlock>(&messages[2].content.front());
+  const auto* result =
+      std::get_if<harnesscpp::ToolResultBlock>(&messages[2].content.front());
   REQUIRE(result != nullptr);
   CHECK(result->tool_call_id == "call-1");
   CHECK(result->result.text == R"({"a":true,"z":2})");
   CHECK(result->is_error);
 
   REQUIRE(messages[3].content.size() == 1);
-  const auto* answer = std::get_if<scry::TextBlock>(&messages[3].content.front());
+  const auto* answer = std::get_if<harnesscpp::TextBlock>(&messages[3].content.front());
   REQUIRE(answer != nullptr);
   CHECK(answer->text == "Answer");
 }
@@ -238,15 +241,15 @@ TEST_CASE("Conversation::from_json reports which part of the document it rejecte
   for (const auto& [input, message] : cases) {
     CAPTURE(input);
     const auto conversation =
-        scry::Conversation::from_json(schemacpp::Json{.text = input});
+        harnesscpp::Conversation::from_json(schemacpp::Json{.text = input});
     REQUIRE_FALSE(conversation);
-    CHECK(conversation.error().category == scry::ErrorCategory::invalid_config);
+    CHECK(conversation.error().category == harnesscpp::ErrorCategory::invalid_config);
     CHECK(conversation.error().message == message);
   }
 }
 
 TEST_CASE("a moved-from Conversation reports an empty history and does not encode") {
-  auto source = scry::Conversation::create();
+  auto source = harnesscpp::Conversation::create();
   REQUIRE(source);
   auto active = std::move(*source);
 
@@ -257,7 +260,7 @@ TEST_CASE("a moved-from Conversation reports an empty history and does not encod
   CHECK_FALSE(source->busy());
   const auto encoded = source->to_json();
   REQUIRE_FALSE(encoded);
-  CHECK(encoded.error().category == scry::ErrorCategory::invalid_state);
+  CHECK(encoded.error().category == harnesscpp::ErrorCategory::invalid_state);
   CHECK(active.empty());
   CHECK(active.message_count() == 0);
   CHECK(active.messages().empty());
@@ -269,7 +272,7 @@ TEST_CASE("Conversation::from_json rejects a document truncated after a token") 
   // that stops inside a container must never read as a whole document.
   const auto complete =
       document(R"([{"role":"user","content":[{"type":"text","text":"hi"}]}])");
-  REQUIRE(scry::Conversation::from_json(schemacpp::Json{.text = complete}));
+  REQUIRE(harnesscpp::Conversation::from_json(schemacpp::Json{.text = complete}));
 
   require_invalid_document(complete.substr(0, complete.size() - 1));
   require_invalid_document(R"({"messages":[],"system_prompt":"","version":1)");
@@ -290,19 +293,19 @@ TEST_CASE("a history ending in tool results round-trips through persistence") {
                                  "result":{"ok":true},"is_error":false}]}
     ]
   })";
-  auto restored = scry::Conversation::from_json({.text = input});
+  auto restored = harnesscpp::Conversation::from_json({.text = input});
   REQUIRE(restored);
   CHECK(restored->message_count() == 3);
-  CHECK(restored->messages().back().role == scry::Role::user);
+  CHECK(restored->messages().back().role == harnesscpp::Role::user);
 
   const auto encoded = restored->to_json();
   REQUIRE(encoded);
-  auto round_trip = scry::Conversation::from_json(*encoded);
+  auto round_trip = harnesscpp::Conversation::from_json(*encoded);
   REQUIRE(round_trip);
   const auto reencoded = round_trip->to_json();
   REQUIRE(reencoded);
   CHECK(reencoded->text == encoded->text);
-  CHECK(round_trip->messages().back().role == scry::Role::user);
+  CHECK(round_trip->messages().back().role == harnesscpp::Role::user);
 }
 
 TEST_CASE("restored tool-call argument keys holding control characters re-encode") {
@@ -311,11 +314,11 @@ TEST_CASE("restored tool-call argument keys holding control characters re-encode
   // rather than raw. A document the parser accepts must re-encode, and the
   // encoding must be a fixed point.
   const auto round_trips = [](const std::string& text) {
-    auto restored = scry::Conversation::from_json(schemacpp::Json{.text = text});
+    auto restored = harnesscpp::Conversation::from_json(schemacpp::Json{.text = text});
     REQUIRE(restored);
     auto encoded = restored->to_json();
     REQUIRE(encoded);
-    auto reread = scry::Conversation::from_json(*encoded);
+    auto reread = harnesscpp::Conversation::from_json(*encoded);
     REQUIRE(reread);
     auto re_encoded = reread->to_json();
     REQUIRE(re_encoded);

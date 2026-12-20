@@ -2,12 +2,12 @@
 
 #include <chrono>
 #include <cstdint>
+#include <harnesscpp/config.hpp>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/turn_id.hpp>
 #include <optional>
-#include <scry/config.hpp>
-#include <scry/error.hpp>
-#include <scry/turn_id.hpp>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 [[nodiscard]] bool is_retryable(ErrorCategory category) noexcept;
 
@@ -23,4 +23,4 @@ retry_delay(const RetryPolicy& policy, std::uint32_t failed_attempt,
             std::optional<std::chrono::milliseconds> retry_after,
             double jitter_sample) noexcept;
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

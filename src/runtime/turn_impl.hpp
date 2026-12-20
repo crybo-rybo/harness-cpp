@@ -2,10 +2,10 @@
 
 #include "runtime/pump.hpp"
 
+#include <harnesscpp/turn.hpp>
 #include <memory>
-#include <scry/turn.hpp>
 
-namespace scry {
+namespace harnesscpp {
 
 class Turn::Impl final {
 public:
@@ -22,4 +22,4 @@ public:
   std::weak_ptr<detail::TurnRoute> route{};
 };
 
-} // namespace scry
+} // namespace harnesscpp

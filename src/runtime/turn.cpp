@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace scry {
+namespace harnesscpp {
 
 Turn::Turn(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
@@ -42,4 +42,4 @@ bool Turn::disconnect() noexcept {
   return false;
 }
 
-} // namespace scry
+} // namespace harnesscpp

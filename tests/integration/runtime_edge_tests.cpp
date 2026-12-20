@@ -3,15 +3,15 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstddef>
+#include <harnesscpp/harnesscpp.hpp>
 #include <optional>
-#include <scry/scry.hpp>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
 
 using namespace std::chrono_literals;
-using namespace scry::test_support;
+using namespace harnesscpp::test_support;
 
 namespace {
 
@@ -21,9 +21,9 @@ const std::string completed_stream =
 
 // These cases are about retrying, so unlike the shared single-attempt config
 // this one leaves the retry budget at its default.
-[[nodiscard]] scry::Config retrying_config() {
+[[nodiscard]] harnesscpp::Config retrying_config() {
   auto config = test_config();
-  config.retry.max_attempts = scry::RetryPolicy{}.max_attempts;
+  config.retry.max_attempts = harnesscpp::RetryPolicy{}.max_attempts;
   return config;
 }
 
@@ -36,8 +36,8 @@ const std::string completed_stream =
   return {.status = 503, .body_chunks = {"transient failure"}};
 }
 
-[[nodiscard]] scry::ToolDefinition tool(std::string name = "edge_tool",
-                                        std::string schema = R"({"type":"object"})") {
+[[nodiscard]] harnesscpp::ToolDefinition
+tool(std::string name = "edge_tool", std::string schema = R"({"type":"object"})") {
   return {
       .name = std::move(name),
       .description = "edge test tool",
@@ -76,9 +76,9 @@ TEST_CASE("cancelling a pending retry wakes the worker without another attempt")
       fixture.conversation, "cancel retry",
       {
           .on_finished =
-              [&cancelled](scry::Result<scry::Completion> finished) {
-                cancelled = !finished &&
-                            finished.error().category == scry::ErrorCategory::cancelled;
+              [&cancelled](harnesscpp::Result<harnesscpp::Completion> finished) {
+                cancelled = !finished && finished.error().category ==
+                                             harnesscpp::ErrorCategory::cancelled;
               },
       });
   REQUIRE(turn);
@@ -111,41 +111,41 @@ TEST_CASE("a queued turn command is consumed before a zero-backoff retry wakes")
   auto held_failure = transient_failure();
   held_failure.hold = true;
   auto fixture = make_harness_fixture(config, {held_failure, success(), success()});
-  auto second_conversation = unwrap(scry::Conversation::create());
+  auto second_conversation = unwrap(harnesscpp::Conversation::create());
 
-  std::optional<scry::Completion> first_completion;
-  std::optional<scry::Error> first_failure;
-  auto first_turn =
-      fixture.harness.send(fixture.conversation, "retry after queued command",
-                           {
-                               .on_finished =
-                                   [&first_completion, &first_failure](
-                                       scry::Result<scry::Completion> finished) {
-                                     if (finished) {
-                                       first_completion = std::move(*finished);
-                                     } else {
-                                       first_failure = std::move(finished.error());
-                                     }
-                                   },
-                           });
+  std::optional<harnesscpp::Completion> first_completion;
+  std::optional<harnesscpp::Error> first_failure;
+  auto first_turn = fixture.harness.send(
+      fixture.conversation, "retry after queued command",
+      {
+          .on_finished =
+              [&first_completion,
+               &first_failure](harnesscpp::Result<harnesscpp::Completion> finished) {
+                if (finished) {
+                  first_completion = std::move(*finished);
+                } else {
+                  first_failure = std::move(finished.error());
+                }
+              },
+      });
   REQUIRE(first_turn);
   REQUIRE(fixture.server.wait_for_request(1));
 
-  std::optional<scry::Completion> second_completion;
-  std::optional<scry::Error> second_failure;
-  auto second_turn =
-      fixture.harness.send(second_conversation, "queued while retrying",
-                           {
-                               .on_finished =
-                                   [&second_completion, &second_failure](
-                                       scry::Result<scry::Completion> finished) {
-                                     if (finished) {
-                                       second_completion = std::move(*finished);
-                                     } else {
-                                       second_failure = std::move(finished.error());
-                                     }
-                                   },
-                           });
+  std::optional<harnesscpp::Completion> second_completion;
+  std::optional<harnesscpp::Error> second_failure;
+  auto second_turn = fixture.harness.send(
+      second_conversation, "queued while retrying",
+      {
+          .on_finished =
+              [&second_completion,
+               &second_failure](harnesscpp::Result<harnesscpp::Completion> finished) {
+                if (finished) {
+                  second_completion = std::move(*finished);
+                } else {
+                  second_failure = std::move(finished.error());
+                }
+              },
+      });
   REQUIRE(second_turn);
 
   // The worker is still inside the held transfer, so the second SendTurnCommand
@@ -176,7 +176,7 @@ TEST_CASE("a completion one byte over the Conversation limit is not committed") 
       fixture.harness.send_and_wait(fixture.conversation, std::string{question});
 
   REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::resource_limit);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(completion.error().attempt == 1);
   CHECK(completion.error().provider_request_id == "request-edge");
   CHECK(fixture.conversation.empty());
@@ -192,7 +192,8 @@ TEST_CASE("post-completion cancellation is safe and idempotent") {
       fixture.conversation, "complete first",
       {
           .on_finished =
-              [&completed, &finished_count](scry::Result<scry::Completion> finished) {
+              [&completed,
+               &finished_count](harnesscpp::Result<harnesscpp::Completion> finished) {
                 completed = finished.has_value();
                 ++finished_count;
               },
@@ -215,22 +216,22 @@ TEST_CASE("callbacks may use public operations and nested update is diagnosed") 
   auto fixture = make_harness_fixture(retrying_config(), {success(), success()});
   auto& harness = fixture.harness;
   auto& first_conversation = fixture.conversation;
-  auto second_conversation = unwrap(scry::Conversation::create());
+  auto second_conversation = unwrap(harnesscpp::Conversation::create());
 
-  std::optional<scry::Turn> first;
-  std::optional<scry::Turn> second;
+  std::optional<harnesscpp::Turn> first;
+  std::optional<harnesscpp::Turn> second;
   bool first_completed = false;
   bool second_completed = false;
   bool nested_update_rejected = false;
   bool registration_succeeded = false;
   bool nested_send_succeeded = false;
   bool terminal_cancel_idempotent = false;
-  std::optional<scry::Error> nested_wait_error;
+  std::optional<harnesscpp::Error> nested_wait_error;
   auto first_result = harness.send(
       first_conversation, "first",
       {
           .on_finished =
-              [&](scry::Result<scry::Completion> finished) {
+              [&](harnesscpp::Result<harnesscpp::Completion> finished) {
                 first_completed = finished.has_value();
                 // A reentrant update is rejected, and budget_exhausted is the
                 // only signal of it.
@@ -247,7 +248,8 @@ TEST_CASE("callbacks may use public operations and nested update is diagnosed") 
                     second_conversation, "second",
                     {
                         .on_finished =
-                            [&second_completed](scry::Result<scry::Completion> done) {
+                            [&second_completed](
+                                harnesscpp::Result<harnesscpp::Completion> done) {
                               second_completed = done.has_value();
                             },
                     });
@@ -264,7 +266,7 @@ TEST_CASE("callbacks may use public operations and nested update is diagnosed") 
   CHECK(nested_update_rejected);
   CHECK(registration_succeeded);
   REQUIRE(nested_wait_error);
-  CHECK(nested_wait_error->category == scry::ErrorCategory::invalid_state);
+  CHECK(nested_wait_error->category == harnesscpp::ErrorCategory::invalid_state);
   CHECK(terminal_cancel_idempotent);
   CHECK(nested_send_succeeded);
   CHECK(harness.tools().size() == 1);
@@ -284,7 +286,7 @@ TEST_CASE("two Harness workers can overlap independent transfers") {
       first.conversation, "first",
       {
           .on_finished =
-              [&first_completed](scry::Result<scry::Completion> finished) {
+              [&first_completed](harnesscpp::Result<harnesscpp::Completion> finished) {
                 first_completed = finished.has_value();
               },
       });
@@ -292,7 +294,7 @@ TEST_CASE("two Harness workers can overlap independent transfers") {
       second.conversation, "second",
       {
           .on_finished =
-              [&second_completed](scry::Result<scry::Completion> finished) {
+              [&second_completed](harnesscpp::Result<harnesscpp::Completion> finished) {
                 second_completed = finished.has_value();
               },
       });

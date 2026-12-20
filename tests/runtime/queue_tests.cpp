@@ -17,21 +17,21 @@ using namespace std::chrono_literals;
 
 TEST_CASE("payload byte accounting saturates instead of wrapping") {
   constexpr auto maximum = std::numeric_limits<std::size_t>::max();
-  CHECK(scry::detail::saturating_payload_add(maximum - 1, 2) == maximum);
+  CHECK(harnesscpp::detail::saturating_payload_add(maximum - 1, 2) == maximum);
 }
 
 TEST_CASE("payload accounting sums text, tool call, and tool result blocks") {
-  const scry::Message message{
-      .role = scry::Role::assistant,
+  const harnesscpp::Message message{
+      .role = harnesscpp::Role::assistant,
       .content =
           {
-              scry::TextBlock{.text = "abc"},
-              scry::ToolCallBlock{
+              harnesscpp::TextBlock{.text = "abc"},
+              harnesscpp::ToolCallBlock{
                   .id = "id",
                   .name = "tool",
                   .arguments = {.text = "input"},
               },
-              scry::ToolResultBlock{
+              harnesscpp::ToolResultBlock{
                   .tool_call_id = "ref",
                   .result = {.text = "json"},
                   .is_error = true,
@@ -39,23 +39,24 @@ TEST_CASE("payload accounting sums text, tool call, and tool result blocks") {
           },
   };
   constexpr std::size_t message_bytes = 3 + 2 + 4 + 5 + 3 + 4 + sizeof(bool);
-  CHECK(scry::detail::message_payload_bytes(message) == message_bytes);
+  CHECK(harnesscpp::detail::message_payload_bytes(message) == message_bytes);
   // A completion is charged only its correlation id: the exchange it carries
   // was already reserved against the Conversation budget.
-  const scry::detail::WorkerEvent event{scry::detail::CompletionEvent{
+  const harnesscpp::detail::WorkerEvent event{harnesscpp::detail::CompletionEvent{
       .turn_id = {.value = 201},
       .transcript = {message},
       .attempt_count = 1,
       .provider_request_id = "req",
   }};
-  CHECK(scry::detail::event_payload_bytes(event) == std::string_view{"req"}.size());
+  CHECK(harnesscpp::detail::event_payload_bytes(event) ==
+        std::string_view{"req"}.size());
 }
 
 TEST_CASE("payload accounting reports the turn and bytes of every event kind") {
-  const auto turn_id = scry::TurnId{.value = 202};
-  const scry::detail::WorkerEvent text{
-      scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "text"}};
-  const scry::detail::WorkerEvent error{scry::detail::ErrorEvent{
+  const auto turn_id = harnesscpp::TurnId{.value = 202};
+  const harnesscpp::detail::WorkerEvent text{
+      harnesscpp::detail::TextDeltaEvent{.turn_id = turn_id, .text = "text"}};
+  const harnesscpp::detail::WorkerEvent error{harnesscpp::detail::ErrorEvent{
       .turn_id = turn_id,
       .error =
           {
@@ -68,150 +69,159 @@ TEST_CASE("payload accounting reports the turn and bytes of every event kind") {
                           .unknown_key = "extra"}},
           },
   }};
-  const scry::detail::WorkerEvent cancelled{
-      scry::detail::CancelledEvent{.turn_id = turn_id}};
-  CHECK(scry::detail::event_turn_id(text) == turn_id);
-  CHECK(scry::detail::event_payload_bytes(text) == 4);
-  CHECK(scry::detail::event_payload_bytes(error) == 20 + 3 + 7 + 5);
-  CHECK(scry::detail::event_payload_bytes(cancelled) == 0);
+  const harnesscpp::detail::WorkerEvent cancelled{
+      harnesscpp::detail::CancelledEvent{.turn_id = turn_id}};
+  CHECK(harnesscpp::detail::event_turn_id(text) == turn_id);
+  CHECK(harnesscpp::detail::event_payload_bytes(text) == 4);
+  CHECK(harnesscpp::detail::event_payload_bytes(error) == 20 + 3 + 7 + 5);
+  CHECK(harnesscpp::detail::event_payload_bytes(cancelled) == 0);
 }
 
 TEST_CASE("event queue coalescing handles non-adjacent and cross-turn events") {
-  scry::detail::EventQueue queue;
-  const auto first = scry::TurnId{.value = 203};
-  const auto second = scry::TurnId{.value = 204};
+  harnesscpp::detail::EventQueue queue;
+  const auto first = harnesscpp::TurnId{.value = 203};
+  const auto second = harnesscpp::TurnId{.value = 204};
   REQUIRE(queue.push(
-      scry::detail::ErrorEvent{.turn_id = first, .error = {.message = "e"}}, 16));
-  REQUIRE(queue.push(scry::detail::TextDeltaEvent{.turn_id = first, .text = "a"}, 16));
-  REQUIRE(queue.push(scry::detail::TextDeltaEvent{.turn_id = second, .text = "b"}, 16));
+      harnesscpp::detail::ErrorEvent{.turn_id = first, .error = {.message = "e"}}, 16));
+  REQUIRE(queue.push(harnesscpp::detail::TextDeltaEvent{.turn_id = first, .text = "a"},
+                     16));
+  REQUIRE(queue.push(harnesscpp::detail::TextDeltaEvent{.turn_id = second, .text = "b"},
+                     16));
   CHECK(queue.size() == 3);
 }
 
 TEST_CASE("event queue admits or rejects a ToolCallEvent batch atomically") {
-  scry::detail::EventQueue queue;
-  const auto turn_id = scry::TurnId{.value = 231};
+  harnesscpp::detail::EventQueue queue;
+  const auto turn_id = harnesscpp::TurnId{.value = 231};
   auto make_call = [turn_id](std::string id) {
-    return scry::detail::ToolCallEvent{
+    return harnesscpp::detail::ToolCallEvent{
         .turn_id = turn_id,
         .call = {.id = std::move(id), .name = "fn", .arguments = {.text = "{}"}},
     };
   };
-  const auto one_call_bytes =
-      scry::detail::event_payload_bytes(scry::detail::WorkerEvent{make_call("c1")});
+  const auto one_call_bytes = harnesscpp::detail::event_payload_bytes(
+      harnesscpp::detail::WorkerEvent{make_call("c1")});
 
-  std::vector<scry::detail::ToolCallEvent> oversized;
+  std::vector<harnesscpp::detail::ToolCallEvent> oversized;
   oversized.push_back(make_call("c1"));
   oversized.push_back(make_call("c2"));
   CHECK_FALSE(queue.push_batch(std::move(oversized), one_call_bytes * 2 - 1));
   CHECK(queue.size() == 0);
 
-  std::vector<scry::detail::ToolCallEvent> accepted;
+  std::vector<harnesscpp::detail::ToolCallEvent> accepted;
   accepted.push_back(make_call("c1"));
   accepted.push_back(make_call("c2"));
   REQUIRE(queue.push_batch(std::move(accepted), one_call_bytes * 2));
   CHECK(queue.size() == 2);
   const auto first = queue.try_pop();
   REQUIRE(first);
-  CHECK(std::get<scry::detail::ToolCallEvent>(*first).call.id == "c1");
+  CHECK(std::get<harnesscpp::detail::ToolCallEvent>(*first).call.id == "c1");
   CHECK_FALSE(queue.push_batch({make_call("c3")}, one_call_bytes * 2));
   queue.release(*first);
   CHECK(queue.push_batch({make_call("c3")}, one_call_bytes * 2));
 }
 
 TEST_CASE("event queue batch honors a reduced limit after ownership transfers") {
-  scry::detail::EventQueue queue;
-  const auto turn_id = scry::TurnId{.value = 233};
-  REQUIRE(
-      queue.push(scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "1234"}, 4));
+  harnesscpp::detail::EventQueue queue;
+  const auto turn_id = harnesscpp::TurnId{.value = 233};
+  REQUIRE(queue.push(
+      harnesscpp::detail::TextDeltaEvent{.turn_id = turn_id, .text = "1234"}, 4));
   REQUIRE(queue.try_pop());
-  std::vector<scry::detail::ToolCallEvent> batch{{.turn_id = turn_id}};
+  std::vector<harnesscpp::detail::ToolCallEvent> batch{{.turn_id = turn_id}};
   CHECK_FALSE(queue.push_batch(std::move(batch), 3));
 }
 
 TEST_CASE("event queue rejects coalescing against a reduced byte limit") {
-  scry::detail::EventQueue queue;
-  const auto turn_id = scry::TurnId{.value = 205};
-  REQUIRE(
-      queue.push(scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "1234"}, 4));
-  CHECK_FALSE(
-      queue.push(scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "x"}, 3));
-  CHECK_FALSE(queue.push(scry::detail::CancelledEvent{.turn_id = turn_id}, 3));
+  harnesscpp::detail::EventQueue queue;
+  const auto turn_id = harnesscpp::TurnId{.value = 205};
+  REQUIRE(queue.push(
+      harnesscpp::detail::TextDeltaEvent{.turn_id = turn_id, .text = "1234"}, 4));
+  CHECK_FALSE(queue.push(
+      harnesscpp::detail::TextDeltaEvent{.turn_id = turn_id, .text = "x"}, 3));
+  CHECK_FALSE(queue.push(harnesscpp::detail::CancelledEvent{.turn_id = turn_id}, 3));
 }
 
 TEST_CASE("event queue rejects a coalesced delta beyond remaining capacity") {
-  scry::detail::EventQueue queue;
-  const auto turn_id = scry::TurnId{.value = 206};
-  REQUIRE(
-      queue.push(scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "123"}, 4));
-  CHECK_FALSE(
-      queue.push(scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "xy"}, 4));
+  harnesscpp::detail::EventQueue queue;
+  const auto turn_id = harnesscpp::TurnId{.value = 206};
+  REQUIRE(queue.push(
+      harnesscpp::detail::TextDeltaEvent{.turn_id = turn_id, .text = "123"}, 4));
+  CHECK_FALSE(queue.push(
+      harnesscpp::detail::TextDeltaEvent{.turn_id = turn_id, .text = "xy"}, 4));
 }
 
 TEST_CASE("a rejected push charges the turn nothing") {
-  scry::detail::EventQueue queue;
-  const auto turn_id = scry::TurnId{.value = 210};
+  harnesscpp::detail::EventQueue queue;
+  const auto turn_id = harnesscpp::TurnId{.value = 210};
   // Nothing has ever been queued for this turn, so a refusal must leave the
   // ledger exactly as it found it and a push of the whole budget must still fit.
-  CHECK_FALSE(queue.push(
-      scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = std::string(9, 'x')},
-      8));
-  REQUIRE(queue.push(
-      scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = std::string(8, 'x')},
-      8));
+  CHECK_FALSE(
+      queue.push(harnesscpp::detail::TextDeltaEvent{.turn_id = turn_id,
+                                                    .text = std::string(9, 'x')},
+                 8));
+  REQUIRE(queue.push(harnesscpp::detail::TextDeltaEvent{.turn_id = turn_id,
+                                                        .text = std::string(8, 'x')},
+                     8));
   CHECK(queue.size() == 1);
 
   // A refusal against a turn that has queued bytes leaves that charge alone: the
   // exact remainder still fits afterwards.
-  const auto other = scry::TurnId{.value = 211};
+  const auto other = harnesscpp::TurnId{.value = 211};
   REQUIRE(queue.push(
-      scry::detail::ErrorEvent{.turn_id = other, .error = {.message = "123"}}, 8));
+      harnesscpp::detail::ErrorEvent{.turn_id = other, .error = {.message = "123"}},
+      8));
   CHECK_FALSE(queue.push(
-      scry::detail::ErrorEvent{.turn_id = other, .error = {.message = "123456"}}, 8));
+      harnesscpp::detail::ErrorEvent{.turn_id = other, .error = {.message = "123456"}},
+      8));
   REQUIRE(queue.push(
-      scry::detail::ErrorEvent{.turn_id = other, .error = {.message = "12345"}}, 8));
+      harnesscpp::detail::ErrorEvent{.turn_id = other, .error = {.message = "12345"}},
+      8));
   CHECK(queue.size() == 3);
 }
 
 TEST_CASE("event queue release retains and then clears remaining accounting") {
-  scry::detail::EventQueue queue;
-  const auto turn_id = scry::TurnId{.value = 209};
-  REQUIRE(queue.push(scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = "first"},
-                     16));
+  harnesscpp::detail::EventQueue queue;
+  const auto turn_id = harnesscpp::TurnId{.value = 209};
+  REQUIRE(queue.push(
+      harnesscpp::detail::TextDeltaEvent{.turn_id = turn_id, .text = "first"}, 16));
   auto first = queue.try_pop();
   REQUIRE(first);
   REQUIRE(queue.push(
-      scry::detail::ErrorEvent{.turn_id = turn_id, .error = {.message = "last"}}, 16));
+      harnesscpp::detail::ErrorEvent{.turn_id = turn_id, .error = {.message = "last"}},
+      16));
   auto last = queue.try_pop();
   REQUIRE(last);
   queue.release(*first);
-  CHECK_FALSE(queue.push(
-      scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = std::string(13, 'x')},
-      16));
+  CHECK_FALSE(
+      queue.push(harnesscpp::detail::TextDeltaEvent{.turn_id = turn_id,
+                                                    .text = std::string(13, 'x')},
+                 16));
   queue.release(*last);
-  REQUIRE(queue.push(
-      scry::detail::TextDeltaEvent{.turn_id = turn_id, .text = std::string(16, 'x')},
-      16));
-  queue.release(scry::TurnId{.value = 999}, 1);
+  REQUIRE(queue.push(harnesscpp::detail::TextDeltaEvent{.turn_id = turn_id,
+                                                        .text = std::string(16, 'x')},
+                     16));
+  queue.release(harnesscpp::TurnId{.value = 999}, 1);
 }
 
 TEST_CASE("blocking queue exposes timeout and size behavior") {
-  scry::detail::CommandQueue queue;
+  harnesscpp::detail::CommandQueue queue;
   std::stop_source stopped;
   CHECK(queue.size() == 0);
   CHECK_FALSE(
       queue.wait_pop_until(stopped.get_token(), std::chrono::steady_clock::now()));
-  queue.push(scry::detail::CancelTurnCommand{.turn_id = {.value = 210}});
+  queue.push(harnesscpp::detail::CancelTurnCommand{.turn_id = {.value = 210}});
   CHECK(queue.size() == 1);
   const auto command =
       queue.wait_pop_until(stopped.get_token(), std::chrono::steady_clock::now() + 1s);
   REQUIRE(command);
-  CHECK(std::get<scry::detail::CancelTurnCommand>(*command).turn_id.value == 210);
+  CHECK(std::get<harnesscpp::detail::CancelTurnCommand>(*command).turn_id.value == 210);
   CHECK(queue.size() == 0);
 }
 
 TEST_CASE("event queue wait reports timeout and ready data") {
-  scry::detail::EventQueue queue;
+  harnesscpp::detail::EventQueue queue;
   CHECK_FALSE(queue.wait_for_data(0ms));
-  REQUIRE(queue.push(scry::detail::CancelledEvent{.turn_id = {.value = 211}}, 16));
+  REQUIRE(
+      queue.push(harnesscpp::detail::CancelledEvent{.turn_id = {.value = 211}}, 16));
   CHECK(queue.wait_for_data(0ms));
 }

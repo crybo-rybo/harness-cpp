@@ -7,10 +7,11 @@
 #include <variant>
 
 using namespace std::chrono_literals;
-using namespace scry::detail::machine_test;
+using namespace harnesscpp::detail::machine_test;
 
 TEST_CASE("usage overflow is rejected instead of wrapping") {
-  const auto overflow_after = [](scry::Usage first_usage, scry::Usage final_usage) {
+  const auto overflow_after = [](harnesscpp::Usage first_usage,
+                                 harnesscpp::Usage final_usage) {
     auto machine = make_machine();
     begin(machine);
     auto response = tool_response();
@@ -24,7 +25,7 @@ TEST_CASE("usage overflow is rejected instead of wrapping") {
         final_response("done", final_usage.input_tokens, final_usage.output_tokens);
     const auto overflow = machine.on_model_completed(std::move(final));
     CHECK(expect_action<ErrorEvent>(overflow).error.category ==
-          scry::ErrorCategory::protocol);
+          harnesscpp::ErrorCategory::protocol);
   };
 
   SECTION("input usage") {
@@ -52,7 +53,7 @@ TEST_CASE("tool exchange budget rejects an assistant round before dispatch") {
   const auto rejected = machine.on_model_completed(std::move(response));
 
   const auto& error = expect_action<ErrorEvent>(rejected).error;
-  CHECK(error.category == scry::ErrorCategory::resource_limit);
+  CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(error.provider_request_id == "tool-request");
   CHECK(machine.phase() == MachinePhase::terminal);
 }
@@ -112,7 +113,7 @@ TEST_CASE("cumulative tool results cannot cross the exchange budget") {
   const auto rejected = machine.on_tool_result(tool_result("call-b", "{}"), at(2ms));
 
   const auto& error = expect_action<ErrorEvent>(rejected).error;
-  CHECK(error.category == scry::ErrorCategory::resource_limit);
+  CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(error.provider_request_id == "tool-request");
 }
 
@@ -125,14 +126,15 @@ TEST_CASE("final completion must fit the remaining exchange budget") {
   const auto rejected = machine.on_model_completed(final_response("done"));
 
   const auto& error = expect_action<ErrorEvent>(rejected).error;
-  CHECK(error.category == scry::ErrorCategory::resource_limit);
+  CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(error.provider_request_id == "final-request");
 }
 
 TEST_CASE("framework failures preserve their own provider correlation") {
   auto machine = make_machine();
   enter_awaiting_tool(machine);
-  auto dispatch_error = error(scry::ErrorCategory::resource_limit, "dispatch failed");
+  auto dispatch_error =
+      error(harnesscpp::ErrorCategory::resource_limit, "dispatch failed");
   dispatch_error.provider_request_id = "dispatch-request";
 
   const auto failed = machine.on_tool_failure(std::move(dispatch_error));
@@ -157,7 +159,7 @@ void run_one_round(TurnMachine& machine) {
 [[nodiscard]] ToolLoopPolicy soft_stop_policy() {
   auto tools = tool_policy();
   tools.max_rounds = 1;
-  tools.limit_policy = scry::ToolRoundLimitPolicy::complete;
+  tools.limit_policy = harnesscpp::ToolRoundLimitPolicy::complete;
   return tools;
 }
 
@@ -174,7 +176,7 @@ TEST_CASE(
   }));
 
   const auto& commit = expect_action<CompletionEvent>(stopped);
-  CHECK(commit.finish_reason == scry::FinishReason::tool_round_limit);
+  CHECK(commit.finish_reason == harnesscpp::FinishReason::tool_round_limit);
   CHECK(commit.tool_round_count == 1);
   CHECK(commit.tool_call_count == 1);
   CHECK(commit.provider_request_id == "tool-request");
@@ -202,7 +204,7 @@ TEST_CASE("a calls-only response at the soft-stop limit commits no empty message
       machine.on_model_completed(tool_response({tool_call("call-2", "again")}));
 
   const auto& commit = expect_action<CompletionEvent>(stopped);
-  CHECK(commit.finish_reason == scry::FinishReason::tool_round_limit);
+  CHECK(commit.finish_reason == harnesscpp::FinishReason::tool_round_limit);
   REQUIRE(commit.unexecuted_tool_calls.size() == 1);
   // Every committed message holds at least one block, so the transcript stops at
   // the previous round's results rather than gaining an empty assistant message.
@@ -237,7 +239,7 @@ TEST_CASE("dropped calls must fit the remaining exchange budget") {
   }));
 
   const auto& error = expect_action<ErrorEvent>(rejected).error;
-  CHECK(error.category == scry::ErrorCategory::resource_limit);
+  CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(error.provider_request_id == "tool-request");
   CHECK(machine.phase() == MachinePhase::terminal);
 }

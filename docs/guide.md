@@ -1,7 +1,8 @@
-# Scry guide
+# harnesscpp guide
 
-Each section is one task and the least code that does it. The headers under
-[include/scry/](../include/scry/) document every type and option.
+See the [cookbook](cookbook.md) for complete programs and build commands.
+The headers under
+[include/harnesscpp/](../include/harnesscpp/) document every type and option.
 
 - [How it fits together](#how-it-fits-together)
 - [Choose a model](#choose-a-model)
@@ -28,28 +29,28 @@ commits nothing.
 Use a Harness and its conversations from one thread, and destroy the Harness
 before anything its tools and callbacks refer to.
 
-`scry::` is the conversation with the model. `schemacpp::` is C++ types as JSON:
-the annotations, and what a tool returns. `<scry/scry.hpp>` includes both. The
+`harnesscpp::` is the conversation with the model. `schemacpp::` is C++ types as JSON:
+the annotations, and what a tool returns. `<harnesscpp/harnesscpp.hpp>` includes both. The
 [schemacpp guide](https://github.com/crybo-rybo/schemacpp/blob/v0.10.0/docs/guide.md)
 lists every supported type and annotation.
 
 ## Choose a model
 
-```cpp
-// Anthropic
-scry::Config config{.base_url = "https://api.anthropic.com",
-                    .api_key = key,
-                    .model = "claude-sonnet-5-5"};
+Use the [provider guide](providers.md) for Anthropic Messages and
+OpenAI-compatible Chat Completions. For a local Ollama server, start with
+the following configuration.
 
-// OpenAI-compatible: Ollama, vLLM, llama.cpp, OpenAI, ...
-scry::Config config{.base_url = "http://127.0.0.1:11434/v1",
-                    .model = "qwen2.5:7b",
-                    .dialect = scry::ProviderDialect::openai_compatible};
+```cpp
+harnesscpp::Config config{
+    .base_url = "http://127.0.0.1:11434/v1",
+    .model = "qwen2.5:7b",
+    .dialect = harnesscpp::ProviderDialect::openai_compatible,
+};
 ```
 
 `Config` also holds sampling, retries, timeouts, size limits, a proxy, a CA
 bundle, and extra headers, all documented in
-[config.hpp](../include/scry/config.hpp). `sampling.max_tokens` defaults to 1024.
+[config.hpp](../include/harnesscpp/config.hpp). `sampling.max_tokens` defaults to 1024.
 A slow local model can need a longer `timeouts.idle`.
 
 `Harness::validate(config)` checks a configuration without starting anything.
@@ -72,7 +73,7 @@ tools.add(std::move(tool_set));  // every tool of a schemacpp::ToolSet, leaving 
 
 Pre-bound tools and tool sets hold move-only handlers, so pass them as rvalues.
 
-Each `add()` returns a `scry::Status`, and registers all of its tools or none.
+Each `add()` returns a `harnesscpp::Status`, and registers all of its tools or none.
 Tool names must be unique.
 
 A parameter takes the same annotations as a struct member, to describe or
@@ -114,7 +115,7 @@ nested JSON as strings, any reflected `add()` takes an optional
 validators still run on the decoded values. Set `.validate_defaults = true` to
 check initializers for omitted or recovered members too.
 
-Scry rejects duplicate object keys anywhere in model tool arguments, including
+harnesscpp rejects duplicate object keys anywhere in model tool arguments, including
 typed answers, before canonicalization. The turn fails with `protocol` before
 any call in that batch reaches the host. If you also coerce JSON inside strings,
 set `.reject_duplicate_keys = true` to check the decoded strings.
@@ -128,7 +129,7 @@ tools.add<WaterArguments>({.name = "water", .description = "Water one bed"},
 
 `add_dynamic()` takes a hand-written JSON schema and a JSON handler, for tools
 that have no C++ type at all. See
-[tool_registry.hpp](../include/scry/tool_registry.hpp).
+[tool_registry.hpp](../include/harnesscpp/tool_registry.hpp).
 
 `tools.to_json()` exports each tool's input schema. By default, repeated
 subobjects appear inline. With a provider that accepts local `$defs` and
@@ -151,10 +152,10 @@ To decide before a tool runs, use `on_tool_request`:
 
 ```cpp
 auto turn = harness.send(conversation, text, {
-    .on_tool_request = [&](const scry::ToolRequest& request)
-        -> std::optional<scry::ToolRejection> {
+    .on_tool_request = [&](const harnesscpp::ToolRequest& request)
+        -> std::optional<harnesscpp::ToolRejection> {
       if (request.context.tool_name == "water" && !user_confirmed)
-        return scry::ToolRejection{.model_message = "the user has not confirmed"};
+        return harnesscpp::ToolRejection{.model_message = "the user has not confirmed"};
       return std::nullopt; // run it
     },
 });
@@ -164,7 +165,7 @@ auto turn = harness.send(conversation, text, {
 `Config::max_tool_rounds` (8 by default) limits the round trips. Once an untyped
 turn spends its call limit, follow-up requests disable further tool calls on the
 wire (`tool_choice: "none"` / `{"type": "none"}`); typed turns keep the response
-tool callable. Scry cannot undo what a tool already did when a turn fails or is
+tool callable. harnesscpp cannot undo what a tool already did when a turn fails or is
 cancelled.
 
 ## Get a typed answer
@@ -183,7 +184,7 @@ if (answer)
 The model can still call your tools first. A reply of the wrong shape goes back to
 it with the reason. `send<Verdict>()` is the main-loop form: its `on_finished`
 receives the same result. `ask<Answer>()`, `send<Answer>()`, and
-`scry::response_format<Answer>()` also take an optional
+`harnesscpp::response_format<Answer>()` also take an optional
 `schemacpp::DecodeOptions` (strict by default; the schema is unchanged).
 
 The same compact schema option works on each typed answer API. For example,
@@ -207,7 +208,7 @@ auto result = harness.ask<Comparison, schemacpp::SchemaMode::compact>(
 ```cpp
 auto turn = harness.send(conversation, "How is the player doing?", {
     .on_text_delta = [](std::string_view text) { std::cout << text; },
-    .on_finished = [](scry::Result<scry::Completion> done) { /* once */ },
+    .on_finished = [](harnesscpp::Result<harnesscpp::Completion> done) { /* once */ },
 });
 
 // each frame
@@ -229,19 +230,19 @@ at a time, and a second `send()` on it fails with `busy`.
 
 ## Handle errors
 
-Everything that can fail returns `scry::Result<T>`, a
-`std::expected<T, scry::Error>`. A turn that fails after `send()` accepted it
+Everything that can fail returns `harnesscpp::Result<T>`, a
+`std::expected<T, harnesscpp::Error>`. A turn that fails after `send()` accepted it
 reports through `on_finished`.
 
 ```cpp
 if (!reply) {
   std::cerr << reply.error().message << '\n';
-  if (reply.error().category == scry::ErrorCategory::rate_limit) { /* ... */ }
+  if (reply.error().category == harnesscpp::ErrorCategory::rate_limit) { /* ... */ }
 }
 ```
 
-Scry already retries network failures, rate limits, and server errors, until the
-first output arrives. [error.hpp](../include/scry/error.hpp) lists the categories.
+harnesscpp already retries network failures, rate limits, and server errors, until the
+first output arrives. [error.hpp](../include/harnesscpp/error.hpp) lists the categories.
 
 In `on_tool_call`, inspect `call.error->tool_stage` when `call.error` is present.
 For a reflected tool, `schemacpp::ErrorStage::arguments` identifies bad arguments.
@@ -253,13 +254,16 @@ Parser errors can include `json_location` with a zero-based byte offset and
 one-based line and column.
 
 A successful reply can still be cut short by the token limit. Check for
-`finish_reason == scry::FinishReason::length`.
+`finish_reason == harnesscpp::FinishReason::length`.
 
 ## Save a conversation
 
 ```cpp
-auto saved = conversation.to_json();                           // saved->text
-auto restored = scry::Conversation::from_json({.text = text});
+auto saved = conversation.to_json();
+if (saved) {
+  auto restored = harnesscpp::Conversation::from_json(*saved);
+  if (!restored) std::cerr << restored.error().message << '\n';
+}
 ```
 
 The document holds the system prompt and the committed messages.
@@ -267,26 +271,30 @@ The document holds the system prompt and the committed messages.
 
 ## Test without a model
 
-`scry::testing` is a scripted HTTP server on 127.0.0.1. Point a Harness at it, and
-your test runs all of Scry with canned replies:
+`harnesscpp::testing` is a scripted HTTP server on 127.0.0.1. Point a Harness at it, and
+your test runs all of harnesscpp with canned replies:
 
 ```cmake
-find_package(scry CONFIG REQUIRED COMPONENTS testing) # not needed with FetchContent
-target_link_libraries(app_tests PRIVATE scry::scry scry::testing)
+find_package(harnesscpp CONFIG REQUIRED COMPONENTS testing) # not needed with FetchContent
+target_link_libraries(app_tests PRIVATE harnesscpp::harnesscpp harnesscpp::testing)
 ```
 
 ```cpp
-#include <scry/testing/scripted_server.hpp>
-#include <scry/testing/streams.hpp>
+#include <harnesscpp/testing/scripted_server.hpp>
+#include <harnesscpp/testing/streams.hpp>
 
-auto server = scry::testing::ScriptedServer::create();
+auto server = harnesscpp::testing::ScriptedServer::create();
+if (!server) {
+  std::cerr << server.error().message << '\n';
+  return 1;
+}
 server->enqueue(
-    {.body_chunks = {scry::testing::anthropic_text_stream("No umbrella needed.")}});
+    {.body_chunks = {harnesscpp::testing::anthropic_text_stream("No umbrella needed.")}});
 
-auto harness = scry::Harness::create(
+auto harness = harnesscpp::Harness::create(
     {.base_url = server->url(), .api_key = "test-key", .model = "test-model"});
 ```
 
-`server->requests()` returns what Scry sent.
+`server->requests()` returns what harnesscpp sent.
 [testing_scripted.cpp](../examples/testing_scripted.cpp) is a whole test with a
 tool call.

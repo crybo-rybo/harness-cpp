@@ -8,7 +8,7 @@
 #include <vector>
 
 using namespace std::chrono_literals;
-using namespace scry::detail::machine_test;
+using namespace harnesscpp::detail::machine_test;
 
 static_assert(std::is_move_constructible_v<MachineAction>);
 static_assert(std::is_move_constructible_v<WorkerEvent>);
@@ -48,14 +48,15 @@ constexpr std::array all_ops{
   case TransitionOp::model_completed:
     return machine.on_model_completed(text_response()).has_value();
   case TransitionOp::attempt_failed:
-    return machine.on_attempt_failed(error(scry::ErrorCategory::protocol), at(0ms))
+    return machine
+        .on_attempt_failed(error(harnesscpp::ErrorCategory::protocol), at(0ms))
         .has_value();
   case TransitionOp::retry_wake:
     return machine.on_retry_wake(at(100ms)).has_value();
   case TransitionOp::tool_result:
     return machine.on_tool_result(tool_result("call-1", "{}"), at(0ms)).has_value();
   case TransitionOp::tool_failure:
-    return machine.on_tool_failure(error(scry::ErrorCategory::resource_limit))
+    return machine.on_tool_failure(error(harnesscpp::ErrorCategory::resource_limit))
         .has_value();
   case TransitionOp::answer_accepted:
     return machine.on_answer_accepted("call-1").has_value();
@@ -184,7 +185,7 @@ TEST_CASE("a response carrying no content fails the turn instead of committing")
   const auto action = machine.on_model_completed(std::move(response));
   const auto& error = expect_action<ErrorEvent>(action).error;
 
-  CHECK(error.category == scry::ErrorCategory::protocol);
+  CHECK(error.category == harnesscpp::ErrorCategory::protocol);
   CHECK(error.message == "model response contained no content");
   CHECK(machine.phase() == MachinePhase::terminal);
 }
@@ -236,7 +237,7 @@ TEST_CASE("terminal transitions release the model request snapshot") {
 
   SECTION("failure") {
     const auto failed =
-        machine.on_attempt_failed(error(scry::ErrorCategory::protocol), at(0ms));
+        machine.on_attempt_failed(error(harnesscpp::ErrorCategory::protocol), at(0ms));
     static_cast<void>(expect_action<ErrorEvent>(failed));
     CHECK(history.use_count() == 1);
   }
@@ -273,8 +274,8 @@ TEST_CASE("transient pre-output failure schedules a deterministic retry") {
   auto machine = make_machine();
   begin(machine, 1s);
 
-  const auto failed = machine.on_attempt_failed(error(scry::ErrorCategory::rate_limit),
-                                                at(1100ms), 400ms, 1.0);
+  const auto failed = machine.on_attempt_failed(
+      error(harnesscpp::ErrorCategory::rate_limit), at(1100ms), 400ms, 1.0);
   const auto& schedule = expect_action<ScheduleRetryWake>(failed);
 
   CHECK(schedule.deadline == at(1500ms));
@@ -298,7 +299,7 @@ TEST_CASE("retry deadlines saturate at the steady clock maximum") {
   static_cast<void>(expect_action<IssueModelRequest>(begun));
 
   const auto failed =
-      machine.on_attempt_failed(error(scry::ErrorCategory::network), started);
+      machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network), started);
   const auto& schedule = expect_action<ScheduleRetryWake>(failed);
   CHECK(schedule.deadline == MachineTimePoint::max());
 
@@ -317,8 +318,8 @@ TEST_CASE("retry durations larger than the steady clock range saturate") {
   auto machine = make_machine(policy);
   begin(machine);
 
-  const auto failed = machine.on_attempt_failed(error(scry::ErrorCategory::network),
-                                                MachineTimePoint{});
+  const auto failed = machine.on_attempt_failed(
+      error(harnesscpp::ErrorCategory::network), MachineTimePoint{});
   const auto& schedule = expect_action<ScheduleRetryWake>(failed);
   CHECK(schedule.deadline == MachineTimePoint::max());
 
@@ -334,14 +335,14 @@ TEST_CASE("machine integrates exponential backoff and injected jitter") {
   begin(machine);
 
   const auto first_failure = machine.on_attempt_failed(
-      error(scry::ErrorCategory::network), at(0ms), std::nullopt, 1.0);
+      error(harnesscpp::ErrorCategory::network), at(0ms), std::nullopt, 1.0);
   const auto& first_schedule = expect_action<ScheduleRetryWake>(first_failure);
   CHECK(first_schedule.deadline == at(150ms));
 
   const auto first_wake = machine.on_retry_wake(at(150ms));
   static_cast<void>(expect_action<IssueModelRequest>(first_wake));
   const auto second_failure = machine.on_attempt_failed(
-      error(scry::ErrorCategory::network), at(200ms), std::nullopt, -1.0);
+      error(harnesscpp::ErrorCategory::network), at(200ms), std::nullopt, -1.0);
   const auto& second_schedule = expect_action<ScheduleRetryWake>(second_failure);
   CHECK(second_schedule.deadline == at(300ms));
 }
@@ -352,13 +353,14 @@ TEST_CASE("attempt cap publishes the last retryable error") {
   auto machine = make_machine(policy);
   begin(machine);
 
-  auto failed = machine.on_attempt_failed(error(scry::ErrorCategory::network), at(0ms));
+  auto failed =
+      machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network), at(0ms));
   const auto deadline = expect_action<ScheduleRetryWake>(failed).deadline;
   auto wake = machine.on_retry_wake(deadline);
   static_cast<void>(expect_action<IssueModelRequest>(wake));
 
   failed = machine.on_attempt_failed(
-      error(scry::ErrorCategory::network, "second failure"), at(200ms));
+      error(harnesscpp::ErrorCategory::network, "second failure"), at(200ms));
   const auto& terminal = expect_action<ErrorEvent>(failed);
   CHECK(terminal.error.message == "second failure");
   CHECK(terminal.error.retryable);
@@ -375,8 +377,8 @@ TEST_CASE("elapsed retry cap rejects waits beyond the deadline") {
   SECTION("failure arrives after the elapsed deadline") {
     auto machine = make_machine(policy);
     begin(machine);
-    const auto failed =
-        machine.on_attempt_failed(error(scry::ErrorCategory::network), at(1001ms));
+    const auto failed = machine.on_attempt_failed(
+        error(harnesscpp::ErrorCategory::network), at(1001ms));
     static_cast<void>(expect_action<ErrorEvent>(failed));
   }
 
@@ -384,7 +386,7 @@ TEST_CASE("elapsed retry cap rejects waits beyond the deadline") {
     auto machine = make_machine(policy);
     begin(machine);
     const auto failed =
-        machine.on_attempt_failed(error(scry::ErrorCategory::network), at(900ms));
+        machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network), at(900ms));
     static_cast<void>(expect_action<ErrorEvent>(failed));
   }
 
@@ -392,7 +394,7 @@ TEST_CASE("elapsed retry cap rejects waits beyond the deadline") {
     auto machine = make_machine(policy);
     begin(machine);
     const auto failed =
-        machine.on_attempt_failed(error(scry::ErrorCategory::network), at(0ms));
+        machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network), at(0ms));
     static_cast<void>(expect_action<ScheduleRetryWake>(failed));
     const auto wake = machine.on_retry_wake(at(1001ms));
     static_cast<void>(expect_action<ErrorEvent>(wake));
@@ -406,7 +408,7 @@ TEST_CASE("semantic output prevents automatic retry") {
   CHECK(machine.phase() == MachinePhase::streaming);
 
   const auto failed =
-      machine.on_attempt_failed(error(scry::ErrorCategory::network), at(1ms));
+      machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network), at(1ms));
   const auto& command = expect_action<ErrorEvent>(failed);
 
   CHECK(command.error.retryable);
@@ -423,7 +425,7 @@ TEST_CASE("repeated semantic output remains in streaming") {
 }
 
 TEST_CASE("non-retryable categories terminate without a wake") {
-  using scry::ErrorCategory;
+  using harnesscpp::ErrorCategory;
   const std::array categories{
       ErrorCategory::invalid_config,   ErrorCategory::invalid_state,
       ErrorCategory::invalid_argument, ErrorCategory::busy,
@@ -448,7 +450,7 @@ TEST_CASE("transport cancellation maps to the cancelled terminal channel") {
   begin(machine);
 
   const auto failed =
-      machine.on_attempt_failed(error(scry::ErrorCategory::cancelled), at(1ms));
+      machine.on_attempt_failed(error(harnesscpp::ErrorCategory::cancelled), at(1ms));
 
   CHECK(expect_action<CancelledEvent>(failed).turn_id == turn_id);
   CHECK(machine.phase() == MachinePhase::terminal);
@@ -459,10 +461,10 @@ TEST_CASE("error commands carry stable turn and attempt correlation") {
   begin(machine);
 
   const auto failed = machine.on_attempt_failed(
-      error(scry::ErrorCategory::authentication, "denied"), at(25ms));
+      error(harnesscpp::ErrorCategory::authentication, "denied"), at(25ms));
   const auto& output = expect_action<ErrorEvent>(failed).error;
 
-  CHECK(output.category == scry::ErrorCategory::authentication);
+  CHECK(output.category == harnesscpp::ErrorCategory::authentication);
   CHECK(output.message == "denied");
   CHECK(output.provider_detail == "sanitized detail");
   CHECK(output.provider_request_id == "request-123");
@@ -572,7 +574,8 @@ TEST_CASE("terminal state ignores every later event") {
       ended = machine.on_model_completed(text_response());
       break;
     case TransitionOp::attempt_failed:
-      ended = machine.on_attempt_failed(error(scry::ErrorCategory::protocol), at(1ms));
+      ended = machine.on_attempt_failed(error(harnesscpp::ErrorCategory::protocol),
+                                        at(1ms));
       break;
     case TransitionOp::cancel:
       ended = machine.cancel();

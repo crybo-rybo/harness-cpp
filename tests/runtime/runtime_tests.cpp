@@ -11,18 +11,20 @@
 #include <string_view>
 
 using namespace std::chrono_literals;
-using namespace scry::test_support;
+using namespace harnesscpp::test_support;
 
 TEST_CASE("event queue coalesces adjacent deltas") {
-  scry::detail::EventQueue queue;
-  const auto id = scry::TurnId{.value = 7};
-  REQUIRE(queue.push(scry::detail::TextDeltaEvent{.turn_id = id, .text = "one"}, 32));
-  REQUIRE(queue.push(scry::detail::TextDeltaEvent{.turn_id = id, .text = "two"}, 32));
+  harnesscpp::detail::EventQueue queue;
+  const auto id = harnesscpp::TurnId{.value = 7};
+  REQUIRE(
+      queue.push(harnesscpp::detail::TextDeltaEvent{.turn_id = id, .text = "one"}, 32));
+  REQUIRE(
+      queue.push(harnesscpp::detail::TextDeltaEvent{.turn_id = id, .text = "two"}, 32));
   REQUIRE(queue.size() == 1);
 
   auto event = queue.try_pop();
   REQUIRE(event);
-  CHECK(std::get<scry::detail::TextDeltaEvent>(*event).text == "onetwo");
+  CHECK(std::get<harnesscpp::detail::TextDeltaEvent>(*event).text == "onetwo");
   queue.release(*event);
 }
 
@@ -84,14 +86,14 @@ TEST_CASE("callback exceptions consume the event and leave the pump valid") {
                           .callbacks =
                               {
                                   .on_finished =
-                                      [](scry::Result<scry::Completion>) {
+                                      [](harnesscpp::Result<harnesscpp::Completion>) {
                                         throw std::runtime_error{"app callback"};
                                       },
                               },
                       });
-  REQUIRE(fixture.push(scry::detail::ErrorEvent{
+  REQUIRE(fixture.push(harnesscpp::detail::ErrorEvent{
       .turn_id = route->id(),
-      .error = {.category = scry::ErrorCategory::network},
+      .error = {.category = harnesscpp::ErrorCategory::network},
   }));
 
   CHECK_THROWS_AS(fixture.update(), std::runtime_error);
@@ -102,20 +104,22 @@ TEST_CASE("pump budget is a soft deadline between callbacks") {
   auto now = std::chrono::steady_clock::time_point{};
   PumpFixture fixture{[&now] { return now; }};
   const auto first = fixture.add(
-      11,
-      {
-          .callbacks =
-              {
-                  .on_finished = [&now](scry::Result<scry::Completion>) { now += 2ms; },
-              },
-      });
-  const auto second =
-      fixture.add(12, {
-                          .callbacks =
-                              {
-                                  .on_finished = [](scry::Result<scry::Completion>) {},
-                              },
-                      });
+      11, {
+              .callbacks =
+                  {
+                      .on_finished =
+                          [&now](harnesscpp::Result<harnesscpp::Completion>) {
+                            now += 2ms;
+                          },
+                  },
+          });
+  const auto second = fixture.add(
+      12, {
+              .callbacks =
+                  {
+                      .on_finished = [](harnesscpp::Result<harnesscpp::Completion>) {},
+                  },
+          });
   REQUIRE(fixture.push(completion_event(first->id(), {.text = "first"})));
   REQUIRE(fixture.push(completion_event(second->id(), {.text = "second"})));
 
@@ -143,7 +147,9 @@ TEST_CASE("an already-expired positive budget still makes one unit of progress p
             .callbacks =
                 {
                     .on_finished =
-                        [&completed](scry::Result<scry::Completion>) { ++completed; },
+                        [&completed](harnesscpp::Result<harnesscpp::Completion>) {
+                          ++completed;
+                        },
                 },
         });
     REQUIRE(fixture.push(completion_event(route->id(), {.text = "done"})));
@@ -168,12 +174,12 @@ TEST_CASE("turn cancellation sets the atomic, queues once, and stays safe if exp
   const bool live_queue = GENERATE(true, false);
   PumpFixture fixture;
   auto cancelled = std::make_shared<std::atomic<bool>>(false);
-  const auto route = std::make_shared<scry::detail::TurnRoute>(
-      scry::TurnId{.value = live_queue ? 14U : 221U}, cancelled,
-      live_queue ? std::weak_ptr<scry::detail::CommandQueue>{fixture.commands}
-                 : std::weak_ptr<scry::detail::CommandQueue>{},
+  const auto route = std::make_shared<harnesscpp::detail::TurnRoute>(
+      harnesscpp::TurnId{.value = live_queue ? 14U : 221U}, cancelled,
+      live_queue ? std::weak_ptr<harnesscpp::detail::CommandQueue>{fixture.commands}
+                 : std::weak_ptr<harnesscpp::detail::CommandQueue>{},
       fixture.conversation,
-      scry::detail::TurnRouteOptions{
+      harnesscpp::detail::TurnRouteOptions{
           .max_tool_result_bytes = 1024,
       });
 
@@ -184,7 +190,8 @@ TEST_CASE("turn cancellation sets the atomic, queues once, and stays safe if exp
   if (live_queue) {
     const auto command = fixture.commands->try_pop();
     REQUIRE(command);
-    CHECK(std::get<scry::detail::CancelTurnCommand>(*command).turn_id == route->id());
+    CHECK(std::get<harnesscpp::detail::CancelTurnCommand>(*command).turn_id ==
+          route->id());
     CHECK_FALSE(fixture.commands->try_pop());
   }
 }

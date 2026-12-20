@@ -36,7 +36,7 @@ jobs:
       - run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
       # Debian's LLVM is older than the formatter the scripts expect, so both
       # tools come from apt.llvm.org. clang-tidy reads the libstdc++ headers of
-      # Debian's own GCC; GCC 16.2 lets lint configure Scry to resolve
+      # Debian's own GCC; GCC 16.2 lets lint configure harnesscpp to resolve
       # schemacpp's headers.
       - name: Install clang-format and clang-tidy
         env:

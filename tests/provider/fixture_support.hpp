@@ -6,23 +6,23 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <fstream>
+#include <harnesscpp/config.hpp>
 #include <iterator>
 #include <memory>
 #include <optional>
 #include <schemacpp/json.hpp>
-#include <scry/config.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 // Provider golden fixtures and the helpers the provider suites share.
-// SCRY_ANTHROPIC_FIXTURE_DIR and SCRY_OPENAI_FIXTURE_DIR are set by
+// HARNESSCPP_ANTHROPIC_FIXTURE_DIR and HARNESSCPP_OPENAI_FIXTURE_DIR are set by
 // tests/provider/CMakeLists.txt. The payloads are hand-made from the public API
 // references, not captures from a live service, and hold no credential. Before
 // replacing one with a capture, redact its keys, cookies, and request, account,
 // and message ids.
-namespace scry::test_fixtures {
+namespace harnesscpp::test_fixtures {
 
 [[nodiscard]] inline std::string fixture(const std::string_view directory,
                                          const std::string_view name) {
@@ -32,11 +32,11 @@ namespace scry::test_fixtures {
 }
 
 [[nodiscard]] inline std::string anthropic_fixture(const std::string_view name) {
-  return fixture(SCRY_ANTHROPIC_FIXTURE_DIR, name);
+  return fixture(HARNESSCPP_ANTHROPIC_FIXTURE_DIR, name);
 }
 
 [[nodiscard]] inline std::string openai_fixture(const std::string_view name) {
-  return fixture(SCRY_OPENAI_FIXTURE_DIR, name);
+  return fixture(HARNESSCPP_OPENAI_FIXTURE_DIR, name);
 }
 
 [[nodiscard]] inline Config anthropic_config() {
@@ -164,4 +164,4 @@ anthropic_content_via_stream(const detail::ProviderAdapter& adapter,
   return std::optional<ContentBlock>{std::move(state.response.content.front())};
 }
 
-} // namespace scry::test_fixtures
+} // namespace harnesscpp::test_fixtures

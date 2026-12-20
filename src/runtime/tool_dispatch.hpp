@@ -5,13 +5,13 @@
 
 #include <cstddef>
 #include <functional>
+#include <harnesscpp/error.hpp>
 #include <optional>
-#include <scry/error.hpp>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 // What the model is told when a handler fails without publishing its own text,
 // including when it throws. A throwing admission hook is told the same, so the
@@ -47,4 +47,4 @@ dispatch_tool(const ToolSnapshot& snapshot, const ToolCallBlock& call,
               const ToolCallContext& context, std::size_t max_result_bytes,
               std::optional<Error>* handler_error = nullptr);
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

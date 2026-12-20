@@ -7,14 +7,14 @@
 #include <type_traits>
 #include <utility>
 
-namespace scry {
+namespace harnesscpp {
 
 /// Move-only owning callable wrapper specialized by function signature.
 ///
-/// UniqueFunction is Scry's public callback and handler boundary. Scry keeps its own
-/// wrapper because the C++23 kernel uses it, and clang-tidy analyzes the kernel against
-/// libc++ on macOS, which does not provide `std::move_only_function`. Unlike that type,
-/// invoking an empty wrapper throws `std::bad_function_call`.
+/// UniqueFunction is harnesscpp's public callback and handler boundary. harnesscpp
+/// keeps its own wrapper because the C++23 kernel uses it, and clang-tidy analyzes the
+/// kernel against libc++ on macOS, which does not provide `std::move_only_function`.
+/// Unlike that type, invoking an empty wrapper throws `std::bad_function_call`.
 template <typename Signature> class UniqueFunction;
 
 /// Move-only owning callable wrapper for `Return(Args...)`.
@@ -121,4 +121,4 @@ private:
   void (*destroy_)(void*) noexcept {};
 };
 
-} // namespace scry
+} // namespace harnesscpp

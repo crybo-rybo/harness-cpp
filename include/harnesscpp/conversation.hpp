@@ -1,14 +1,14 @@
 #pragma once
 
 #include <cstddef>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/message.hpp>
 #include <memory>
 #include <schemacpp/json.hpp>
-#include <scry/error.hpp>
-#include <scry/message.hpp>
 #include <string>
 #include <vector>
 
-namespace scry {
+namespace harnesscpp {
 
 /// Initial state for a Conversation.
 struct ConversationConfig {
@@ -36,7 +36,7 @@ public:
   ///
   /// This operation has no Harness resource configuration and does not impose its
   /// byte limits. The host controls input size before parsing.
-  /// @param json Versioned Scry conversation document.
+  /// @param json Versioned harnesscpp conversation document.
   /// @return The restored conversation, or ErrorCategory::invalid_config if the
   /// document is malformed, unsupported, or exceeds structural constraints.
   [[nodiscard]] static Result<Conversation> from_json(const schemacpp::Json& json);
@@ -105,4 +105,4 @@ private:
   friend class Harness;
 };
 
-} // namespace scry
+} // namespace harnesscpp

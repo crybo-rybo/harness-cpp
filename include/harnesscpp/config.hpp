@@ -7,8 +7,8 @@
 #include <string>
 #include <vector>
 
-/// Public C++26 API for the Scry runtime.
-namespace scry {
+/// Public C++26 API for the harnesscpp runtime.
+namespace harnesscpp {
 
 /// Selects the wire protocol used by a Harness.
 enum class ProviderDialect : std::uint8_t {
@@ -64,7 +64,7 @@ struct SamplingConfig {
   /// The OpenAI-compatible dialect sends it as `seed` when set and omits the field
   /// when unset. The Anthropic Messages API has no seed, so the Anthropic dialect
   /// rejects a set value rather than drop it silently. Repeatability is the
-  /// server's to provide, not Scry's: the same seed, model, prompt, and sampling
+  /// server's to provide, not harnesscpp's: the same seed, model, prompt, and sampling
   /// values often reproduce an output on one server, but servers treat the seed as
   /// best-effort, and nothing carries across models, servers, or their versions.
   std::optional<std::uint32_t> seed{};
@@ -84,7 +84,7 @@ struct RetryPolicy {
   double jitter_ratio{0.2};
 };
 
-/// Time bounds for Scry-owned network and shutdown operations.
+/// Time bounds for harnesscpp-owned network and shutdown operations.
 struct TransportTimeouts {
   /// Maximum time allowed to establish a connection, including name resolution.
   std::chrono::milliseconds connect{10'000};
@@ -204,9 +204,9 @@ struct Config {
   std::string proxy{};
   /// Headers appended verbatim to every request after the dialect's own headers.
   ///
-  /// Names that collide with a Scry-managed header are rejected by
+  /// Names that collide with a harnesscpp-managed header are rejected by
   /// Harness::create() and Harness::validate().
   std::vector<HttpHeader> extra_headers{};
 };
 
-} // namespace scry
+} // namespace harnesscpp

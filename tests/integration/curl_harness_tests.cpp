@@ -4,8 +4,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cctype>
 #include <chrono>
+#include <harnesscpp/harnesscpp.hpp>
 #include <optional>
-#include <scry/scry.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -13,7 +13,7 @@
 // The HTTP surface of a turn: the request a provider receives, and how each
 // kind of response reaches the public terminal channel.
 using namespace std::chrono_literals;
-using namespace scry::test_support;
+using namespace harnesscpp::test_support;
 
 namespace {
 
@@ -23,7 +23,7 @@ const std::string successful_stream =
 const std::string openai_successful_stream =
     openai_text_stream("Hello from OpenAI-compatible curl.", "chatcmpl-curl", 8, 5);
 
-[[nodiscard]] scry::Config curl_config() {
+[[nodiscard]] harnesscpp::Config curl_config() {
   auto config = test_config();
   config.api_key = "curl-integration-key";
   config.timeouts.connect = 500ms;
@@ -33,9 +33,9 @@ const std::string openai_successful_stream =
   return config;
 }
 
-[[nodiscard]] scry::Config openai_curl_config() {
+[[nodiscard]] harnesscpp::Config openai_curl_config() {
   auto config = curl_config();
-  config.dialect = scry::ProviderDialect::openai_compatible;
+  config.dialect = harnesscpp::ProviderDialect::openai_compatible;
   return config;
 }
 
@@ -49,7 +49,8 @@ const std::string openai_successful_stream =
 
 // The value of the request header `name`, which HTTP compares without case.
 [[nodiscard]] std::optional<std::string>
-header(const scry::testing::CapturedRequest& request, const std::string_view name) {
+header(const harnesscpp::testing::CapturedRequest& request,
+       const std::string_view name) {
   const auto found = std::ranges::find_if(request.headers, [name](const auto& entry) {
     return equal_ignoring_case(entry.name, name);
   });
@@ -59,7 +60,7 @@ header(const scry::testing::CapturedRequest& request, const std::string_view nam
   return found->value;
 }
 
-[[nodiscard]] scry::testing::CapturedRequest
+[[nodiscard]] harnesscpp::testing::CapturedRequest
 only_request(const ScriptedServer& server) {
   const auto requests = server.requests();
   REQUIRE(requests.size() == 1);
@@ -70,18 +71,18 @@ only_request(const ScriptedServer& server) {
 
 TEST_CASE("public Harness completes an Anthropic SSE turn through Curl") {
   auto config = curl_config();
-  config.extra_headers.push_back({.name = "X-Scry-Test", .value = "captured"});
+  config.extra_headers.push_back({.name = "X-Harnesscpp-Test", .value = "captured"});
   auto fixture = make_harness_fixture(
       config, {scripted_response(successful_stream, "req-curl-public")});
   auto conversation = unwrap(
-      scry::Conversation::create({.system_prompt = "Use the public Curl path."}));
+      harnesscpp::Conversation::create({.system_prompt = "Use the public Curl path."}));
 
   const auto completion =
       fixture.harness.send_and_wait(conversation, "Question from app");
 
   REQUIRE(completion);
   CHECK(completion->text == "Hello from curl.");
-  CHECK(completion->finish_reason == scry::FinishReason::completed);
+  CHECK(completion->finish_reason == harnesscpp::FinishReason::completed);
   CHECK(completion->usage.input_tokens == 7);
   CHECK(completion->usage.output_tokens == 4);
   CHECK(completion->attempt_count == 1);
@@ -97,7 +98,7 @@ TEST_CASE("public Harness completes an Anthropic SSE turn through Curl") {
   CHECK(header(request, "anthropic-version") == "2023-06-01");
   // A captured request keeps each header name as it was sent.
   CHECK(std::ranges::any_of(request.headers, [](const auto& entry) {
-    return entry.name == "X-Scry-Test" && entry.value == "captured";
+    return entry.name == "X-Harnesscpp-Test" && entry.value == "captured";
   }));
   CHECK(request.body.find(R"("model":"test-model")") != std::string::npos);
   CHECK(request.body.find(R"("stream":true)") != std::string::npos);
@@ -112,15 +113,15 @@ TEST_CASE("public Harness completes an OpenAI-compatible SSE turn through Curl")
           .headers = {{.name = "x-request-id", .value = "req-openai-curl"}},
           .body_chunks = {openai_successful_stream},
       }});
-  auto conversation =
-      unwrap(scry::Conversation::create({.system_prompt = "Use the compatible API."}));
+  auto conversation = unwrap(
+      harnesscpp::Conversation::create({.system_prompt = "Use the compatible API."}));
 
   const auto completion =
       fixture.harness.send_and_wait(conversation, "Question from compatible app");
 
   REQUIRE(completion);
   CHECK(completion->text == "Hello from OpenAI-compatible curl.");
-  CHECK(completion->finish_reason == scry::FinishReason::completed);
+  CHECK(completion->finish_reason == harnesscpp::FinishReason::completed);
   CHECK(completion->usage.input_tokens == 8);
   CHECK(completion->usage.output_tokens == 5);
   CHECK(completion->provider_request_id == "req-openai-curl");
@@ -155,7 +156,7 @@ TEST_CASE("non-success HTTP status cannot publish an SSE-shaped body") {
                          .body_chunks = {successful_stream},
                      }});
   std::string streamed;
-  std::optional<scry::Error> error;
+  std::optional<harnesscpp::Error> error;
   bool completed = false;
   auto turn = fixture.harness.send(
       fixture.conversation, "Do not follow this body",
@@ -163,7 +164,8 @@ TEST_CASE("non-success HTTP status cannot publish an SSE-shaped body") {
           .on_text_delta =
               [&streamed](const std::string_view delta) { streamed.append(delta); },
           .on_finished =
-              [&completed, &error](scry::Result<scry::Completion> finished) {
+              [&completed,
+               &error](harnesscpp::Result<harnesscpp::Completion> finished) {
                 if (finished) {
                   completed = true;
                 } else {
@@ -175,7 +177,7 @@ TEST_CASE("non-success HTTP status cannot publish an SSE-shaped body") {
 
   REQUIRE(pump_until(fixture.harness, [&] { return error.has_value() || completed; }));
   REQUIRE(error);
-  CHECK(error->category == scry::ErrorCategory::protocol);
+  CHECK(error->category == harnesscpp::ErrorCategory::protocol);
   CHECK(error->provider_request_id == "req-redirect");
   CHECK(streamed.empty());
   CHECK_FALSE(completed);
@@ -199,7 +201,7 @@ TEST_CASE("HTTP rejection surfaces status and sanitized provider detail through 
 
   REQUIRE_FALSE(completion);
   const auto& error = completion.error();
-  CHECK(error.category == scry::ErrorCategory::protocol);
+  CHECK(error.category == harnesscpp::ErrorCategory::protocol);
   CHECK(error.http_status == 404);
   CHECK(error.provider_detail == "anthropic:not_found_error");
   CHECK(error.provider_request_id == "req-missing-model");
@@ -223,7 +225,7 @@ TEST_CASE("OpenAI HTTP rejection surfaces its own dialect namespace") {
       fixture.harness.send_and_wait(fixture.conversation, "Ask for a bad model");
 
   REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::protocol);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::protocol);
   CHECK(completion.error().http_status == 404);
   CHECK(completion.error().provider_detail == "openai:invalid_request_error");
   CHECK(completion.error().provider_request_id == "req-openai-missing");
@@ -243,7 +245,7 @@ TEST_CASE("production SSE errors preserve safe provider correlation") {
       fixture.harness.send_and_wait(fixture.conversation, "Return a provider error");
 
   REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::network);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::network);
   CHECK(completion.error().retryable);
   CHECK(completion.error().message == "Anthropic stream returned an error");
   CHECK(completion.error().provider_detail == "anthropic:overloaded_error");
@@ -267,7 +269,7 @@ TEST_CASE("mid-stream Curl errors preserve actionable inner diagnostics") {
         fixture.harness.send_and_wait(fixture.conversation, "Exceed SSE limit");
 
     REQUIRE_FALSE(completion);
-    CHECK(completion.error().category == scry::ErrorCategory::resource_limit);
+    CHECK(completion.error().category == harnesscpp::ErrorCategory::resource_limit);
     CHECK(completion.error().message == "SSE event exceeds the configured byte limit");
     CHECK(fixture.conversation.empty());
   }
@@ -282,7 +284,7 @@ TEST_CASE("mid-stream Curl errors preserve actionable inner diagnostics") {
         fixture.harness.send_and_wait(fixture.conversation, "Send malformed SSE");
 
     REQUIRE_FALSE(completion);
-    CHECK(completion.error().category == scry::ErrorCategory::protocol);
+    CHECK(completion.error().category == harnesscpp::ErrorCategory::protocol);
     CHECK(completion.error().message.starts_with("Anthropic SSE data:"));
     CHECK(completion.error().message.find("not valid json") == std::string::npos);
     CHECK(fixture.conversation.empty());
@@ -295,16 +297,19 @@ TEST_CASE(
   server.enqueue({.body_chunks = {successful_stream}, .hold = true});
   auto config = curl_config();
   config.base_url = server.url();
-  std::optional<scry::Harness> harness{unwrap(scry::Harness::create(config))};
-  auto conversation = unwrap(scry::Conversation::create());
+  std::optional<harnesscpp::Harness> harness{
+      unwrap(harnesscpp::Harness::create(config))};
+  auto conversation = unwrap(harnesscpp::Conversation::create());
   bool callback_fired = false;
   auto turn = harness->send(
       conversation, "Destroy this Harness",
       {
           .on_text_delta =
               [&callback_fired](std::string_view) { callback_fired = true; },
-          .on_finished = [&callback_fired](
-                             scry::Result<scry::Completion>) { callback_fired = true; },
+          .on_finished =
+              [&callback_fired](harnesscpp::Result<harnesscpp::Completion>) {
+                callback_fired = true;
+              },
       });
   REQUIRE(turn);
   REQUIRE(server.wait_for_request(1));

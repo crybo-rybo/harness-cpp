@@ -3,19 +3,19 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/message.hpp>
+#include <harnesscpp/tool.hpp>
+#include <harnesscpp/turn_id.hpp>
+#include <harnesscpp/unique_function.hpp>
 #include <limits>
 #include <optional>
 #include <schemacpp/json.hpp>
-#include <scry/error.hpp>
-#include <scry/message.hpp>
-#include <scry/tool.hpp>
-#include <scry/turn_id.hpp>
-#include <scry/unique_function.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
 
-namespace scry {
+namespace harnesscpp {
 
 /// Provider-neutral reason a model response stopped.
 enum class FinishReason : std::uint8_t {
@@ -157,13 +157,13 @@ using AnswerValidator = UniqueFunction<Status(const schemacpp::Json&)>;
 /// The turn's request offers the model one extra tool, the response tool, whose
 /// input schema is `schema`, and requires the model to call a tool. The model
 /// answers by calling it, on its own, with the answer as the arguments.
-/// scry::response_format<Answer>() builds one from a reflected type,
+/// harnesscpp::response_format<Answer>() builds one from a reflected type,
 /// with a generated schema and a decoder, strict by default, as its validator.
 struct ResponseFormat {
   /// Name of the response tool the model calls with its answer. It must not be
   /// empty or name a registered tool.
   std::string name{"respond"};
-  /// Description of the response tool shown to the model. Empty selects Scry's
+  /// Description of the response tool shown to the model. Empty selects harnesscpp's
   /// default, which tells the model to call it exactly once, on its own, with its
   /// final answer.
   std::string description{};
@@ -171,7 +171,7 @@ struct ResponseFormat {
   /// schema.
   schemacpp::Json schema{};
   /// Optional check of each candidate answer on the host thread. Empty accepts
-  /// any JSON object, since Scry does not implement general JSON Schema
+  /// any JSON object, since harnesscpp does not implement general JSON Schema
   /// validation.
   AnswerValidator validate{};
 };
@@ -316,4 +316,4 @@ template <typename Answer> struct AnswerCallbacks {
   UniqueFunction<void(Result<Answered<Answer>>)> on_finished{};
 };
 
-} // namespace scry
+} // namespace harnesscpp

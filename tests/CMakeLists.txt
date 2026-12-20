@@ -1,4 +1,4 @@
-# Scry's test suites. ctest registers each Catch2 suite under a prefix: runtime.,
+# harnesscpp's test suites. ctest registers each Catch2 suite under a prefix: runtime.,
 # machine., protocol., provider., transport., integration., tools., and
 # testing. public-api-contract, readme-quickstart, package-smoke, the header
 # checks, the multi-TU links, and the tools.compile-fail.* diagnostics checks
@@ -14,11 +14,11 @@
 # - Stay deterministic. No real sleeps, wall-clock time, or network in unit
 #   tests; time is an injected event, so a fake clock tests backoff to the
 #   millisecond. Transport and integration tests use loopback HTTP/TLS servers
-#   through the public API and scry::testing::ScriptedServer, and wait for a
+#   through the public API and harnesscpp::testing::ScriptedServer, and wait for a
 #   request, a hold, or a callback, never a sleep. A retry waits in real time, so
 #   a delay test checks a lower bound and an upper bound only to catch a hang.
 # - Each bug fix lands with a regression test, kept permanently.
-# - Test what Scry does. A test that calls only schemacpp:: functions belongs in
+# - Test what harnesscpp does. A test that calls only schemacpp:: functions belongs in
 #   schemacpp's repository.
 #
 # The e2e/ smoke needs a live model and runs only through scripts/test-e2e.sh.
@@ -31,55 +31,55 @@ FetchContent_Declare(
   EXCLUDE_FROM_ALL
 )
 FetchContent_MakeAvailable(Catch2)
-foreach(SCRY_CATCH_TARGET IN ITEMS Catch2 Catch2WithMain)
-  target_compile_features("${SCRY_CATCH_TARGET}" PRIVATE cxx_std_23)
+foreach(HARNESSCPP_CATCH_TARGET IN ITEMS Catch2 Catch2WithMain)
+  target_compile_features("${HARNESSCPP_CATCH_TARGET}" PRIVATE cxx_std_23)
 endforeach()
 list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 include(Catch)
 
 # Every public header must compile on its own, so each one becomes a lone
 # translation unit that includes nothing else, on an object target of its own
-# per library. The generated <scry/version.hpp> lives in the build tree, so the
+# per library. The generated <harnesscpp/version.hpp> lives in the build tree, so the
 # include spelling is derived from the last "include/" in each path.
 file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/generated/header_checks")
-function(scry_add_header_checks TARGET LIBRARY PREFIX)
+function(harnesscpp_add_header_checks TARGET LIBRARY PREFIX)
   add_library("${TARGET}" OBJECT)
   # Keep one translation unit per header even in a unity build.
   set_target_properties("${TARGET}" PROPERTIES UNITY_BUILD OFF)
-  target_link_libraries("${TARGET}" PRIVATE "${LIBRARY}" scry_project_options)
-  foreach(SCRY_HEADER IN LISTS ARGN)
-    get_filename_component(SCRY_HEADER_NAME "${SCRY_HEADER}" NAME_WE)
-    string(REGEX REPLACE "^.*include/" "" SCRY_HEADER_INCLUDE "${SCRY_HEADER}")
+  target_link_libraries("${TARGET}" PRIVATE "${LIBRARY}" harnesscpp_project_options)
+  foreach(HARNESSCPP_HEADER IN LISTS ARGN)
+    get_filename_component(HARNESSCPP_HEADER_NAME "${HARNESSCPP_HEADER}" NAME_WE)
+    string(REGEX REPLACE "^.*include/" "" HARNESSCPP_HEADER_INCLUDE "${HARNESSCPP_HEADER}")
     set(
-      SCRY_HEADER_CHECK_SOURCE
-      "${PROJECT_BINARY_DIR}/generated/header_checks/${PREFIX}${SCRY_HEADER_NAME}.cpp"
+      HARNESSCPP_HEADER_CHECK_SOURCE
+      "${PROJECT_BINARY_DIR}/generated/header_checks/${PREFIX}${HARNESSCPP_HEADER_NAME}.cpp"
     )
     file(
       GENERATE
-      OUTPUT "${SCRY_HEADER_CHECK_SOURCE}"
-      CONTENT "#include <${SCRY_HEADER_INCLUDE}>\n"
+      OUTPUT "${HARNESSCPP_HEADER_CHECK_SOURCE}"
+      CONTENT "#include <${HARNESSCPP_HEADER_INCLUDE}>\n"
     )
-    target_sources("${TARGET}" PRIVATE "${SCRY_HEADER_CHECK_SOURCE}")
+    target_sources("${TARGET}" PRIVATE "${HARNESSCPP_HEADER_CHECK_SOURCE}")
   endforeach()
 endfunction()
 
-scry_add_header_checks(
-  scry_header_checks scry::scry ""
-  ${SCRY_CORE_PUBLIC_HEADERS} "${SCRY_GENERATED_VERSION_HEADER}"
+harnesscpp_add_header_checks(
+  harnesscpp_header_checks harnesscpp::harnesscpp ""
+  ${HARNESSCPP_CORE_PUBLIC_HEADERS} "${HARNESSCPP_GENERATED_VERSION_HEADER}"
 )
-if(SCRY_BUILD_TESTING_SUPPORT)
-  scry_add_header_checks(
-    scry_testing_header_checks scry::testing "testing_"
-    ${SCRY_TESTING_PUBLIC_HEADERS}
+if(HARNESSCPP_BUILD_TESTING_SUPPORT)
+  harnesscpp_add_header_checks(
+    harnesscpp_testing_header_checks harnesscpp::testing "testing_"
+    ${HARNESSCPP_TESTING_PUBLIC_HEADERS}
   )
 endif()
 
-add_executable(scry_public_api_contract public_api_contract.cpp)
+add_executable(harnesscpp_public_api_contract public_api_contract.cpp)
 target_link_libraries(
-  scry_public_api_contract
-  PRIVATE scry::scry scry_project_options
+  harnesscpp_public_api_contract
+  PRIVATE harnesscpp::harnesscpp harnesscpp_project_options
 )
-add_test(NAME public-api-contract COMMAND scry_public_api_contract)
+add_test(NAME public-api-contract COMMAND harnesscpp_public_api_contract)
 
 # The README's code block must match examples/quickstart.cpp, which CI compiles.
 add_test(
@@ -104,11 +104,11 @@ if(PROJECT_IS_TOP_LEVEL)
     NAME package-smoke
     COMMAND
       "${CMAKE_COMMAND}"
-      "-DSCRY_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
-      "-DSCRY_BINARY_DIR=${PROJECT_BINARY_DIR}"
+      "-DHARNESSCPP_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+      "-DHARNESSCPP_BINARY_DIR=${PROJECT_BINARY_DIR}"
       "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
-      "-DTESTING_SUPPORT=${SCRY_BUILD_TESTING_SUPPORT}"
-      "-DSANITIZER=${SCRY_SANITIZER}"
+      "-DTESTING_SUPPORT=${HARNESSCPP_BUILD_TESTING_SUPPORT}"
+      "-DSANITIZER=${HARNESSCPP_SANITIZER}"
       "-DDEPENDENCY_PREFIX_PATH=${CMAKE_PREFIX_PATH}"
       "-DDEPENDENCY_DIR=${schemacpp_package_dir}"
       "-DCONFIG=$<CONFIG>"
@@ -117,7 +117,7 @@ if(PROJECT_IS_TOP_LEVEL)
   set_tests_properties(package-smoke PROPERTIES TIMEOUT 180)
 endif()
 
-function(scry_add_catch_suite TARGET)
+function(harnesscpp_add_catch_suite TARGET)
   cmake_parse_arguments(
     ARG
     ""
@@ -128,11 +128,11 @@ function(scry_add_catch_suite TARGET)
   if(ARG_UNPARSED_ARGUMENTS)
     message(
       FATAL_ERROR
-      "Unexpected arguments to scry_add_catch_suite: ${ARG_UNPARSED_ARGUMENTS}"
+      "Unexpected arguments to harnesscpp_add_catch_suite: ${ARG_UNPARSED_ARGUMENTS}"
     )
   endif()
   if(NOT DEFINED ARG_LIBS)
-    set(ARG_LIBS scry::scry)
+    set(ARG_LIBS harnesscpp::harnesscpp)
   endif()
   add_executable("${TARGET}" ${ARG_SOURCES})
   if(ARG_CXX_STANDARD)
@@ -146,20 +146,20 @@ function(scry_add_catch_suite TARGET)
   endif()
   target_link_libraries(
     "${TARGET}"
-    PRIVATE Catch2::Catch2WithMain ${ARG_LIBS} scry_project_options
+    PRIVATE Catch2::Catch2WithMain ${ARG_LIBS} harnesscpp_project_options
   )
-  set(SCRY_DISCOVER_ARGS)
+  set(HARNESSCPP_DISCOVER_ARGS)
   if(ARG_PREFIX)
-    list(APPEND SCRY_DISCOVER_ARGS TEST_PREFIX "${ARG_PREFIX}")
+    list(APPEND HARNESSCPP_DISCOVER_ARGS TEST_PREFIX "${ARG_PREFIX}")
   endif()
   if(ARG_TIMEOUT)
-    list(APPEND SCRY_DISCOVER_ARGS PROPERTIES TIMEOUT "${ARG_TIMEOUT}")
+    list(APPEND HARNESSCPP_DISCOVER_ARGS PROPERTIES TIMEOUT "${ARG_TIMEOUT}")
   endif()
-  catch_discover_tests("${TARGET}" ${SCRY_DISCOVER_ARGS})
+  catch_discover_tests("${TARGET}" ${HARNESSCPP_DISCOVER_ARGS})
 endfunction()
 
-scry_add_catch_suite(
-  scry_runtime_tests
+harnesscpp_add_catch_suite(
+  harnesscpp_runtime_tests
   PREFIX "runtime."
   INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
   SOURCES
@@ -176,14 +176,14 @@ scry_add_catch_suite(
     runtime/tool_registry_tests.cpp
 )
 
-# These suites run against scry::testing's scripted server.
-if(SCRY_BUILD_TESTING_SUPPORT)
-  # This suite is a consumer of scry::testing: it reaches the runtime only through
+# These suites run against harnesscpp::testing's scripted server.
+if(HARNESSCPP_BUILD_TESTING_SUPPORT)
+  # This suite is a consumer of harnesscpp::testing: it reaches the runtime only through
   # the installed public surface, so it links no private include directory.
-  scry_add_catch_suite(
-    scry_testing_tests
+  harnesscpp_add_catch_suite(
+    harnesscpp_testing_tests
     PREFIX "testing."
-    LIBS scry::testing
+    LIBS harnesscpp::testing
     INCLUDES "${PROJECT_SOURCE_DIR}/tests"
     TIMEOUT 15
     SOURCES
@@ -193,10 +193,10 @@ if(SCRY_BUILD_TESTING_SUPPORT)
 
   # Examples are configured before tests, so the consumer-shaped example is
   # already a target here when examples are enabled; its exit code is the result.
-  if(TARGET scry_scripted_testing_example)
+  if(TARGET harnesscpp_scripted_testing_example)
     add_test(
       NAME "testing.scripted consumer example"
-      COMMAND scry_scripted_testing_example
+      COMMAND harnesscpp_scripted_testing_example
     )
     set_tests_properties(
       "testing.scripted consumer example"
@@ -204,10 +204,10 @@ if(SCRY_BUILD_TESTING_SUPPORT)
     )
   endif()
 
-  scry_add_catch_suite(
-    scry_transport_tests
+  harnesscpp_add_catch_suite(
+    harnesscpp_transport_tests
     PREFIX "transport."
-    LIBS scry::testing
+    LIBS harnesscpp::testing
     INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
     TIMEOUT 15
     SOURCES
@@ -215,12 +215,12 @@ if(SCRY_BUILD_TESTING_SUPPORT)
       transport/transport_policy_tests.cpp
   )
 
-  # The suite drives the public API against scry::testing's scripted server, so
+  # The suite drives the public API against harnesscpp::testing's scripted server, so
   # it has no private include directory.
-  scry_add_catch_suite(
-    scry_harness_integration_tests
+  harnesscpp_add_catch_suite(
+    harnesscpp_harness_integration_tests
     PREFIX "integration."
-    LIBS scry::testing
+    LIBS harnesscpp::testing
     INCLUDES "${PROJECT_SOURCE_DIR}/tests"
     TIMEOUT 15
     SOURCES
@@ -235,10 +235,10 @@ if(SCRY_BUILD_TESTING_SUPPORT)
   )
 
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  add_executable(scry_tls_probe integration/tls_probe.cpp)
+  add_executable(harnesscpp_tls_probe integration/tls_probe.cpp)
   target_link_libraries(
-    scry_tls_probe
-    PRIVATE scry::scry scry_project_options
+    harnesscpp_tls_probe
+    PRIVATE harnesscpp::harnesscpp harnesscpp_project_options
   )
   # The self-signed key is a disposable test key that protects nothing.
   add_test(
@@ -246,7 +246,7 @@ if(SCRY_BUILD_TESTING_SUPPORT)
     COMMAND
       "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_server_test.py"
-      --probe "$<TARGET_FILE:scry_tls_probe>"
+      --probe "$<TARGET_FILE:harnesscpp_tls_probe>"
       --cert "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-cert.pem"
       --key "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-key.pem"
   )
@@ -257,9 +257,9 @@ if(SCRY_BUILD_TESTING_SUPPORT)
 endif()
 
 # The turn machine includes the public message model, whose blocks carry P3394
-# annotations, so its tests are C++26 and take the machine from scry itself.
-scry_add_catch_suite(
-  scry_turn_machine_tests
+# annotations, so its tests are C++26 and take the machine from harnesscpp itself.
+harnesscpp_add_catch_suite(
+  harnesscpp_turn_machine_tests
   PREFIX "machine."
   INCLUDES "${PROJECT_SOURCE_DIR}/src"
   SOURCES
@@ -274,32 +274,32 @@ scry_add_catch_suite(
 # through the public API. It is a plain executable with no ctest registration on
 # purpose: scripts/test-e2e.sh builds and runs it on demand.
 # No per-commit gate depends on a live model.
-add_executable(scry_e2e_smoke EXCLUDE_FROM_ALL e2e/live_smoke.cpp)
+add_executable(harnesscpp_e2e_smoke EXCLUDE_FROM_ALL e2e/live_smoke.cpp)
 set_target_properties(
-  scry_e2e_smoke
+  harnesscpp_e2e_smoke
   PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/e2e"
 )
 target_link_libraries(
-  scry_e2e_smoke
-  PRIVATE scry::scry scry_project_options
+  harnesscpp_e2e_smoke
+  PRIVATE harnesscpp::harnesscpp harnesscpp_project_options
 )
 
-scry_add_catch_suite(
-  scry_sse_tests
+harnesscpp_add_catch_suite(
+  harnesscpp_sse_tests
   PREFIX "protocol."
   CXX_STANDARD 23
-  LIBS scry_kernel
+  LIBS harnesscpp_kernel
   INCLUDES "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/src"
   SOURCES protocol/sse_tests.cpp
 )
 
-scry_add_catch_suite(
-  scry_provider_tests
+harnesscpp_add_catch_suite(
+  harnesscpp_provider_tests
   PREFIX "provider."
   INCLUDES "${PROJECT_SOURCE_DIR}/src"
   DEFINITIONS
-    "SCRY_ANTHROPIC_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/anthropic\""
-    "SCRY_OPENAI_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/openai\""
+    "HARNESSCPP_ANTHROPIC_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/anthropic\""
+    "HARNESSCPP_OPENAI_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/openai\""
   SOURCES
     provider/anthropic_edge_tests.cpp
     provider/openai_request_tests.cpp
@@ -312,16 +312,16 @@ scry_add_catch_suite(
 
 file(
   GLOB
-  SCRY_TOOL_TEST_SOURCES
+  HARNESSCPP_TOOL_TEST_SOURCES
   CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/tools/*.cpp"
 )
-if(SCRY_TOOL_TEST_SOURCES)
-  scry_add_catch_suite(
-    scry_tool_tests
+if(HARNESSCPP_TOOL_TEST_SOURCES)
+  harnesscpp_add_catch_suite(
+    harnesscpp_tool_tests
     PREFIX "tools."
     INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
-    SOURCES ${SCRY_TOOL_TEST_SOURCES}
+    SOURCES ${HARNESSCPP_TOOL_TEST_SOURCES}
   )
 endif()
 
@@ -329,30 +329,30 @@ endif()
 # unit sees (a namespace's tools, a function's parameter names and annotations),
 # however the linker orders the units, so the same program is linked in both
 # orders.
-foreach(SCRY_LINK_ORDER IN ITEMS a_then_b b_then_a)
-  if(SCRY_LINK_ORDER STREQUAL "a_then_b")
-    set(SCRY_MULTI_TU_UNITS tools_a.cpp tools_b.cpp)
+foreach(HARNESSCPP_LINK_ORDER IN ITEMS a_then_b b_then_a)
+  if(HARNESSCPP_LINK_ORDER STREQUAL "a_then_b")
+    set(HARNESSCPP_MULTI_TU_UNITS tools_a.cpp tools_b.cpp)
   else()
-    set(SCRY_MULTI_TU_UNITS tools_b.cpp tools_a.cpp)
+    set(HARNESSCPP_MULTI_TU_UNITS tools_b.cpp tools_a.cpp)
   endif()
-  list(TRANSFORM SCRY_MULTI_TU_UNITS PREPEND "tools/multi_tu/")
+  list(TRANSFORM HARNESSCPP_MULTI_TU_UNITS PREPEND "tools/multi_tu/")
   add_executable(
-    scry_multi_tu_${SCRY_LINK_ORDER}
+    harnesscpp_multi_tu_${HARNESSCPP_LINK_ORDER}
     tools/multi_tu/main.cpp
-    ${SCRY_MULTI_TU_UNITS}
+    ${HARNESSCPP_MULTI_TU_UNITS}
   )
   target_link_libraries(
-    scry_multi_tu_${SCRY_LINK_ORDER}
-    PRIVATE scry::scry scry_project_options
+    harnesscpp_multi_tu_${HARNESSCPP_LINK_ORDER}
+    PRIVATE harnesscpp::harnesscpp harnesscpp_project_options
   )
   add_test(
-    NAME "tools.multi-tu-${SCRY_LINK_ORDER}"
-    COMMAND scry_multi_tu_${SCRY_LINK_ORDER}
+    NAME "tools.multi-tu-${HARNESSCPP_LINK_ORDER}"
+    COMMAND harnesscpp_multi_tu_${HARNESSCPP_LINK_ORDER}
   )
 endforeach()
 
 function(
-  scry_add_compile_fail_test
+  harnesscpp_add_compile_fail_test
   TEST_NAME
   SOURCE_NAME
   EXPECTED_SUBSTRING
@@ -370,7 +370,7 @@ function(
   )
 endfunction()
 
-scry_add_compile_fail_test(
+harnesscpp_add_compile_fail_test(
   unsupported-arguments
   unsupported_arguments.cpp
   "does not satisfy schemacpp::ToolArguments: UnsupportedArguments::value: char is a character type"
@@ -378,40 +378,40 @@ scry_add_compile_fail_test(
 
 # Reflected tool declarations: each rejection names the function, member, or
 # namespace at fault and the reason.
-scry_add_compile_fail_test(
+harnesscpp_add_compile_fail_test(
   toolbox-without-tools
   toolbox_without_tools.cpp
   "Lamp does not satisfy schemacpp::Toolbox: Lamp declares no function annotated with schemacpp::tool"
 )
-scry_add_compile_fail_test(
+harnesscpp_add_compile_fail_test(
   tool-on-non-function
   tool_on_non_function.cpp
-  "scry::ToolRegistry::add<^^lamp_tools>(): lamp_tools::brightness carries schemacpp::tool, which applies to functions"
+  "harnesscpp::ToolRegistry::add<^^lamp_tools>(): lamp_tools::brightness carries schemacpp::tool, which applies to functions"
 )
-scry_add_compile_fail_test(
+harnesscpp_add_compile_fail_test(
   borrowed-toolbox
   borrowed_toolbox.cpp
   "Lamp is passed as an lvalue: ToolRegistry::add(Toolbox&&) takes ownership of a toolbox"
 )
 # Pre-bound tools hold move-only handlers: an lvalue is refused by name, not by a
 # failed copy deep in the standard library.
-scry_add_compile_fail_test(
+harnesscpp_add_compile_fail_test(
   borrowed-bound-tools
   borrowed_bound_tools.cpp
   "ToolRegistry::add takes ownership of pre-bound schemacpp tools (a BoundTool, a std::vector of them, or a ToolSet), whose handlers are move-only, so std::move them in"
 )
-scry_add_compile_fail_test(
+harnesscpp_add_compile_fail_test(
   borrowed-bound-tool
   borrowed_bound_tool.cpp
   "ToolRegistry::add takes ownership of pre-bound schemacpp tools"
 )
-scry_add_compile_fail_test(
+harnesscpp_add_compile_fail_test(
   borrowed-tool-set
   borrowed_tool_set.cpp
   "ToolRegistry::add takes ownership of pre-bound schemacpp tools"
 )
 # Typed answers are tool inputs, so an answer type is held to ToolArguments.
-scry_add_compile_fail_test(
+harnesscpp_add_compile_fail_test(
   scalar-answer
   scalar_answer.cpp
   "int does not satisfy schemacpp::ToolArguments: int is not a plain aggregate"

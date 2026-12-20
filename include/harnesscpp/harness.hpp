@@ -1,21 +1,21 @@
 #pragma once
 
+#include <harnesscpp/config.hpp>
+#include <harnesscpp/conversation.hpp>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/events.hpp>
+#include <harnesscpp/response_format.hpp>
+#include <harnesscpp/tool_registry.hpp>
+#include <harnesscpp/turn.hpp>
+#include <harnesscpp/turn_id.hpp>
 #include <memory>
 #include <optional>
 #include <schemacpp/decode_options.hpp>
-#include <scry/config.hpp>
-#include <scry/conversation.hpp>
-#include <scry/error.hpp>
-#include <scry/events.hpp>
-#include <scry/response_format.hpp>
-#include <scry/tool_registry.hpp>
-#include <scry/turn.hpp>
-#include <scry/turn_id.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
 
-namespace scry {
+namespace harnesscpp {
 
 namespace detail {
 class HarnessTestAccess;
@@ -52,7 +52,7 @@ public:
   /// @return Success, or ErrorCategory::invalid_config describing the first problem.
   [[nodiscard]] static Status validate(const Config& config);
 
-  /// Cancels outstanding work, stops Scry-owned I/O, and joins the worker.
+  /// Cancels outstanding work, stops harnesscpp-owned I/O, and joins the worker.
   ///
   /// Undelivered callbacks are discarded once destruction begins.
   ~Harness();
@@ -133,8 +133,8 @@ public:
   /// Accepts an asynchronous user turn that must end with an `Answer`.
   ///
   /// This is the main-loop form of ask<Answer>(). The turn runs as
-  /// send_structured() with scry::response_format<Answer, Mode>(options) runs it: the
-  /// response tool's schema is generated from `Answer`, and each candidate answer
+  /// send_structured() with harnesscpp::response_format<Answer, Mode>(options) runs it:
+  /// the response tool's schema is generated from `Answer`, and each candidate answer
   /// is decoded on the host thread under `options` (strict by default; `options`
   /// never changes the generated schema). AnswerCallbacks::on_finished then
   /// receives the accepted value beside its Completion, so the host does not
@@ -143,7 +143,7 @@ public:
   /// never again after the turn has committed.
   ///
   /// `Answer` cannot be deduced, so a call without it is always the plain send().
-  /// To receive the answer as JSON only, pass scry::response_format<Answer,
+  /// To receive the answer as JSON only, pass harnesscpp::response_format<Answer,
   /// Mode>(options) to send_structured().
   /// @tparam Answer Reflected answer aggregate satisfying
   /// schemacpp::ToolArguments; any other type fails to compile with the
@@ -219,11 +219,11 @@ public:
 
   /// Asks one question synchronously and decodes the model's typed answer.
   ///
-  /// Runs send_and_wait_structured() with scry::response_format<Answer, Mode>(options),
-  /// so it shares that call's rules: it pumps update() for every accepted turn and is
-  /// rejected from inside a callback. The completion is returned beside the value
-  /// because it carries what the answer alone does not: any prose the model gave
-  /// with it, usage, attempts, and tool-round counts.
+  /// Runs send_and_wait_structured() with harnesscpp::response_format<Answer,
+  /// Mode>(options), so it shares that call's rules: it pumps update() for every
+  /// accepted turn and is rejected from inside a callback. The completion is returned
+  /// beside the value because it carries what the answer alone does not: any prose the
+  /// model gave with it, usage, attempts, and tool-round counts.
   /// @tparam Answer Reflected answer aggregate satisfying
   /// schemacpp::ToolArguments; any other type fails to compile with the
   /// offending member and the reason.
@@ -316,4 +316,4 @@ Result<Answered<Answer>> Harness::ask(Conversation& conversation,
   }
 }
 
-} // namespace scry
+} // namespace harnesscpp

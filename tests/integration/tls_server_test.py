@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-"""Exercise Scry against a deterministic self-signed HTTPS loopback server."""
+"""Exercise harnesscpp against a deterministic self-signed HTTPS loopback server."""
 
 from __future__ import annotations
 

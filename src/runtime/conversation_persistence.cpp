@@ -4,19 +4,19 @@
 #include "runtime/state.hpp"
 
 #include <cstdint>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/message.hpp>
 #include <memory>
 #include <schemacpp/annotations.hpp>
 #include <schemacpp/codec.hpp>
 #include <schemacpp/json.hpp>
-#include <scry/error.hpp>
-#include <scry/message.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
-namespace scry {
+namespace harnesscpp {
 namespace {
 
 constexpr std::uint64_t conversation_document_version = 1;
@@ -170,4 +170,4 @@ Result<Conversation> Conversation::from_json(const schemacpp::Json& json) {
   return Conversation{std::move(impl)};
 }
 
-} // namespace scry
+} // namespace harnesscpp

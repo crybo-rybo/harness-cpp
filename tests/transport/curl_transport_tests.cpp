@@ -8,10 +8,10 @@
 #include <chrono>
 #include <cstdint>
 #include <curl/curl.h>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/testing/scripted_server.hpp>
 #include <limits>
 #include <optional>
-#include <scry/error.hpp>
-#include <scry/testing/scripted_server.hpp>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -21,13 +21,13 @@
 
 namespace {
 
-using scry::ErrorCategory;
-using scry::detail::BodyChunkSink;
-using scry::detail::CurlTransport;
-using scry::detail::TransportRequest;
-using scry::detail::TransportResult;
-using scry::testing::ScriptedResponse;
-using scry::testing::ScriptedServer;
+using harnesscpp::ErrorCategory;
+using harnesscpp::detail::BodyChunkSink;
+using harnesscpp::detail::CurlTransport;
+using harnesscpp::detail::TransportRequest;
+using harnesscpp::detail::TransportResult;
+using harnesscpp::testing::ScriptedResponse;
+using harnesscpp::testing::ScriptedServer;
 
 // A scripted server with one response.
 [[nodiscard]] ScriptedServer serve(ScriptedResponse response) {
@@ -38,14 +38,14 @@ using scry::testing::ScriptedServer;
 }
 
 // The only request that `server` received.
-[[nodiscard]] scry::testing::CapturedRequest
+[[nodiscard]] harnesscpp::testing::CapturedRequest
 only_request(const ScriptedServer& server) {
   const auto requests = server.requests();
   REQUIRE(requests.size() == 1);
   return requests.front();
 }
 
-[[nodiscard]] bool has_header(const scry::testing::CapturedRequest& request,
+[[nodiscard]] bool has_header(const harnesscpp::testing::CapturedRequest& request,
                               const std::string_view name,
                               const std::string_view value) {
   return std::ranges::any_of(request.headers, [name, value](const auto& header) {
@@ -72,7 +72,7 @@ only_request(const ScriptedServer& server) {
 }
 
 [[nodiscard]] BodyChunkSink append_to(std::string& body) {
-  return BodyChunkSink{[&body](const std::string_view chunk) -> scry::Status {
+  return BodyChunkSink{[&body](const std::string_view chunk) -> harnesscpp::Status {
     body.append(chunk);
     return {};
   }};
@@ -80,7 +80,7 @@ only_request(const ScriptedServer& server) {
 
 // One synchronous transfer on a fresh transport with neither cancellation
 // signal raised.
-[[nodiscard]] scry::Result<TransportResult>
+[[nodiscard]] harnesscpp::Result<TransportResult>
 perform_with(const TransportRequest& request, BodyChunkSink& sink) {
   CurlTransport transport;
   std::stop_source shutdown;
@@ -89,7 +89,7 @@ perform_with(const TransportRequest& request, BodyChunkSink& sink) {
 }
 
 struct Outcome {
-  scry::Result<TransportResult> result;
+  harnesscpp::Result<TransportResult> result;
   std::string body;
 };
 
@@ -104,7 +104,7 @@ struct Outcome {
 enum class Interrupt { none, cancel_turn, stop_harness };
 
 struct TimedOutcome {
-  scry::Result<TransportResult> result;
+  harnesscpp::Result<TransportResult> result;
   // Time the worker took to finish once the server had the request.
   std::chrono::steady_clock::duration elapsed{};
 };
@@ -119,7 +119,7 @@ struct TimedOutcome {
   auto sink = append_to(body);
   std::stop_source shutdown;
   std::atomic cancelled{false};
-  std::optional<scry::Result<TransportResult>> outcome;
+  std::optional<harnesscpp::Result<TransportResult>> outcome;
   std::jthread worker{[&] {
     outcome = transport.perform(request, shutdown.get_token(), cancelled, sink);
   }};
@@ -151,8 +151,8 @@ struct TimedOutcome {
 } // namespace
 
 TEST_CASE("curl runtime rejects capabilities that cannot honor host shutdown") {
-  using scry::detail::CurlRuntimeCapabilities;
-  using scry::detail::validate_curl_runtime_capabilities;
+  using harnesscpp::detail::CurlRuntimeCapabilities;
+  using harnesscpp::detail::validate_curl_runtime_capabilities;
 
   REQUIRE(validate_curl_runtime_capabilities({
       .version_number = CURL_VERSION_BITS(7, 84, 0),
@@ -216,7 +216,7 @@ TEST_CASE("curl transport sends extra headers and routes through a configured pr
   });
   auto proxied = request("http://example.invalid/v1/messages");
   proxied.proxy = server.url();
-  proxied.headers.push_back({"x-scry-example", "1"});
+  proxied.headers.push_back({"x-harnesscpp-example", "1"});
 
   const auto [result, body] = perform_once(proxied);
 
@@ -226,7 +226,7 @@ TEST_CASE("curl transport sends extra headers and routes through a configured pr
   const auto posted = only_request(server);
   CHECK(posted.method == "POST");
   CHECK(posted.target == "http://example.invalid/v1/messages");
-  CHECK(has_header(posted, "x-scry-example", "1"));
+  CHECK(has_header(posted, "x-harnesscpp-example", "1"));
 }
 
 // The scripted server synthesizes chunked responses by default, so a declared
@@ -239,7 +239,7 @@ TEST_CASE("curl transport enforces declared response size before the sink") {
   auto bounded_request = request(server.url());
   bounded_request.limits.max_response_bytes = 4;
   std::size_t sink_calls{};
-  BodyChunkSink sink{[&sink_calls](std::string_view) -> scry::Status {
+  BodyChunkSink sink{[&sink_calls](std::string_view) -> harnesscpp::Status {
     ++sink_calls;
     return {};
   }};
@@ -270,8 +270,8 @@ TEST_CASE("curl transport propagates and sanitizes response consumer errors") {
   });
 
   SECTION("sanitizes unsafe detail and preserves non-empty message") {
-    BodyChunkSink sink{[](std::string_view) -> scry::Status {
-      return std::unexpected(scry::Error{
+    BodyChunkSink sink{[](std::string_view) -> harnesscpp::Status {
+      return std::unexpected(harnesscpp::Error{
           .category = ErrorCategory::resource_limit,
           .retryable = true,
           .message = "SSE event exceeds the configured byte limit",
@@ -289,8 +289,8 @@ TEST_CASE("curl transport propagates and sanitizes response consumer errors") {
   }
 
   SECTION("falls back when consumer error message is empty") {
-    BodyChunkSink sink{[](std::string_view) -> scry::Status {
-      return std::unexpected(scry::Error{
+    BodyChunkSink sink{[](std::string_view) -> harnesscpp::Status {
+      return std::unexpected(harnesscpp::Error{
           .category = ErrorCategory::resource_limit,
           .retryable = true,
           .message = "",
@@ -308,8 +308,8 @@ TEST_CASE("curl transport propagates and sanitizes response consumer errors") {
   }
 
   SECTION("preserves safe detail, body request id, and 200 status") {
-    BodyChunkSink sink{[](std::string_view) -> scry::Status {
-      return std::unexpected(scry::Error{
+    BodyChunkSink sink{[](std::string_view) -> harnesscpp::Status {
+      return std::unexpected(harnesscpp::Error{
           .category = ErrorCategory::network,
           .retryable = true,
           .message = "Anthropic stream returned an error",
@@ -329,15 +329,15 @@ TEST_CASE("curl transport propagates and sanitizes response consumer errors") {
   }
 
   SECTION("falls back to response request id when consumer error omits it") {
-    BodyChunkSink sink{[](std::string_view) -> scry::Status {
-      return std::unexpected(scry::Error{
+    BodyChunkSink sink{[](std::string_view) -> harnesscpp::Status {
+      return std::unexpected(harnesscpp::Error{
           .category = ErrorCategory::network,
           .retryable = true,
           .attempt = 4,
           .message = "private message",
           .provider_detail = "provider:safe_code",
           .retry_after = std::chrono::milliseconds{31},
-          .turn_id = scry::TurnId{9},
+          .turn_id = harnesscpp::TurnId{9},
       });
     }};
 
@@ -348,7 +348,7 @@ TEST_CASE("curl transport propagates and sanitizes response consumer errors") {
     CHECK(result.error().provider_detail == "provider:safe_code");
     CHECK(result.error().retryable);
     CHECK(result.error().retry_after == std::chrono::milliseconds{31});
-    CHECK(result.error().turn_id == scry::TurnId{9});
+    CHECK(result.error().turn_id == harnesscpp::TurnId{9});
     CHECK(result.error().attempt == 4);
     CHECK(result.error().provider_request_id == "header-request");
   }
@@ -393,7 +393,7 @@ TEST_CASE("curl transport maps HTTP failures without leaking request data") {
   for (const auto& test_case : cases) {
     CAPTURE(test_case.status);
     const auto rate_limited = test_case.category == ErrorCategory::rate_limit;
-    std::vector<scry::HttpHeader> headers{
+    std::vector<harnesscpp::HttpHeader> headers{
         {.name = "request-id", .value = "failed-request"}};
     if (rate_limited) {
       headers.push_back({.name = "Retry-After", .value = "7"});
@@ -549,7 +549,7 @@ TEST_CASE("curl transport parses HTTP-date Retry-After values") {
 
 TEST_CASE("curl callbacks contain response consumer exceptions") {
   const auto server = serve({.body_chunks = {"body"}});
-  BodyChunkSink sink{[](std::string_view) -> scry::Status { throw 42; }};
+  BodyChunkSink sink{[](std::string_view) -> harnesscpp::Status { throw 42; }};
 
   const auto result = perform_with(request(server.url()), sink);
 
@@ -633,7 +633,7 @@ TEST_CASE("curl transport discards interim metadata and honors disabled TLS chec
 TEST_CASE("curl transport classifies malformed and unsupported URLs locally") {
   constexpr std::array urls{
       std::string_view{"://malformed"},
-      std::string_view{"unsupported-scry-scheme://localhost/"},
+      std::string_view{"unsupported-harnesscpp-scheme://localhost/"},
   };
 
   for (const auto url : urls) {
@@ -681,7 +681,7 @@ TEST_CASE("curl transport rejects oversized request-id before delivering body") 
       .body_chunks = {"must-not-reach-sink"},
   });
   std::size_t sink_calls{};
-  BodyChunkSink sink{[&sink_calls](std::string_view) -> scry::Status {
+  BodyChunkSink sink{[&sink_calls](std::string_view) -> harnesscpp::Status {
     ++sink_calls;
     return {};
   }};

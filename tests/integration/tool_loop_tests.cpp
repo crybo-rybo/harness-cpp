@@ -5,16 +5,16 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <harnesscpp/harnesscpp.hpp>
 #include <memory>
 #include <optional>
-#include <scry/scry.hpp>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
-using namespace scry::test_support;
+using namespace harnesscpp::test_support;
 
 namespace {
 
@@ -26,7 +26,7 @@ const std::string two_tool_stream = anthropic_tool_stream({
 const std::string final_stream =
     anthropic_text_stream("all done", "msg_final", {}, 7, 5);
 
-[[nodiscard]] scry::ToolDefinition ordinal_tool_definition(std::string name) {
+[[nodiscard]] harnesscpp::ToolDefinition ordinal_tool_definition(std::string name) {
   return {
       .name = std::move(name),
       .description = "Accepts an explicit ordinal",
@@ -95,10 +95,10 @@ TEST_CASE("two-tool turn snapshots tools, resends results, and commits atomicall
 
   std::vector<std::string> timeline;
   std::vector<std::thread::id> callback_threads;
-  std::vector<scry::ToolCall> observed;
+  std::vector<harnesscpp::ToolCall> observed;
   std::string first_arguments;
   std::string second_arguments;
-  scry::TurnId first_context_turn{};
+  harnesscpp::TurnId first_context_turn{};
   std::string first_context_call_id;
   std::string first_context_tool_name;
   std::uint32_t first_context_round{};
@@ -109,8 +109,8 @@ TEST_CASE("two-tool turn snapshots tools, resends results, and commits atomicall
   // before the observer is told anything about it.
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("first_tool"),
-      [&](const scry::ToolCallContext& context,
-          schemacpp::Json arguments) -> scry::Result<schemacpp::Json> {
+      [&](const harnesscpp::ToolCallContext& context,
+          schemacpp::Json arguments) -> harnesscpp::Result<schemacpp::Json> {
         timeline.emplace_back("handler:first");
         callback_threads.push_back(std::this_thread::get_id());
         first_arguments = std::move(arguments.text);
@@ -129,22 +129,22 @@ TEST_CASE("two-tool turn snapshots tools, resends results, and commits atomicall
       }));
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("second_tool"),
-      [&](schemacpp::Json arguments) -> scry::Result<schemacpp::Json> {
+      [&](schemacpp::Json arguments) -> harnesscpp::Result<schemacpp::Json> {
         timeline.emplace_back("handler:second");
         callback_threads.push_back(std::this_thread::get_id());
         second_arguments = std::move(arguments.text);
         return schemacpp::Json{.text = R"({"handled":"second"})"};
       }));
 
-  std::optional<scry::Completion> completion;
+  std::optional<harnesscpp::Completion> completion;
   auto turn_result =
       harness.send(conversation, "Run both tools",
                    {
                        .on_tool_call =
-                           [&](const scry::ToolCall& call) {
+                           [&](const harnesscpp::ToolCall& call) {
                              timeline.push_back("observer:" + call.name);
                              callback_threads.push_back(std::this_thread::get_id());
-                             observed.push_back(scry::ToolCall{
+                             observed.push_back(harnesscpp::ToolCall{
                                  .turn_id = call.turn_id,
                                  .id = call.id,
                                  .name = call.name,
@@ -156,7 +156,7 @@ TEST_CASE("two-tool turn snapshots tools, resends results, and commits atomicall
                              });
                            },
                        .on_finished =
-                           [&](scry::Result<scry::Completion> finished) {
+                           [&](harnesscpp::Result<harnesscpp::Completion> finished) {
                              REQUIRE(finished);
                              completion = std::move(*finished);
                            },
@@ -215,7 +215,7 @@ TEST_CASE("two-tool turn snapshots tools, resends results, and commits atomicall
   CHECK(completion->usage.input_tokens == 10);
   CHECK(completion->usage.output_tokens == 7);
   CHECK(completion->attempt_count == 2);
-  CHECK(completion->finish_reason == scry::FinishReason::completed);
+  CHECK(completion->finish_reason == harnesscpp::FinishReason::completed);
   CHECK(completion->tool_round_count == 1);
   CHECK(completion->tool_call_count == 2);
   CHECK(conversation.message_count() == 4);
@@ -255,39 +255,39 @@ TEST_CASE("a failing tool handler reaches the observer as an error result") {
   auto& harness = fixture.harness;
   auto& conversation = fixture.conversation;
 
-  REQUIRE(
-      harness.tools().add_dynamic(ordinal_tool_definition("first_tool"),
-                                  [](schemacpp::Json) -> scry::Result<schemacpp::Json> {
-                                    return std::unexpected(scry::Error{
-                                        .category = scry::ErrorCategory::tool,
-                                        .message = "handler said no",
-                                    });
-                                  }));
+  REQUIRE(harness.tools().add_dynamic(
+      ordinal_tool_definition("first_tool"),
+      [](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+        return std::unexpected(harnesscpp::Error{
+            .category = harnesscpp::ErrorCategory::tool,
+            .message = "handler said no",
+        });
+      }));
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition("second_tool"),
                                       static_handler(R"({"handled":"second"})")));
 
-  std::vector<scry::ToolCall> observed;
+  std::vector<harnesscpp::ToolCall> observed;
   bool finished = false;
-  auto turn_result =
-      harness.send(conversation, "Run both tools",
-                   {
-                       .on_tool_call =
-                           [&observed](const scry::ToolCall& call) {
-                             observed.push_back(scry::ToolCall{
-                                 .turn_id = call.turn_id,
-                                 .id = call.id,
-                                 .name = call.name,
-                                 .arguments = call.arguments,
-                                 .result = call.result,
-                                 .is_error = call.is_error,
-                                 .error = call.error,
-                             });
-                           },
-                       .on_finished =
-                           [&finished](scry::Result<scry::Completion> outcome) {
-                             finished = outcome.has_value();
-                           },
-                   });
+  auto turn_result = harness.send(
+      conversation, "Run both tools",
+      {
+          .on_tool_call =
+              [&observed](const harnesscpp::ToolCall& call) {
+                observed.push_back(harnesscpp::ToolCall{
+                    .turn_id = call.turn_id,
+                    .id = call.id,
+                    .name = call.name,
+                    .arguments = call.arguments,
+                    .result = call.result,
+                    .is_error = call.is_error,
+                    .error = call.error,
+                });
+              },
+          .on_finished =
+              [&finished](harnesscpp::Result<harnesscpp::Completion> outcome) {
+                finished = outcome.has_value();
+              },
+      });
   REQUIRE(turn_result);
   REQUIRE(pump_until(harness, [&finished] { return finished; }));
 
@@ -318,15 +318,17 @@ TEST_CASE("constraint and validator rejections reach the observer as issues") {
       {.name = "second_tool", .description = "Accepts an odd ordinal"},
       [&handler_calls](CheckedOrdinal) { ++handler_calls; }));
 
-  std::vector<scry::ToolCall> observed;
+  std::vector<harnesscpp::ToolCall> observed;
   bool finished = false;
   REQUIRE(harness.send(
       fixture.conversation, "Run both tools",
       {
           .on_tool_call =
-              [&observed](const scry::ToolCall& call) { observed.push_back(call); },
+              [&observed](const harnesscpp::ToolCall& call) {
+                observed.push_back(call);
+              },
           .on_finished =
-              [&finished](scry::Result<scry::Completion> outcome) {
+              [&finished](harnesscpp::Result<harnesscpp::Completion> outcome) {
                 finished = outcome.has_value();
               },
       }));
@@ -337,7 +339,7 @@ TEST_CASE("constraint and validator rejections reach the observer as issues") {
   for (const auto& call : observed) {
     CHECK(call.is_error);
     REQUIRE(call.error);
-    CHECK(call.error->category == scry::ErrorCategory::tool);
+    CHECK(call.error->category == harnesscpp::ErrorCategory::tool);
     CHECK(call.error->tool_stage == schemacpp::ErrorStage::arguments);
     CHECK_FALSE(call.error->issues_truncated);
     REQUIRE(call.error->issues.size() == 1);
@@ -371,22 +373,22 @@ TEST_CASE("a queued turn waits for the active turn's app-thread tool round") {
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition("second_tool"),
                                       static_handler(R"({"queue":2})")));
 
-  auto second_conversation = unwrap(scry::Conversation::create());
+  auto second_conversation = unwrap(harnesscpp::Conversation::create());
   bool first_completed = false;
   bool second_completed = false;
-  auto first_turn =
-      harness.send(first_conversation, "first queued turn",
-                   {
-                       .on_finished =
-                           [&first_completed](scry::Result<scry::Completion> finished) {
-                             first_completed = finished.has_value();
-                           },
-                   });
+  auto first_turn = harness.send(
+      first_conversation, "first queued turn",
+      {
+          .on_finished =
+              [&first_completed](harnesscpp::Result<harnesscpp::Completion> finished) {
+                first_completed = finished.has_value();
+              },
+      });
   auto second_turn = harness.send(
       second_conversation, "second queued turn",
       {
           .on_finished =
-              [&second_completed](scry::Result<scry::Completion> finished) {
+              [&second_completed](harnesscpp::Result<harnesscpp::Completion> finished) {
                 second_completed = finished.has_value();
               },
       });
@@ -418,7 +420,7 @@ TEST_CASE("tool call batches fail atomically at the event queue boundary") {
   auto& conversation = fixture.conversation;
   std::size_t handler_calls = 0;
   const auto handler =
-      [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+      [&handler_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
     ++handler_calls;
     return schemacpp::Json{.text = "{}"};
   };
@@ -427,7 +429,7 @@ TEST_CASE("tool call batches fail atomically at the event queue boundary") {
   const auto completion = harness.send_and_wait(conversation, "run an oversized batch");
 
   REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::resource_limit);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(handler_calls == 0);
   CHECK(conversation.empty());
   CHECK(server.requests().size() == 1);
@@ -450,12 +452,12 @@ TEST_CASE("a tool result larger than the queue limit still completes when it fit
                          "tool-request"),
        scripted_response(anthropic_text_stream("done"), "final-request")});
   REQUIRE(fixture.harness.tools().add_dynamic(
-      scry::ToolDefinition{
+      harnesscpp::ToolDefinition{
           .name = "large",
           .description = "Returns a result larger than the event queue limit",
           .input_schema = {.text = "{}"},
       },
-      [&large_result](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+      [&large_result](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
         return schemacpp::Json{.text = large_result};
       }));
 
@@ -475,7 +477,7 @@ TEST_CASE("Harness destruction stops a worker awaiting an app-thread tool result
   auto& conversation = fixture.conversation;
   std::size_t handler_calls = 0;
   const auto handler =
-      [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+      [&handler_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
     ++handler_calls;
     return schemacpp::Json{.text = "{}"};
   };
@@ -485,8 +487,9 @@ TEST_CASE("Harness destruction stops a worker awaiting an app-thread tool result
   auto turn = harness.send(
       conversation, "destroy during app-thread tool wait",
       {
-          .on_tool_call = [&callbacks](const scry::ToolCall&) { ++callbacks; },
-          .on_finished = [&callbacks](scry::Result<scry::Completion>) { ++callbacks; },
+          .on_tool_call = [&callbacks](const harnesscpp::ToolCall&) { ++callbacks; },
+          .on_finished =
+              [&callbacks](harnesscpp::Result<harnesscpp::Completion>) { ++callbacks; },
       });
   REQUIRE(turn);
 
@@ -499,7 +502,7 @@ TEST_CASE("Harness destruction stops a worker awaiting an app-thread tool result
   }
   REQUIRE(tool_calls_pending);
 
-  auto owned = std::optional<scry::Harness>{std::move(harness)};
+  auto owned = std::optional<harnesscpp::Harness>{std::move(harness)};
   owned.reset();
 
   CHECK(handler_calls == 0);
@@ -518,26 +521,27 @@ TEST_CASE("a tool handler that disconnects suppresses its own observer") {
   auto& harness = fixture.harness;
   auto& conversation = fixture.conversation;
 
-  std::optional<scry::Turn> turn;
+  std::optional<harnesscpp::Turn> turn;
   bool disconnect_reported = false;
   std::size_t observer_calls = 0;
   REQUIRE(harness.tools().add_dynamic(
-      scry::ToolDefinition{
+      harnesscpp::ToolDefinition{
           .name = "disconnect_me",
           .description = "Disconnects the turn from inside its own handler",
           .input_schema = {.text = R"({"type":"object"})"},
       },
-      [&turn, &disconnect_reported](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+      [&turn,
+       &disconnect_reported](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
         disconnect_reported = turn->disconnect();
         return schemacpp::Json{.text = R"({"handled":true})"};
       }));
 
-  turn = unwrap(
-      harness.send(conversation, "Disconnect from the handler",
-                   {
-                       .on_tool_call = [&observer_calls](
-                                           const scry::ToolCall&) { ++observer_calls; },
-                   }));
+  turn = unwrap(harness.send(
+      conversation, "Disconnect from the handler",
+      {
+          .on_tool_call =
+              [&observer_calls](const harnesscpp::ToolCall&) { ++observer_calls; },
+      }));
   REQUIRE(pump_until(harness, [&turn] { return turn->finished(); }));
 
   CHECK(disconnect_reported);
@@ -568,33 +572,34 @@ TEST_CASE("the per-turn call limit counts across rounds and admits exactly its b
   std::size_t second_calls = 0;
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("first_tool"),
-      [&first_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+      [&first_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
         ++first_calls;
         return schemacpp::Json{.text = R"({"handled":"first"})"};
       }));
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("second_tool"),
-      [&second_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+      [&second_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
         ++second_calls;
         return schemacpp::Json{.text = R"({"handled":"second"})"};
       }));
 
   std::vector<bool> observed_errors;
   std::vector<std::uint32_t> observed_rounds;
-  std::optional<scry::Completion> completion;
-  REQUIRE(harness.send(conversation, "Run the tools",
-                       {
-                           .on_tool_call =
-                               [&](const scry::ToolCall& call) {
-                                 observed_errors.push_back(call.is_error);
-                                 observed_rounds.push_back(call.round);
-                               },
-                           .on_finished =
-                               [&completion](scry::Result<scry::Completion> finished) {
-                                 REQUIRE(finished);
-                                 completion = std::move(*finished);
-                               },
-                       }));
+  std::optional<harnesscpp::Completion> completion;
+  REQUIRE(harness.send(
+      conversation, "Run the tools",
+      {
+          .on_tool_call =
+              [&](const harnesscpp::ToolCall& call) {
+                observed_errors.push_back(call.is_error);
+                observed_rounds.push_back(call.round);
+              },
+          .on_finished =
+              [&completion](harnesscpp::Result<harnesscpp::Completion> finished) {
+                REQUIRE(finished);
+                completion = std::move(*finished);
+              },
+      }));
   REQUIRE(pump_until(harness, [&completion] { return completion.has_value(); }));
 
   // Both calls at the bound ran; only the one past it was refused.
@@ -629,9 +634,9 @@ TEST_CASE("the per-turn call limit counts across rounds and admits exactly its b
 
 TEST_CASE("follow-up requests disable tools on the wire once max_tool_calls_per_turn "
           "is reached") {
-  const auto dialect = GENERATE(scry::ProviderDialect::anthropic,
-                                scry::ProviderDialect::openai_compatible);
-  const auto is_anthropic = dialect == scry::ProviderDialect::anthropic;
+  const auto dialect = GENERATE(harnesscpp::ProviderDialect::anthropic,
+                                harnesscpp::ProviderDialect::openai_compatible);
+  const auto is_anthropic = dialect == harnesscpp::ProviderDialect::anthropic;
   auto config = test_config();
   config.dialect = dialect;
   config.max_tool_calls_per_turn = 2;
@@ -639,7 +644,7 @@ TEST_CASE("follow-up requests disable tools on the wire once max_tool_calls_per_
   const auto tool_stream = [is_anthropic](const std::string_view call_id,
                                           const std::string_view args,
                                           const std::string_view msg_id) {
-    const scry::testing::ToolUseBlock block{
+    const harnesscpp::testing::ToolUseBlock block{
         .id = call_id, .name = "first_tool", .arguments = args};
     return is_anthropic ? anthropic_tool_stream({block}, msg_id)
                         : openai_tool_stream({block}, msg_id);
@@ -690,7 +695,7 @@ TEST_CASE("an admission hook's refusal text reaches the model on the wire") {
                                       static_handler(R"({"handled":"first"})")));
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("second_tool"),
-      [&second_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+      [&second_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
         ++second_calls;
         return schemacpp::Json{.text = R"({"handled":"second"})"};
       }));
@@ -698,24 +703,24 @@ TEST_CASE("an admission hook's refusal text reaches the model on the wire") {
   // The "accept this result, then stop" pattern: a host flag the hook consults,
   // so the turn completes and commits instead of rolling back.
   bool stop_dispatching = false;
-  std::optional<scry::Completion> completion;
+  std::optional<harnesscpp::Completion> completion;
   REQUIRE(harness.send(
       conversation, "Run both tools",
       {
-          .on_tool_request = [&stop_dispatching](const scry::ToolRequest& request)
-              -> std::optional<scry::ToolRejection> {
+          .on_tool_request = [&stop_dispatching](const harnesscpp::ToolRequest& request)
+              -> std::optional<harnesscpp::ToolRejection> {
             if (!stop_dispatching) {
               return std::nullopt;
             }
-            return scry::ToolRejection{
+            return harnesscpp::ToolRejection{
                 .model_message =
                     "budget spent before " + std::string{request.context.tool_name},
             };
           },
-          .on_tool_call =
-              [&stop_dispatching](const scry::ToolCall&) { stop_dispatching = true; },
+          .on_tool_call = [&stop_dispatching](
+                              const harnesscpp::ToolCall&) { stop_dispatching = true; },
           .on_finished =
-              [&completion](scry::Result<scry::Completion> finished) {
+              [&completion](harnesscpp::Result<harnesscpp::Completion> finished) {
                 REQUIRE(finished);
                 completion = std::move(*finished);
               },
@@ -745,7 +750,7 @@ TEST_CASE("cancelling from the admission hook runs no handler and commits nothin
   std::size_t handler_calls = 0;
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("first_tool"),
-      [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+      [&handler_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
         ++handler_calls;
         return schemacpp::Json{.text = R"({"handled":"first"})"};
       }));
@@ -755,33 +760,33 @@ TEST_CASE("cancelling from the admission hook runs no handler and commits nothin
   const auto messages_before = conversation.message_count();
   std::size_t admissions = 0;
   std::size_t observed_calls = 0;
-  std::optional<scry::Error> outcome;
-  REQUIRE(
-      harness.send(conversation, "Run both tools",
-                   {
-                       .on_tool_request = [&](const scry::ToolRequest& request)
-                           -> std::optional<scry::ToolRejection> {
-                         ++admissions;
-                         // Admitting and cancelling at once: the host changed its mind
-                         // about the whole turn, not about this one call.
-                         harness.cancel(request.context.turn_id);
-                         return std::nullopt;
-                       },
-                       .on_tool_call = [&observed_calls](
-                                           const scry::ToolCall&) { ++observed_calls; },
-                       .on_finished =
-                           [&outcome](scry::Result<scry::Completion> finished) {
-                             REQUIRE_FALSE(finished);
-                             outcome = finished.error();
-                           },
-                   }));
+  std::optional<harnesscpp::Error> outcome;
+  REQUIRE(harness.send(
+      conversation, "Run both tools",
+      {
+          .on_tool_request = [&](const harnesscpp::ToolRequest& request)
+              -> std::optional<harnesscpp::ToolRejection> {
+            ++admissions;
+            // Admitting and cancelling at once: the host changed its mind
+            // about the whole turn, not about this one call.
+            harness.cancel(request.context.turn_id);
+            return std::nullopt;
+          },
+          .on_tool_call =
+              [&observed_calls](const harnesscpp::ToolCall&) { ++observed_calls; },
+          .on_finished =
+              [&outcome](harnesscpp::Result<harnesscpp::Completion> finished) {
+                REQUIRE_FALSE(finished);
+                outcome = finished.error();
+              },
+      }));
   REQUIRE(pump_until(harness, [&outcome] { return outcome.has_value(); }));
 
   CHECK(admissions == 1);
   CHECK(handler_calls == 0);
   CHECK(observed_calls == 0);
   REQUIRE(outcome);
-  CHECK(outcome->category == scry::ErrorCategory::cancelled);
+  CHECK(outcome->category == harnesscpp::ErrorCategory::cancelled);
   CHECK(conversation.message_count() == messages_before);
   CHECK_FALSE(conversation.busy());
 }
@@ -789,7 +794,7 @@ TEST_CASE("cancelling from the admission hook runs no handler and commits nothin
 TEST_CASE("the soft round limit commits one round and keeps the history sendable") {
   auto config = test_config();
   config.max_tool_rounds = 1;
-  config.tool_round_limit = scry::ToolRoundLimitPolicy::complete;
+  config.tool_round_limit = harnesscpp::ToolRoundLimitPolicy::complete;
 
   const auto first_round = anthropic_tool_stream({
       {.id = "call-a", .name = "first_tool", .arguments = R"({"ordinal":1})"},
@@ -817,20 +822,20 @@ TEST_CASE("the soft round limit commits one round and keeps the history sendable
   std::size_t second_calls = 0;
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("first_tool"),
-      [&first_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+      [&first_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
         ++first_calls;
         return schemacpp::Json{.text = R"({"handled":"first"})"};
       }));
   REQUIRE(harness.tools().add_dynamic(
       ordinal_tool_definition("second_tool"),
-      [&second_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+      [&second_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
         ++second_calls;
         return schemacpp::Json{.text = R"({"handled":"second"})"};
       }));
 
   const auto completion = harness.send_and_wait(conversation, "Run the tool");
   REQUIRE(completion);
-  CHECK(completion->finish_reason == scry::FinishReason::tool_round_limit);
+  CHECK(completion->finish_reason == harnesscpp::FinishReason::tool_round_limit);
   CHECK(completion->tool_round_count == 1);
   CHECK(completion->tool_call_count == 1);
   CHECK(completion->text.empty());
@@ -842,7 +847,7 @@ TEST_CASE("the soft round limit commits one round and keeps the history sendable
   CHECK(first_calls == 1);
   CHECK(second_calls == 0);
   REQUIRE(conversation.message_count() == 3);
-  CHECK(conversation.messages().back().role == scry::Role::user);
+  CHECK(conversation.messages().back().role == harnesscpp::Role::user);
   CHECK_FALSE(conversation.busy());
 
   const auto second = harness.send_and_wait(conversation, "Anything else?");
@@ -864,7 +869,7 @@ TEST_CASE("the soft round limit commits one round and keeps the history sendable
 TEST_CASE("large dropped calls reach the host intact") {
   auto config = test_config();
   config.max_tool_rounds = 1;
-  config.tool_round_limit = scry::ToolRoundLimitPolicy::complete;
+  config.tool_round_limit = harnesscpp::ToolRoundLimitPolicy::complete;
 
   const auto first_round = anthropic_tool_stream({
       {.id = "call-a", .name = "first_tool", .arguments = R"({"ordinal":1})"},
@@ -897,7 +902,7 @@ TEST_CASE("large dropped calls reach the host intact") {
   const auto completion = harness.send_and_wait(conversation, "Run the tool");
 
   REQUIRE(completion);
-  CHECK(completion->finish_reason == scry::FinishReason::tool_round_limit);
+  CHECK(completion->finish_reason == harnesscpp::FinishReason::tool_round_limit);
   CHECK(completion->tool_round_count == 1);
   REQUIRE(completion->unexecuted_tool_calls.size() == 2);
   CHECK(completion->unexecuted_tool_calls[0].id == "call-b");
@@ -909,12 +914,13 @@ TEST_CASE("large dropped calls reach the host intact") {
 
 TEST_CASE("a Harness adopts a registry built before it and runs its handlers") {
   std::size_t calls = 0;
-  scry::ToolRegistry tools;
-  REQUIRE(tools.add_dynamic(ordinal_tool_definition("first_tool"),
-                            [&calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
-                              ++calls;
-                              return schemacpp::Json{.text = R"({"handled":"first"})"};
-                            }));
+  harnesscpp::ToolRegistry tools;
+  REQUIRE(tools.add_dynamic(
+      ordinal_tool_definition("first_tool"),
+      [&calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+        ++calls;
+        return schemacpp::Json{.text = R"({"handled":"first"})"};
+      }));
 
   auto server = start_server();
   server.enqueue(scripted_response(anthropic_tool_stream({
@@ -923,7 +929,7 @@ TEST_CASE("a Harness adopts a registry built before it and runs its handlers") {
   server.enqueue(scripted_response(final_stream));
   auto config = test_config();
   config.base_url = server.url();
-  auto harness = unwrap(scry::Harness::create(config, std::move(tools)));
+  auto harness = unwrap(harnesscpp::Harness::create(config, std::move(tools)));
 
   CHECK(harness.tools().names() == std::vector<std::string>{"first_tool"});
   // Registration stays open through tools() after create().
@@ -931,7 +937,7 @@ TEST_CASE("a Harness adopts a registry built before it and runs its handlers") {
                                       static_handler(R"({"handled":"second"})")));
   CHECK(harness.tools().size() == 2);
 
-  auto conversation = unwrap(scry::Conversation::create());
+  auto conversation = unwrap(harnesscpp::Conversation::create());
   const auto completion = harness.send_and_wait(conversation, "Run the first tool");
   REQUIRE(completion);
   CHECK(completion->text == "all done");
@@ -942,7 +948,7 @@ TEST_CASE("a user message that is not UTF-8 is refused before its turn is queued
   auto fixture = make_harness_fixture(test_config(), {});
   const auto turn = fixture.harness.send(fixture.conversation, "caf\xFF");
   REQUIRE_FALSE(turn);
-  CHECK(turn.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(turn.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(turn.error().message == "user message must be valid UTF-8");
   CHECK(fixture.server.requests().empty());
   CHECK(fixture.conversation.message_count() == 0);
@@ -956,7 +962,7 @@ TEST_CASE("a user message over the byte limit is refused for its size before its
   const auto turn =
       fixture.harness.send(fixture.conversation, std::string(4096, 'a') + "\xFF");
   REQUIRE_FALSE(turn);
-  CHECK(turn.error().category == scry::ErrorCategory::resource_limit);
+  CHECK(turn.error().category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(fixture.server.requests().empty());
   CHECK(fixture.conversation.message_count() == 0);
 }

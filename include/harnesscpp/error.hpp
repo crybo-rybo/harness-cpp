@@ -3,15 +3,15 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <harnesscpp/turn_id.hpp>
 #include <optional>
 #include <schemacpp/error.hpp>
-#include <scry/turn_id.hpp>
 #include <string>
 #include <vector>
 
-namespace scry {
+namespace harnesscpp {
 
-/// Programmatic categories for Scry-originated failures.
+/// Programmatic categories for harnesscpp-originated failures.
 enum class ErrorCategory : std::uint8_t {
   /// Configuration or serialized state failed validation.
   invalid_config,
@@ -43,7 +43,7 @@ enum class ErrorCategory : std::uint8_t {
 ///
 /// Provider-supplied fields are sanitized before they reach this boundary. API keys,
 /// auth headers, prompt content, and tool content are never intentionally included.
-/// `model_message` is the one field a host fills itself, and Scry forwards it
+/// `model_message` is the one field a host fills itself, and harnesscpp forwards it
 /// verbatim to the provider; the worker's API-key redaction runs on attempt errors,
 /// not on tool results, so the host owns secret hygiene there.
 struct Error {
@@ -51,15 +51,15 @@ struct Error {
   // and event queues, so separating these fields adds padding to every instance.
   /// Programmatic category.
   ErrorCategory category{ErrorCategory::invalid_state};
-  /// Whether retrying may succeed. Scry retries automatically only before semantic
-  /// output.
+  /// Whether retrying may succeed. harnesscpp retries automatically only before
+  /// semantic output.
   bool retryable{false};
   /// HTTP status of the provider response that produced this error, or zero when
   /// the failure did not come from an HTTP response.
   std::uint16_t http_status{};
   /// One-based request attempt number, or zero when no request was attempted.
   std::uint32_t attempt{};
-  /// Human-readable Scry diagnostic.
+  /// Human-readable harnesscpp diagnostic.
   std::string message{};
   /// Sanitized provider diagnostic, when one is safe and available.
   std::string provider_detail{};
@@ -70,10 +70,10 @@ struct Error {
   /// Sanitized provider request identifier, when available.
   std::string provider_request_id{};
   /// Text a tool handler wants the model to see. Empty means the model receives
-  /// Scry's fixed diagnostic, "tool handler returned an error". Bounded by
+  /// harnesscpp's fixed diagnostic, "tool handler returned an error". Bounded by
   /// ResourceLimits::max_tool_result_bytes; a value too large for it is replaced by
   /// the generic "tool execution failed". schemacpp fills it for schema-derived
-  /// decode failures; Scry never fills it from exception text or from `message`.
+  /// decode failures; harnesscpp never fills it from exception text or from `message`.
   std::string model_message{};
   /// Decode and validation diagnostics forwarded from schemacpp, up to
   /// schemacpp::max_issues. These can describe a tool's private data when
@@ -90,12 +90,12 @@ struct Error {
 
 /// Builds an ErrorCategory::tool error whose message reaches the model.
 ///
-/// This is for the callables that return a scry::Result: a dynamic tool's handler
+/// This is for the callables that return a harnesscpp::Result: a dynamic tool's handler
 /// and a hand-written AnswerValidator. A reflected tool or a validator
 /// (schemacpp::check or a [[= schemacpp::validator]] member function) returns a
 /// schemacpp::Result instead, and refuses with `return schemacpp::fail(...)`,
 /// which wraps schemacpp::tool_error() / schemacpp::rejection() in
-/// `std::unexpected`. It takes the same two texts as this one, and Scry gives its
+/// `std::unexpected`. It takes the same two texts as this one, and harnesscpp gives its
 /// error a category.
 ///
 /// An empty `host_message` copies `model_message` into `Error::message`, so a
@@ -111,8 +111,8 @@ struct Error {
 ///
 /// This preserves both messages, issues, stage, truncation flag and input
 /// location, and files the failure as a tool error, which is what
-/// Scry does with the failure of a reflected tool. Use it in a callable that
-/// returns a scry::Result and calls schemacpp itself: a dynamic tool's handler,
+/// harnesscpp does with the failure of a reflected tool. Use it in a callable that
+/// returns a harnesscpp::Result and calls schemacpp itself: a dynamic tool's handler,
 /// or a hand-written AnswerValidator, that decodes its JSON with
 /// schemacpp::decode<T>() forwards a failure in one line, and the model reads
 /// the same path-and-reason lines that a reflected tool would have given it.
@@ -120,10 +120,10 @@ struct Error {
 /// @return An ErrorCategory::tool error carrying the same texts and issues.
 [[nodiscard]] Error tool_error(schemacpp::Error error);
 
-/// Result of a fallible Scry operation.
+/// Result of a fallible harnesscpp operation.
 template <typename T> using Result = std::expected<T, Error>;
 
 /// Result of a fallible operation that returns no value on success.
 using Status = Result<void>;
 
-} // namespace scry
+} // namespace harnesscpp

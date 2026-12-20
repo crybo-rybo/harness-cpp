@@ -1,4 +1,4 @@
-#include <scry/tool_registry.hpp>
+#include <harnesscpp/tool_registry.hpp>
 
 struct Lamp {
   bool lit{};
@@ -7,7 +7,7 @@ struct Lamp {
 
 // The registry never borrows a toolbox: an lvalue would leave the caller's object
 // and the registered one silently different.
-void register_tools(scry::ToolRegistry& registry, Lamp& lamp) {
+void register_tools(harnesscpp::ToolRegistry& registry, Lamp& lamp) {
   const auto status = registry.add(lamp);
   (void)status;
 }

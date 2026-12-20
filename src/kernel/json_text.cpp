@@ -9,7 +9,7 @@
 #include <string_view>
 #include <utility>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 namespace {
 
 // The caller's failure, followed by why and where `input` stopped being JSON. This
@@ -84,4 +84,4 @@ schemacpp::Json make_json_error_object(const std::string_view message) {
   return schemacpp::Json{.text = std::move(text)};
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

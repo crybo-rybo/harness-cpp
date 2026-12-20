@@ -14,12 +14,12 @@
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <harnesscpp/harness.hpp>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <random>
 #include <schemacpp/json.hpp>
-#include <scry/harness.hpp>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -27,7 +27,7 @@
 #include <utility>
 #include <vector>
 
-namespace scry {
+namespace harnesscpp {
 namespace {
 
 [[nodiscard]] std::uint64_t make_retry_jitter_seed(const void* identity) noexcept {
@@ -398,4 +398,4 @@ Result<Harness> HarnessTestAccess::create(Config config,
 
 } // namespace detail
 
-} // namespace scry
+} // namespace harnesscpp
