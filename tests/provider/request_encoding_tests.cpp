@@ -407,7 +407,7 @@ TEST_CASE("both providers retain Base64 schema keywords on the response tool") {
                             : "/tools/0/function/parameters/properties/data");
     REQUIRE(property);
     CHECK(
-        property->source() ==
+        property->to_json().text ==
         R"({"contentEncoding":"base64","contentMediaType":"image/png","type":"string"})");
   }
 }
