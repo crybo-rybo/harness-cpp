@@ -10,21 +10,30 @@ struct Verdict {
 };
 
 int main() {
-  auto harness = harnesscpp::Harness::create(
-      {.base_url = "http://127.0.0.1:11434/v1",
-       .model = "qwen2.5:7b",
-       .dialect = harnesscpp::ProviderDialect::openai_compatible});
-  auto conversation = harnesscpp::Conversation::create();
-  if (!harness || !conversation) {
-    std::cerr << (harness ? conversation.error() : harness.error()).message << '\n';
+  harnesscpp::Config config{
+      .base_url = "http://127.0.0.1:11434/v1",
+      .model = "qwen2.5:7b",
+      .dialect = harnesscpp::ProviderDialect::openai_compatible,
+  };
+  auto harness = harnesscpp::Harness::create(config);
+  if (!harness) {
+    std::cerr << harness.error().message << '\n';
     return 1;
   }
 
-  auto answer = harness->ask<Verdict>(*conversation, "Is the moon made of cheese?");
+  auto conversation = harnesscpp::Conversation::create();
+  if (!conversation) {
+    std::cerr << conversation.error().message << '\n';
+    return 1;
+  }
+
+  const std::string question = "Is the moon made of cheese?";
+  const auto answer = harness->ask<Verdict>(*conversation, question);
   if (!answer) {
     std::cerr << answer.error().message << '\n';
     return 1;
   }
-  std::cout << std::boolalpha << answer->value.supported << ": " << answer->value.reason
-            << '\n';
+
+  const Verdict& verdict = answer->value;
+  std::cout << std::boolalpha << verdict.supported << ": " << verdict.reason << '\n';
 }

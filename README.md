@@ -38,13 +38,15 @@ Register the function once on a [configured harness](#quickstart-with-ollama).
 Then use `send_and_wait()` for each question.
 
 ```cpp
-auto added = harness->tools().add<^^water_left>();
+auto& tools = harness->tools();
+const auto added = tools.add<^^water_left>();
 if (!added) {
     std::cerr << added.error().message << '\n';
     return 1;
 }
 
-auto reply = harness->send_and_wait(*conversation, "How much water is left?");
+const std::string question = "How much water is left?";
+const auto reply = harness->send_and_wait(*conversation, question);
 if (!reply) {
     std::cerr << reply.error().message << '\n';
     return 1;
@@ -71,14 +73,18 @@ struct WateringPlan {
     double liters_needed{};
 };
 
-auto plan = harness->ask<WateringPlan>(
-    *conversation, "Can I give 3 beds 2 liters each with the water left in the tank?");
+const std::string request =
+    "Can I give 3 beds 2 liters each with the water left in the tank?";
+const auto plan = harness->ask<WateringPlan>(*conversation, request);
 if (!plan) {
     std::cerr << plan.error().message << '\n';
     return 1;
 }
-if (!plan->value.enough_water) {
-    std::cout << "Low water. You need " << plan->value.liters_needed << " liters in total.";
+
+const WateringPlan& watering = plan->value;
+if (!watering.enough_water) {
+    std::cout << "Low water. You need " << watering.liters_needed
+              << " liters in total.\n";
 }
 ```
 
@@ -92,16 +98,23 @@ Keep your UI responsive while you wait for the model. Start the request with
 each new piece of text.
 
 ```cpp
-auto turn = harness->send(*conversation, "How much water should I add?", {
-    .on_text_delta = [](std::string_view text) { std::cout << text; },
-});
+harnesscpp::TurnCallbacks callbacks;
+callbacks.on_text_delta = [](std::string_view text) {
+    std::cout << text << std::flush;
+};
+
+const std::string follow_up = "How much water should I add?";
+auto turn = harness->send(*conversation, follow_up, std::move(callbacks));
 if (!turn) {
     std::cerr << turn.error().message << '\n';
     return 1;
 }
 
+harnesscpp::UpdateOptions options;
+options.time_budget = std::chrono::milliseconds{2};
+
 // Inside your frame loop
-harness->update({.time_budget = std::chrono::milliseconds{2}});
+harness->update(options);
 ```
 
 Tools and callbacks run on the thread where you call `update()`. Keep your
@@ -159,35 +172,44 @@ Here is the complete [quickstart.cpp](examples/quickstart.cpp).
 #include <string>
 #include <utility>
 
-// Any annotated function can be a tool. Reflection generates its JSON schema,
-// argument decoder, and result encoder from the signature.
-[[= schemacpp::tool{"Get the current weather in a city"}]] std::string
-    weather(std::string city) {
+// Replace this fixed reading with a call to your weather service.
+[[= schemacpp::tool{"Get the weather"}]] std::string weather(std::string city) {
   return city + ": 18C and sunny";
 }
 
 int main() {
   harnesscpp::ToolRegistry tools;
-  if (auto added = tools.add<^^weather>(); !added) {
+  const auto added = tools.add<^^weather>();
+  if (!added) {
     std::cerr << added.error().message << '\n';
     return 1;
   }
 
   // A local Ollama server: `ollama pull qwen2.5:7b`.
-  auto harness = harnesscpp::Harness::create(
-      {.base_url = "http://127.0.0.1:11434/v1",
-       .model = "qwen2.5:7b",
-       .dialect = harnesscpp::ProviderDialect::openai_compatible},
-      std::move(tools));
-  auto conversation = harnesscpp::Conversation::create();
-  if (!harness || !conversation) {
-    std::cerr << (harness ? conversation.error() : harness.error()).message << '\n';
+  harnesscpp::Config config{
+      .base_url = "http://127.0.0.1:11434/v1",
+      .model = "qwen2.5:7b",
+      .dialect = harnesscpp::ProviderDialect::openai_compatible,
+  };
+  auto harness = harnesscpp::Harness::create(config, std::move(tools));
+  if (!harness) {
+    std::cerr << harness.error().message << '\n';
     return 1;
   }
 
-  auto reply =
-      harness->send_and_wait(*conversation, "Do I need an umbrella in Oslo today?");
-  std::cout << (reply ? reply->text : reply.error().message) << '\n';
+  auto conversation = harnesscpp::Conversation::create();
+  if (!conversation) {
+    std::cerr << conversation.error().message << '\n';
+    return 1;
+  }
+
+  const std::string question = "Do I need an umbrella in Oslo today?";
+  const auto reply = harness->send_and_wait(*conversation, question);
+  if (!reply) {
+    std::cerr << reply.error().message << '\n';
+    return 1;
+  }
+  std::cout << reply->text << '\n';
 }
 ```
 

@@ -8,8 +8,7 @@
 #include <string>
 #include <utility>
 
-[[= schemacpp::tool{"Get the current weather in a city"}]] std::string
-    weather(std::string city) {
+[[= schemacpp::tool{"Get the weather"}]] std::string weather(std::string city) {
   return city + ": 18C and sunny";
 }
 
@@ -19,29 +18,64 @@ int main() {
     std::cerr << server.error().message << '\n';
     return 1;
   }
-  // One reply per request: first the model calls the tool, then it answers.
-  server->enqueue(
-      {.body_chunks = {harnesscpp::testing::anthropic_tool_stream(
-           {{.id = "call-1", .name = "weather", .arguments = R"({"city":"Oslo"})"}})}});
-  server->enqueue({.body_chunks = {harnesscpp::testing::anthropic_text_stream(
-                       "No umbrella needed.")}});
+
+  // First the model asks for a weather reading.
+  const std::string arguments = R"({"city":"Oslo"})";
+  const harnesscpp::testing::ToolUseBlock call{
+      .id = "call-1",
+      .name = "weather",
+      .arguments = arguments,
+  };
+  const auto tool_stream = harnesscpp::testing::anthropic_tool_stream({call});
+  harnesscpp::testing::ScriptedResponse first_reply;
+  first_reply.body_chunks.push_back(tool_stream);
+  server->enqueue(std::move(first_reply));
+
+  // After receiving the tool result, the model answers the question.
+  const std::string expected = "No umbrella needed.";
+  const auto text_stream = harnesscpp::testing::anthropic_text_stream(expected);
+  harnesscpp::testing::ScriptedResponse final_reply;
+  final_reply.body_chunks.push_back(text_stream);
+  server->enqueue(std::move(final_reply));
 
   harnesscpp::ToolRegistry tools;
   const auto added = tools.add<^^weather>();
-  auto harness = harnesscpp::Harness::create(
-      {.base_url = server->url(), .api_key = "test-key", .model = "test-model"},
-      std::move(tools));
-  auto conversation = harnesscpp::Conversation::create();
-  if (!added || !harness || !conversation) {
-    std::cerr << "setup failed\n";
+  if (!added) {
+    std::cerr << added.error().message << '\n';
     return 1;
   }
 
-  const auto reply = harness->send_and_wait(*conversation, "Umbrella today?");
+  harnesscpp::Config config{
+      .base_url = server->url(),
+      .api_key = "test-key",
+      .model = "test-model",
+  };
+  auto harness = harnesscpp::Harness::create(config, std::move(tools));
+  if (!harness) {
+    std::cerr << harness.error().message << '\n';
+    return 1;
+  }
+
+  auto conversation = harnesscpp::Conversation::create();
+  if (!conversation) {
+    std::cerr << conversation.error().message << '\n';
+    return 1;
+  }
+
+  const std::string question = "Umbrella today?";
+  const auto reply = harness->send_and_wait(*conversation, question);
+  if (!reply) {
+    std::cerr << reply.error().message << '\n';
+    return 1;
+  }
+
   const auto requests = server->requests();
-  const bool passed = reply && reply->text == "No umbrella needed." &&
-                      reply->tool_call_count == 1 && requests.size() == 2 &&
-                      requests[1].body.contains("Oslo: 18C and sunny");
-  std::cout << (passed ? "passed" : "failed") << '\n';
-  return passed ? 0 : 1;
+  const bool called_once = reply->tool_call_count == 1;
+  const bool sent_result =
+      requests.size() == 2 && requests[1].body.contains("Oslo: 18C and sunny");
+  if (!called_once || !sent_result || reply->text != expected) {
+    std::cerr << "failed\n";
+    return 1;
+  }
+  std::cout << "passed\n";
 }

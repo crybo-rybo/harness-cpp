@@ -42,8 +42,8 @@ harnesscpp::Config chat(std::string url, std::string model, std::string key = {}
             .dialect = harnesscpp::ProviderDialect::openai_compatible};
 }
 
-auto harness = harnesscpp::Harness::create(
-    chat("http://127.0.0.1:11434/v1", "qwen2.5:7b"));
+auto config = chat("http://127.0.0.1:11434/v1", "qwen2.5:7b");
+auto harness = harnesscpp::Harness::create(config);
 ```
 
 For authenticated endpoints, pass the API key as the third argument to `chat`.

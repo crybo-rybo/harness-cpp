@@ -63,12 +63,29 @@ Annotate a function with `schemacpp::tool` and register it:
 [[= schemacpp::tool{"Get the current weather in a city"}]]
 std::string weather(std::string city);
 
-tools.add<^^weather>();          // one function
-tools.add<^^weather_tools>();    // every annotated function in a namespace
-tools.add(Greenhouse{});         // every annotated member function of an object
-tools.add(shared_greenhouse);    // the same, through a std::shared_ptr you also hold
-tools.add(schemacpp::bind<^^weather>()); // pre-bound schemacpp::BoundTool(s)
-tools.add(std::move(tool_set));  // every tool of a schemacpp::ToolSet, leaving it empty
+harnesscpp::ToolRegistry tools;
+const auto added = tools.add<^^weather>();
+if (!added) {
+  std::cerr << added.error().message << '\n';
+  return 1;
+}
+```
+
+You can also register a namespace, an object or a set of tools. Choose the
+form that matches your input. Each row is an alternative.
+
+| Input | Registration |
+|---|---|
+| All annotated functions in a namespace | `auto added = tools.add<^^weather_tools>();` |
+| An object that the registry will own | `auto added = tools.add(std::move(greenhouse));` |
+| A shared object that you still use | `auto added = tools.add(shared_greenhouse);` |
+| All tools from a `schemacpp::ToolSet` | `auto added = tools.add(std::move(tool_set));` |
+
+If another module binds the function first, move the result into the registry.
+
+```cpp
+auto bound = schemacpp::bind<^^weather>();
+auto added = tools.add(std::move(bound));
 ```
 
 Pre-bound tools and tool sets hold move-only handlers, so pass them as rvalues.
@@ -123,8 +140,15 @@ set `.reject_duplicate_keys = true` to check the decoded strings.
 When the name or description is only known at run time, register a callable:
 
 ```cpp
-tools.add<WaterArguments>({.name = "water", .description = "Water one bed"},
-                          [&](WaterArguments arguments) { return pour(arguments); });
+harnesscpp::ToolMetadata metadata{
+    .name = "water",
+    .description = "Water one bed",
+};
+auto handler = [&](WaterArguments arguments) {
+  return pour(arguments);
+};
+
+auto added = tools.add<WaterArguments>(metadata, handler);
 ```
 
 `add_dynamic()` takes a hand-written JSON schema and a JSON handler, for tools
@@ -151,14 +175,18 @@ return schemacpp::fail("only 5 liters are left");
 To decide before a tool runs, use `on_tool_request`:
 
 ```cpp
-auto turn = harness.send(conversation, text, {
-    .on_tool_request = [&](const harnesscpp::ToolRequest& request)
-        -> std::optional<harnesscpp::ToolRejection> {
-      if (request.context.tool_name == "water" && !user_confirmed)
-        return harnesscpp::ToolRejection{.model_message = "the user has not confirmed"};
-      return std::nullopt; // run it
-    },
-});
+harnesscpp::TurnCallbacks callbacks;
+callbacks.on_tool_request = [&](const harnesscpp::ToolRequest& request)
+    -> std::optional<harnesscpp::ToolRejection> {
+  if (request.context.tool_name == "water" && !user_confirmed) {
+    harnesscpp::ToolRejection rejection;
+    rejection.model_message = "the user has not confirmed";
+    return rejection;
+  }
+  return std::nullopt;
+};
+
+auto turn = harness.send(conversation, text, std::move(callbacks));
 ```
 
 `Config::max_tool_calls_per_turn` limits the calls in one turn, and
@@ -176,9 +204,15 @@ struct Verdict {
   [[= schemacpp::description{"One sentence explaining why"}]] std::string reason{};
 };
 
-auto answer = harness.ask<Verdict>(conversation, "Is the moon made of cheese?");
-if (answer)
-  std::cout << answer->value.reason << '\n';
+const std::string question = "Is the moon made of cheese?";
+const auto answer = harness.ask<Verdict>(conversation, question);
+if (!answer) {
+  std::cerr << answer.error().message << '\n';
+  return 1;
+}
+
+const Verdict& verdict = answer->value;
+std::cout << verdict.reason << '\n';
 ```
 
 The model can still call your tools first. A reply of the wrong shape goes back to
@@ -196,8 +230,10 @@ struct Comparison {
   Verdict second;
 };
 
-auto result = harness.ask<Comparison, schemacpp::SchemaMode::compact>(
-    conversation, "Check both claims.");
+const std::string claims =
+    "Check both claims. The moon is made of cheese. Mars has two moons.";
+const auto result = harness.ask<Comparison, schemacpp::SchemaMode::compact>(
+    conversation, claims);
 ```
 
 ## Run in a main loop
@@ -206,17 +242,32 @@ auto result = harness.ask<Comparison, schemacpp::SchemaMode::compact>(
 `send()`, which returns at once, and call `update()` every frame:
 
 ```cpp
-auto turn = harness.send(conversation, "How is the player doing?", {
-    .on_text_delta = [](std::string_view text) { std::cout << text; },
-    .on_finished = [](harnesscpp::Result<harnesscpp::Completion> done) { /* once */ },
-});
+harnesscpp::TurnCallbacks callbacks;
+callbacks.on_text_delta = [](std::string_view text) {
+  std::cout << text << std::flush;
+};
+callbacks.on_finished = [](harnesscpp::Result<harnesscpp::Completion> done) {
+  if (!done) {
+    std::cerr << done.error().message << '\n';
+  }
+};
 
-// each frame
-harness.update({.time_budget = std::chrono::milliseconds{2}});
+const std::string question = "How is the player doing?";
+auto turn = harness.send(conversation, question, std::move(callbacks));
+if (!turn) {
+  std::cerr << turn.error().message << '\n';
+  return 1;
+}
+
+harnesscpp::UpdateOptions options;
+options.time_budget = std::chrono::milliseconds{2};
+
+// Each frame
+harness.update(options);
 ```
 
-Tools and callbacks run inside `update()`, on the thread that calls it, so they
-need no locks. The time budget cannot interrupt a tool that is already running.
+Tools and callbacks run on the thread that calls `update()`.
+The time budget cannot interrupt a tool that is already running.
 
 | To | Do |
 |---|---|
@@ -236,8 +287,11 @@ reports through `on_finished`.
 
 ```cpp
 if (!reply) {
-  std::cerr << reply.error().message << '\n';
-  if (reply.error().category == harnesscpp::ErrorCategory::rate_limit) { /* ... */ }
+  const auto& error = reply.error();
+  std::cerr << error.message << '\n';
+  if (error.category == harnesscpp::ErrorCategory::rate_limit) {
+    // Let the user know when to retry.
+  }
 }
 ```
 
@@ -259,10 +313,16 @@ A successful reply can still be cut short by the token limit. Check for
 ## Save a conversation
 
 ```cpp
-auto saved = conversation.to_json();
-if (saved) {
-  auto restored = harnesscpp::Conversation::from_json(*saved);
-  if (!restored) std::cerr << restored.error().message << '\n';
+const auto saved = conversation.to_json();
+if (!saved) {
+  std::cerr << saved.error().message << '\n';
+  return 1;
+}
+
+auto restored = harnesscpp::Conversation::from_json(*saved);
+if (!restored) {
+  std::cerr << restored.error().message << '\n';
+  return 1;
 }
 ```
 
@@ -288,11 +348,19 @@ if (!server) {
   std::cerr << server.error().message << '\n';
   return 1;
 }
-server->enqueue(
-    {.body_chunks = {harnesscpp::testing::anthropic_text_stream("No umbrella needed.")}});
 
-auto harness = harnesscpp::Harness::create(
-    {.base_url = server->url(), .api_key = "test-key", .model = "test-model"});
+const std::string text = "No umbrella needed.";
+const auto stream = harnesscpp::testing::anthropic_text_stream(text);
+harnesscpp::testing::ScriptedResponse response;
+response.body_chunks.push_back(stream);
+server->enqueue(std::move(response));
+
+harnesscpp::Config config{
+    .base_url = server->url(),
+    .api_key = "test-key",
+    .model = "test-model",
+};
+auto harness = harnesscpp::Harness::create(config);
 ```
 
 `server->requests()` returns what harnesscpp sent.
