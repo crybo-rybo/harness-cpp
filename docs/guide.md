@@ -7,6 +7,7 @@ The headers under
 - [How it fits together](#how-it-fits-together)
 - [Choose a model](#choose-a-model)
 - [Declare tools](#declare-tools)
+- [Process JSON records and receive bytes](#process-json-records-and-receive-bytes)
 - [Refuse or limit tool calls](#refuse-or-limit-tool-calls)
 - [Get a typed answer](#get-a-typed-answer)
 - [Run in a main loop](#run-in-a-main-loop)
@@ -162,6 +163,46 @@ Use `schemacpp::SchemaMode::compact` as the second template argument to
 `add<^^function, compact>()` or `add<Args, compact>(metadata, handler)`,
 or use `add<compact>(toolbox)` after `using schemacpp::SchemaMode::compact;`.
 The decoder and handler stay the same.
+
+## Process JSON records and receive bytes
+
+Try [typed_payloads.cpp](../examples/typed_payloads.cpp) from a checkout with
+GCC 16.2+ and Ninja. The example runs on loopback without a model or API key.
+
+```sh
+cmake -S . -B build/demo -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" \
+  -DHARNESSCPP_BUILD_TESTS=OFF
+cmake --build build/demo --target harnesscpp_typed_payloads_example
+./build/demo/examples/harnesscpp_typed_payloads_example
+```
+
+The tool counts records and passes the caller's metadata through. Use a
+reflected struct for the fields you know. Inside it, `JsonObject` and
+`JsonArray` let the contents vary. Use `schemacpp::Json` if a value can
+also be a scalar or `null`.
+
+```cpp
+struct Batch {
+  schemacpp::JsonObject metadata;
+  schemacpp::JsonArray records;
+};
+```
+
+1. Register `summarize` and print `tools.to_json()`. Both members are required
+   because they have no initializers. Omitting one reports `missing_member`.
+2. The first scripted call sends `"records":{}`. It fails with `wrong_type`
+   at `$.records` before the tool runs. The model receives
+   `$.records must be an array`.
+3. The next call sends `"records":[{"id":1},{"id":2}]`. The tool returns a
+   count of two and the metadata. The final `respond` call sends
+   `{"count":2,"code":"T0s="}`. `ask<Receipt>()` returns the count and the
+   bytes of `OK` in a `std::vector<std::byte>`.
+
+The example imports `schemacpp::annotations` only inside its `batches`
+namespace. The qualified `schemacpp::tool` spelling above works too.
+Direct decoding preserves raw JSON spelling by default. harnesscpp delivers
+canonical arguments. See [raw JSON and byte fields](schemacpp.md#choose-a-json-field)
+for the difference, decoded-size checks and encoded byte budgets.
 
 ## Refuse or limit tool calls
 

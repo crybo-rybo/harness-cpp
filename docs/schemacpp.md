@@ -28,6 +28,80 @@ local JSON Schema references, use
 `tools.add<schemacpp::SchemaMode::compact>(std::move(box))` to share repeated
 definitions. See the [tool guide](guide.md#declare-tools) for details.
 
+## Choose a JSON field
+
+Keep the top-level tool arguments and typed answer as objects. Choose the
+type of each member by what the application needs to know.
+
+| Member type | What the decoder checks |
+|---|---|
+| Reflected struct | Named members, their types and any constraints |
+| `schemacpp::JsonObject` | An object with arbitrary members |
+| `schemacpp::JsonArray` | An array with arbitrary elements |
+| `schemacpp::Json` | Any JSON value, including scalars and `null` |
+
+Leave off the member initializer to require a field. For example,
+`schemacpp::JsonArray records;` requires an array. With
+`schemacpp::JsonArray records{};`, omission gives an empty array. Passing
+`null` or an object produces `wrong_type` at `$.records` in either case.
+Assigning text to a wrapper does no validation. Use `schemacpp::encode_checked`
+to get structured issues for a hand-built value.
+
+Direct `schemacpp::decode` preserves each raw value's source text without
+surrounding whitespace. Set `.canonicalize_json = true` in the decode options
+to sort keys and normalize whitespace, escapes and numbers. For example,
+`{ "z": 2.50, "a": 1 }` becomes `{"a":1,"z":2.5}`. Normalization can lose
+digits in high-precision numbers. harnesscpp rejects duplicate keys anywhere
+in live calls before normalization. Tool callbacks and typed answers receive
+canonical JSON. Version-1 history restore keeps the last value of a repeated
+key for compatibility.
+
+## Send bytes as Base64
+
+Use an owning `std::vector<std::byte>` for a reflected input, result or reply.
+The JSON value is a standard padded RFC 4648 Base64 string. The two bytes
+of `Hi` become `"SGk="`. A non-string reports `wrong_type`. Invalid characters,
+bad padding and nonzero pad bits report `violated_constraint`.
+
+The schema describes a string with `"contentEncoding":"base64"`. You can add
+`contentMediaType` to describe the format and use `check` to limit the
+decoded byte count.
+
+```cpp
+schemacpp::Status small_image(const std::vector<std::byte>& bytes) {
+  if (bytes.size() > 4096) {
+    return schemacpp::fail("must decode to at most 4096 bytes");
+  }
+  return {};
+}
+
+struct Attachment {
+  [[= schemacpp::keyword_string{"contentMediaType", "image/png"},
+    = schemacpp::check<&small_image>]]
+  std::vector<std::byte> data;
+};
+```
+
+The media type is schema metadata. It neither verifies a PNG nor enables a
+provider's native image input. Check which schema keywords your provider
+accepts. The standard schema remains the default.
+
+For encoding only, `std::span<const std::byte>` and `std::span<std::byte>`
+borrow existing bytes. C++23 code can include `<schemacpp/json.hpp>` and
+link only `schemacpp::json`. `schemacpp::encode_base64(bytes)` returns a
+string and `schemacpp::decode_base64(text)` returns an optional byte vector.
+Invalid input gives `std::nullopt`. An empty string decodes to an empty vector.
+
+Budget four Base64 characters per group of up to three bytes, plus JSON
+quotes, keys and punctuation. For example, `{"data":"SGk="}` takes 15 bytes.
+The limits `config.limits.max_tool_arguments_bytes` and
+`config.limits.max_tool_result_bytes` count serialized JSON. The application
+check runs after decoding. Keep wire limits in place and send prompts as
+UTF-8 text.
+
+Run the [offline batch example](guide.md#process-json-records-and-receive-bytes)
+to see a rejected input, the corrected call and a typed receipt.
+
 ## Integration details
 
 | Feature | How harnesscpp uses it |

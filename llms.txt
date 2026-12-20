@@ -14,7 +14,7 @@ Each link is relative to this checkout.
 - [Provider configuration](docs/providers.md): dialects, URLs and required capabilities.
 - [Architecture](docs/architecture.md): call update() on the host thread after asynchronous send().
 - [Cookbook](docs/cookbook.md): build examples and inspect schemas offline.
-- [schemacpp integration](docs/schemacpp.md): dependency setup and schema options.
+- [schemacpp integration](docs/schemacpp.md): dependency setup, raw JSON fields, Base64 byte limits and schema options.
 
 ## Compiled examples
 
@@ -23,6 +23,7 @@ Each link is relative to this checkout.
 - [Structured output](examples/typed_answer.cpp): ask<T> and result handling.
 - [Streaming](examples/main_loop.cpp): send, callbacks and update.
 - [Offline testing](examples/testing_scripted.cpp): link harnesscpp::testing for scripted HTTP.
+- [Offline batch and receipt](examples/typed_payloads.cpp): JsonObject, JsonArray, a corrected tool call and a typed Base64 reply.
 
 ## Reference
 
