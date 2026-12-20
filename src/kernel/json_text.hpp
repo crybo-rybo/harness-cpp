@@ -40,22 +40,12 @@ parse_json_object(std::string_view text, ErrorCategory category,
                   std::string_view failure_message,
                   schemacpp::JsonParseOptions options = {});
 
-// Rewrites JSON text in canonical form, as schemacpp::JsonView::to_json() writes
-// it: object keys in lexical order, no insignificant whitespace, and the
-// canonical spelling of every number and string escape.
-[[nodiscard]] Result<schemacpp::Json>
-canonicalize_json(const schemacpp::Json& json, ErrorCategory category,
-                  std::string_view failure_message);
-
+// Requires an object and rewrites it with schemacpp::JsonView::to_json().
 [[nodiscard]] Result<schemacpp::Json>
 canonicalize_json_object(const schemacpp::Json& json, ErrorCategory category,
                          std::string_view failure_message);
 
 // `{"error":<message>}`, with the message quoted by schemacpp::escape_json_string.
 [[nodiscard]] schemacpp::Json make_json_error_object(std::string_view message);
-
-// A double spelled as the canonical writer spells it; see
-// schemacpp::format_json_number. A non-finite value is written as null.
-[[nodiscard]] schemacpp::Json canonical_json_number(double value);
 
 } // namespace scry::detail

@@ -168,15 +168,14 @@ transport_request(const Config& config, std::string url,
   return {};
 }
 
-// Writes a request body. Sampling numbers reach the body as canonical_json_number
-// text, because the codec spells a double in std::to_chars' shortest form and the
-// body is not canonicalized afterwards. A failure is a spliced payload that is not
-// JSON, reported with its path.
+// Keep embedded schemas and tool inputs byte for byte. Typed sampling values
+// use the codec's default canonical number spelling.
 template <typename Body>
 [[nodiscard]] Result<std::string> encode_request_body(const Body& body,
                                                       const std::string_view dialect) {
   std::string text;
-  const auto encoded = schemacpp::encode_verbatim_into(body, text);
+  const auto encoded =
+      schemacpp::encode_into(body, text, {.json = schemacpp::JsonSpelling::verbatim});
   if (!encoded) {
     return err(
         ErrorCategory::invalid_config,

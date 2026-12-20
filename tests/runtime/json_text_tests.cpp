@@ -52,8 +52,6 @@ TEST_CASE("the JSON text helpers give the core's verdict under the caller's "
     REQUIRE(validated_object.has_value() == object);
     const auto parsed = scry::detail::parse_json_object(input, category, failure);
     REQUIRE(parsed.has_value() == object);
-    const auto canonical = scry::detail::canonicalize_json(text, category, failure);
-    REQUIRE(canonical.has_value() == valid);
     const auto canonical_object =
         scry::detail::canonicalize_json_object(text, category, failure);
     REQUIRE(canonical_object.has_value() == object);
@@ -61,16 +59,11 @@ TEST_CASE("the JSON text helpers give the core's verdict under the caller's "
     std::string message{failure};
     if (!valid) {
       message.append(": ").append(view.error().message);
-    }
-    if (valid) {
-      CHECK(canonical->text == view->to_json().text);
-    } else {
       check_rejection(validated.error(), message);
-      check_rejection(canonical.error(), message);
     }
     if (object) {
-      CHECK(canonical_object->text == canonical->text);
-      CHECK(parsed->to_json().text == canonical->text);
+      CHECK(canonical_object->text == view->to_json().text);
+      CHECK(parsed->to_json().text == canonical_object->text);
     } else {
       check_rejection(parsed.error(), message);
       check_rejection(validated_object.error(), message);

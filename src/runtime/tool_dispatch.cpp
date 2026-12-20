@@ -4,6 +4,7 @@
 #include "kernel/json_text.hpp"
 
 #include <algorithm>
+#include <schemacpp/codec.hpp>
 #include <schemacpp/error.hpp>
 #include <string>
 #include <string_view>
@@ -26,12 +27,11 @@ successful_result(const ToolCallBlock& call, const schemacpp::Json& value,
   if (value.text.size() > max_result_bytes) {
     return std::unexpected(oversized_result());
   }
-  // The model cannot repair the host's JSON, so it gets a fixed text without the
-  // position that the error's own message carries.
-  constexpr std::string_view invalid_result = "tool handler returned invalid JSON";
-  auto canonical = canonicalize_json(value, ErrorCategory::tool, invalid_result);
+  auto canonical =
+      schemacpp::decode<schemacpp::Json>(value, {.canonicalize_json = true});
   if (!canonical) {
-    return error_result(call, invalid_result, max_result_bytes);
+    // Keep host JSON and parser diagnostics out of the model's reply.
+    return error_result(call, "tool handler returned invalid JSON", max_result_bytes);
   }
   if (canonical->text.size() > max_result_bytes) {
     return std::unexpected(oversized_result());

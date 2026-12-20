@@ -324,6 +324,21 @@ struct EmbeddedCase {
 
 } // namespace
 
+TEST_CASE(
+    "request encoders preserve embedded JSON and spell sampling numbers canonically") {
+  constexpr std::string_view schema = R"({ "z": 1.00, "a": true })";
+  auto request = request_embedding(Embedded::schema, schema);
+  request.sampling.temperature = 1e-7;
+  request.sampling.top_p = 1e-5;
+  for (const auto& config : {anthropic_config(), openai_config()}) {
+    INFO(config.model);
+    const auto body = encoded_body(config, request);
+    CHECK(body.contains(schema));
+    CHECK(body.contains(R"("temperature":1E-7)"));
+    CHECK(body.contains(R"("top_p":1E-5)"));
+  }
+}
+
 // The encoders are the last check in front of the wire for a ModelRequest
 // assembled by hand, so the splice is preceded by a validation of every byte of
 // each embedded payload, not a look at its first and last characters.

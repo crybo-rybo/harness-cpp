@@ -72,8 +72,8 @@ struct[[= schemacpp::skip_null]] OpenAiBody {
   // "required" makes the model call one of the offered tools on a typed turn;
   // "none" disables further calls once an untyped turn spends its call budget.
   std::optional<std::string_view> tool_choice;
-  std::optional<schemacpp::Json> temperature;
-  std::optional<schemacpp::Json> top_p;
+  std::optional<double> temperature;
+  std::optional<double> top_p;
   std::optional<std::uint32_t> max_tokens;
   std::optional<std::uint32_t> seed;
   std::optional<std::string_view> reasoning_effort;
@@ -269,8 +269,8 @@ using JoinedText = std::deque<std::string>;
             .tools = std::move(tools),
             .tool_choice = resolve_tool_choice<std::string_view>(has_tools, request,
                                                                  "required", "none"),
-            .temperature = sampling.temperature.transform(canonical_json_number),
-            .top_p = sampling.top_p.transform(canonical_json_number),
+            .temperature = sampling.temperature,
+            .top_p = sampling.top_p,
             .max_tokens = sampling.max_tokens,
             .seed = sampling.seed,
             .reasoning_effort = config.reasoning_mode == ReasoningMode::disabled

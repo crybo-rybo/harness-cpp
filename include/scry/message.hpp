@@ -62,10 +62,10 @@ using ContentBlock = std::variant<TextBlock, ToolCallBlock, ToolResultBlock>;
 /// schemacpp::encode() and read it back with schemacpp::decode(). That
 /// encoding is the per-message shape of the Conversation::to_json() document, with
 /// `arguments` and `result` spliced as JSON values rather than quoted. Every member
-/// has an initializer, so decode() reads an absent member as its initial value;
-/// Conversation::from_json() also requires every member, checks the role and
-/// block rules the codec does not express, and canonicalizes `arguments` and
-/// `result`.
+/// has an initializer, so decode() uses it for absent members by default.
+/// Conversation::from_json() enables `require_all_members` and `canonicalize_json`
+/// to require explicit fields and normalize `arguments` and `result`. Scry then
+/// checks role and block rules.
 struct Message {
   /// Author of this message.
   Role role{Role::user};

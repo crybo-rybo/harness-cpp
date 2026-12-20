@@ -30,7 +30,7 @@ before anything its tools and callbacks refer to.
 
 `scry::` is the conversation with the model. `schemacpp::` is C++ types as JSON:
 the annotations, and what a tool returns. `<scry/scry.hpp>` includes both. The
-[schemacpp guide](https://github.com/crybo-rybo/schemacpp/blob/v0.9.0/docs/guide.md)
+[schemacpp guide](https://github.com/crybo-rybo/schemacpp/blob/v0.10.0/docs/guide.md)
 lists every supported type and annotation.
 
 ## Choose a model
