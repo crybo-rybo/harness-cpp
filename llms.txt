@@ -9,7 +9,7 @@ Each link is relative to this checkout.
 
 ## Integration
 
-- [Install and quickstart](README.md): CMake FetchContent and a complete Ollama program.
+- [Install and quickstart](README.md): CMake FetchContent and instructions for running the Ollama example.
 - [Task guide](docs/guide.md): registration, typed answers, tool policy, errors and persistence.
 - [Provider configuration](docs/providers.md): dialects, URLs and required capabilities.
 - [Architecture](docs/architecture.md): call update() on the host thread after asynchronous send().

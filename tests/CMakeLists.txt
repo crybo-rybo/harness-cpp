@@ -81,13 +81,12 @@ target_link_libraries(
 )
 add_test(NAME public-api-contract COMMAND harnesscpp_public_api_contract)
 
-# The README's code block must match examples/quickstart.cpp, which CI compiles.
+# The README quickstart links to the standalone example that CI compiles.
 add_test(
   NAME readme-quickstart
   COMMAND
     "${CMAKE_COMMAND}"
     "-DREADME=${PROJECT_SOURCE_DIR}/README.md"
-    "-DEXAMPLE=${PROJECT_SOURCE_DIR}/examples/quickstart.cpp"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/readme_quickstart.cmake"
 )
 
