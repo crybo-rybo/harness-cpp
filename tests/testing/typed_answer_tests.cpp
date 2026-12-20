@@ -35,6 +35,12 @@ struct Comparison {
   Verdict second;
 };
 
+struct Batch {
+  schemacpp::JsonObject metadata;
+  schemacpp::JsonArray records;
+  schemacpp::Json extra;
+};
+
 struct LookupArguments {
   std::string topic{};
 };
@@ -146,6 +152,107 @@ TEST_CASE(
   CHECK(contains(format.schema.text, "$defs"));
   CHECK(contains(server.requests().front().body, format.schema.text));
   CHECK_FALSE(contains(harnesscpp::response_format<Comparison>().schema.text, "$defs"));
+}
+
+TEST_CASE("reflected tool calls and ask use canonical raw fields after a correction") {
+  constexpr auto input =
+      R"({"metadata":{ "z":1, "a":{} },"records":[ { "n":2.50 } ],"extra":null})";
+  const auto source = schemacpp::decode<Batch>(input);
+  REQUIRE(source);
+  CHECK(source->metadata.text == R"({ "z":1, "a":{} })");
+  CHECK(source->records.text == R"([ { "n":2.50 } ])");
+  const auto canonical = schemacpp::decode<Batch>(input, {.canonicalize_json = true});
+  REQUIRE(canonical);
+  CHECK(canonical->metadata.text == R"({"a":{},"z":1})");
+  CHECK(canonical->records.text == R"([{"n":2.5}])");
+
+  auto server = start_server();
+  server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
+      {{.id = "a", .name = "echo", .arguments = input}})));
+  server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
+      {respond("b", R"({"metadata":null,"records":[],"extra":0})")})));
+  server.enqueue(scripted_response(
+      harnesscpp::testing::anthropic_tool_stream({respond("c", input)})));
+  auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
+  std::optional<Batch> received;
+  REQUIRE(harness.tools().add<Batch>({.name = "echo"}, [&](Batch batch) {
+    received = batch;
+    return batch;
+  }));
+  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto answer = unwrap(harness.ask<Batch>(conversation, "Echo this batch"));
+  REQUIRE(received);
+  for (const auto* batch : {&*received, &answer.value}) {
+    CHECK(batch->metadata.text == canonical->metadata.text);
+    CHECK(batch->records.text == canonical->records.text);
+    CHECK(batch->extra.text == "null");
+  }
+  CHECK(answer.completion.answer_attempt_count == 2);
+  const auto requests = server.requests();
+  REQUIRE(requests.size() == 3);
+  const auto body = schemacpp::JsonView::parse(requests[0].body);
+  REQUIRE(body);
+  for (const auto path : {"/tools/0/input_schema", "/tools/1/input_schema"}) {
+    const auto schema = body->at_pointer(path);
+    REQUIRE(schema);
+    CHECK(schema->source() == harnesscpp::response_format<Batch>().schema.text);
+  }
+  CHECK(requests[1].body.contains(
+      escaped(R"({"extra":null,"metadata":{"a":{},"z":1},"records":[{"n":2.5}]})")));
+  CHECK(requests[2].body.contains("$.metadata must be an object"));
+
+  answer.value.metadata.text = "[]";
+  const auto invalid = schemacpp::encode_checked(answer.value);
+  REQUIRE_FALSE(invalid);
+  REQUIRE(invalid.error().issues.size() == 1);
+  CHECK(invalid.error().issues[0].kind == schemacpp::IssueKind::wrong_type);
+  CHECK(schemacpp::json_pointer(invalid.error().issues[0].path) == "/metadata");
+}
+
+TEST_CASE("send delivers empty raw containers and an unrestricted scalar") {
+  using schemacpp::SchemaMode::compact;
+  constexpr auto empty = R"({"extra":42,"metadata":{},"records":[]})";
+  auto server = start_server();
+  server.enqueue(scripted_response(harnesscpp::testing::openai_tool_stream(
+      {{.id = "tool", .name = "echo", .arguments = empty}})));
+  server.enqueue(scripted_response(
+      harnesscpp::testing::openai_tool_stream({respond("call", empty)})));
+  auto harness = unwrap(harnesscpp::Harness::create(
+      server_config(server, harnesscpp::ProviderDialect::openai_compatible)));
+  REQUIRE(
+      harness.tools().add<Batch, compact>({.name = "echo"}, [](Batch b) { return b; }));
+  auto conversation = unwrap(harnesscpp::Conversation::create());
+  std::optional<harnesscpp::Result<harnesscpp::Answered<Batch>>> finished;
+  auto turn = unwrap(harness.send<Batch, compact>(
+      conversation, "Get a batch",
+      {.on_finished = [&](auto result) { finished = std::move(result); }}));
+  REQUIRE(pump_until(harness, [&] { return turn.finished(); }));
+  REQUIRE(finished);
+  REQUIRE(*finished);
+  CHECK((*finished)->value.metadata.text == "{}");
+  CHECK((*finished)->value.records.text == "[]");
+  CHECK((*finished)->value.extra.text == "42");
+  const auto requests = server.requests();
+  REQUIRE(requests.size() == 2);
+  const auto schema = harnesscpp::response_format<Batch, compact>().schema;
+  CHECK(requests[0].body.contains(R"("parameters":)" + schema.text));
+  CHECK(requests[1].body.contains(R"("content":)" +
+                                  schemacpp::escape_json_string(empty)));
+}
+
+TEST_CASE("a duplicate inside an opaque answer is rejected before normalization") {
+  auto server = start_server();
+  server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream({respond(
+      "call",
+      R"({"metadata":{},"records":[{"private":1,"\u0070rivate":2}],"extra":null})")})));
+  auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
+  auto conversation = unwrap(harnesscpp::Conversation::create());
+  const auto result = harness.ask<Batch>(conversation, "Get a batch");
+  REQUIRE_FALSE(result);
+  CHECK(result.error().category == harnesscpp::ErrorCategory::protocol);
+  CHECK(result.error().message.contains("duplicate object key"));
+  CHECK_FALSE(result.error().message.contains("private"));
+  CHECK(conversation.message_count() == 0);
 }
 
 TEST_CASE("typed answers retain issue details and distinguish truncated reports") {
