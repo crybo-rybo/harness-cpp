@@ -177,7 +177,7 @@ struct[[ = schemacpp::tag{"tool_use"}, = schemacpp::ignore_unknown ]]
     AnthropicToolUseContent {
   std::string id;
   std::string name;
-  schemacpp::Json input;
+  schemacpp::JsonObject input;
 };
 
 struct[[ = schemacpp::tag{"thinking"}, = schemacpp::ignore_unknown ]]
@@ -288,7 +288,7 @@ using AnthropicEvent =
                  AnthropicMessageDelta, AnthropicMessageStop, AnthropicErrorEvent,
                  AnthropicPing>;
 
-using OptionalBlock = Result<std::optional<ContentBlock>>;
+using OptionalBlock = std::optional<ContentBlock>;
 
 [[nodiscard]] OptionalBlock to_content_block(AnthropicTextContent content, bool) {
   return ContentBlock{TextBlock{.text = std::move(content.text)}};
@@ -296,16 +296,13 @@ using OptionalBlock = Result<std::optional<ContentBlock>>;
 
 [[nodiscard]] OptionalBlock to_content_block(AnthropicToolUseContent content,
                                              const bool streaming_start) {
-  // The captured input is the value's source slice without surrounding
-  // whitespace, so an object starts with its brace.
-  if (!content.input.text.starts_with('{')) {
-    return err(ErrorCategory::protocol,
-               "Anthropic tool_use input must be a JSON object");
-  }
+  // Deltas supply the entire input. Only initial message content carries
+  // complete arguments, whose original spelling must reach duplicate detection.
   return ContentBlock{ToolCallBlock{
       .id = std::move(content.id),
       .name = std::move(content.name),
-      .arguments = streaming_start ? schemacpp::Json{} : std::move(content.input),
+      .arguments = {.text = streaming_start ? std::string{}
+                                            : std::move(content.input.text)},
   }};
 }
 
@@ -370,26 +367,23 @@ struct EventContext {
 
 // Appends a decoded block to the response, publishing any text it starts with.
 // A skipped thinking block only counts toward the next block's index.
-[[nodiscard]] Status push_block(AnthropicContent content, const bool streaming_start,
-                                EventContext& context) {
-  return std::visit(
-             [streaming_start](auto& value) {
-               return to_content_block(std::move(value), streaming_start);
-             },
-             content)
-      .and_then([&](std::optional<ContentBlock> block) -> Status {
-        if (!block) {
-          ++context.decode.skipped_blocks;
-          return {};
-        }
-        if (const auto* text = std::get_if<TextBlock>(&*block);
-            text != nullptr && !text->text.empty()) {
-          context.out.push_back(ProviderTextDelta{.text = text->text});
-        }
-        context.state.response.content.push_back(std::move(*block));
-        context.state.semantic_output_consumed = true;
-        return {};
-      });
+void push_block(AnthropicContent content, const bool streaming_start,
+                EventContext& context) {
+  auto block = std::visit(
+      [streaming_start](auto& value) {
+        return to_content_block(std::move(value), streaming_start);
+      },
+      content);
+  if (!block) {
+    ++context.decode.skipped_blocks;
+    return;
+  }
+  if (const auto* text = std::get_if<TextBlock>(&*block);
+      text != nullptr && !text->text.empty()) {
+    context.out.push_back(ProviderTextDelta{.text = text->text});
+  }
+  context.state.response.content.push_back(std::move(*block));
+  context.state.semantic_output_consumed = true;
 }
 
 void apply_stop_reason(const std::optional<std::string>& reason,
@@ -411,9 +405,7 @@ void apply_stop_reason(const std::optional<std::string>& reason,
   apply_stop_reason(message.stop_reason, context);
   context.decode.message_started = true;
   for (auto& content : message.content) {
-    if (auto status = push_block(std::move(content), false, context); !status) {
-      return status;
-    }
+    push_block(std::move(content), false, context);
   }
   return {};
 }
@@ -430,10 +422,7 @@ void apply_stop_reason(const std::optional<std::string>& reason,
                "Anthropic content blocks did not begin in contiguous order");
   }
   const auto skipped = anthropic_skipped_block(event.content_block);
-  if (auto status = push_block(std::move(event.content_block), true, context);
-      !status) {
-    return status;
-  }
+  push_block(std::move(event.content_block), true, context);
   context.decode.active_content_index = event.index;
   context.decode.active_skipped = skipped;
   return {};

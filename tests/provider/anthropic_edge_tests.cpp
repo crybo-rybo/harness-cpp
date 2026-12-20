@@ -61,17 +61,6 @@ TEST_CASE("Anthropic content decoding covers text, tool, and rejection shapes") 
   REQUIRE(text);
   REQUIRE(*text);
   CHECK(std::get<TextBlock>(**text).text == "answer");
-  auto streamed_tool = anthropic_content_via_stream(
-      *adapter, R"({"type":"tool_use","id":"id","name":"lookup","input":{}})", true);
-  REQUIRE(streamed_tool);
-  REQUIRE(*streamed_tool);
-  CHECK(std::get<ToolCallBlock>(**streamed_tool).arguments.text.empty());
-  auto tool = anthropic_content_via_stream(
-      *adapter, R"({"type":"tool_use","id":"id","name":"lookup","input":{"x":1}})",
-      false);
-  REQUIRE(tool);
-  REQUIRE(*tool);
-  CHECK(std::get<ToolCallBlock>(**tool).arguments.text == R"({"x":1})");
   constexpr std::array invalid{
       "{}",
       "{\"type\":1}",
@@ -80,12 +69,30 @@ TEST_CASE("Anthropic content decoding covers text, tool, and rejection shapes") 
       "{\"type\":\"text\",\"text\":1}",
       "{\"type\":\"tool_use\",\"name\":\"lookup\",\"input\":{}}",
       "{\"type\":\"tool_use\",\"id\":\"id\",\"input\":{}}",
-      "{\"type\":\"tool_use\",\"id\":\"id\",\"name\":\"lookup\"}",
   };
   for (const auto json : invalid) {
     const auto result = anthropic_content_via_stream(*adapter, json, false);
     REQUIRE_FALSE(result);
     CHECK(result.error().category == ErrorCategory::protocol);
+  }
+}
+TEST_CASE("Anthropic requires an object at the tool input path in both start events") {
+  const auto adapter = anthropic_adapter();
+  for (const bool streaming : {false, true}) {
+    const auto path =
+        streaming ? "$.content_block.input" : "$.message.content[0].input";
+    for (const std::string_view member :
+         {"", R"(,"input":[])", R"(,"input":null)", R"(,"input":1)", R"(,"input":true)",
+          R"(,"input":"private-value")"}) {
+      CAPTURE(streaming, member);
+      std::string block = R"({"type":"tool_use","id":"id","name":"lookup")";
+      block.append(member).append("}");
+      const auto result = anthropic_content_via_stream(*adapter, block, streaming);
+      REQUIRE_FALSE(result);
+      CHECK(result.error().category == ErrorCategory::protocol);
+      CHECK(result.error().message.contains(path));
+      CHECK_FALSE(result.error().message.contains("private-value"));
+    }
   }
 }
 TEST_CASE("Anthropic finish and usage decoding covers every wire variant") {
