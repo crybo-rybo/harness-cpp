@@ -22,7 +22,7 @@ Local options include Ollama, vLLM and llama.cpp.
 
 [Quickstart](#quickstart-with-ollama) · [Install](#installation) ·
 [Guide](docs/guide.md) · [Cookbook](docs/cookbook.md) ·
-[Providers](docs/providers.md) · [Migrating from Scry](docs/migration.md)
+[Providers](docs/providers.md)
 
 ## Let an LLM use your C++ functions
 

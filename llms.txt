@@ -14,7 +14,7 @@ Each link is relative to this checkout.
 - [Provider configuration](docs/providers.md): dialects, URLs and required capabilities.
 - [Architecture](docs/architecture.md): call update() on the host thread after asynchronous send().
 - [Cookbook](docs/cookbook.md): build examples and inspect schemas offline.
-- [Migration](docs/migration.md): replace Scry headers, targets and namespace in 0.13.
+- [schemacpp integration](docs/schemacpp.md): dependency setup and schema options.
 
 ## Compiled examples
 
