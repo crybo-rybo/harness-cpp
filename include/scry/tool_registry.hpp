@@ -159,8 +159,8 @@ public:
   /// The template is unconstrained so that a rejected type fails with a diagnostic
   /// naming the offending member and the reason; scrydantic::ToolArguments
   /// and scrydantic::ToolHandlerFor are the SFINAE-friendly form of the same
-  /// checks. This is scrydantic::bind_handler<Args, ToolCallContext>() under a
-  /// name the host chooses.
+  /// checks. This is scrydantic::make_tool<Args, ToolCallContext>(), registered;
+  /// the output schema it infers is ignored, as for any pre-bound tool.
   /// @tparam Args Complete reflected argument aggregate satisfying
   /// scrydantic::ToolArguments.
   /// @tparam Handler Move-constructible callable, invocable when const, satisfying
@@ -270,8 +270,8 @@ public:
 
   /// Registers one pre-bound Scrydantic tool that takes no call context.
   ///
-  /// Accepts a BoundTool<> moved out of scrydantic::bind() or
-  /// scrydantic::ToolSet<>::release(), or built around
+  /// Accepts a BoundTool<> made by scrydantic::make_tool(), moved out of
+  /// scrydantic::bind() or scrydantic::ToolSet<>::release(), or built around
   /// scrydantic::bind_handler() or a hand-written scrydantic::ToolFunction<>
   /// (including one that takes const scrydantic::JsonView&). Its input_schema
   /// must be a valid JSON object and its handler must be non-empty; any
@@ -423,14 +423,8 @@ Status ToolRegistry::add(ToolMetadata metadata, Handler&& handler,
   if constexpr (!problem.empty()) {
     return {};
   } else {
-    return add(scrydantic::BoundTool<ToolCallContext>{
-        .name = std::move(metadata.name),
-        .description = std::move(metadata.description),
-        .input_schema =
-            scrydantic::Json{.text = std::string{scrydantic::input_schema_v<Args>}},
-        .invoke = scrydantic::bind_handler<Args, ToolCallContext>(
-            std::forward<Handler>(handler), options),
-    });
+    return add(scrydantic::make_tool<Args, ToolCallContext>(
+        metadata.name, metadata.description, std::forward<Handler>(handler), options));
   }
 }
 
