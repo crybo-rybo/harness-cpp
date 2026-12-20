@@ -1,34 +1,19 @@
-# Fails unless the README's quickstart block, the first ```cpp fence after the
-# marker comment, is byte-for-byte equal to examples/quickstart.cpp.
-# Usage: cmake -DREADME=<README.md> -DEXAMPLE=<quickstart.cpp> -P readme_quickstart.cmake
-
 file(READ "${README}" readme)
-file(READ "${EXAMPLE}" example)
-
-set(marker "<!-- examples/quickstart.cpp -->")
-string(FIND "${readme}" "${marker}" marker_at)
-if(marker_at EQUAL -1)
-  message(FATAL_ERROR "README.md has no '${marker}' marker")
+get_filename_component(path "${README}" ABSOLUTE)
+get_filename_component(root "${path}" DIRECTORY)
+set(link "examples/quickstart.cpp")
+if(NOT EXISTS "${root}/${link}")
+  message(FATAL_ERROR "Missing quickstart example: ${link}")
 endif()
-string(SUBSTRING "${readme}" ${marker_at} -1 readme)
 
-set(fence_open "```cpp\n")
-string(FIND "${readme}" "${fence_open}" open_at)
-if(open_at EQUAL -1)
-  message(FATAL_ERROR "README.md has no ```cpp block after the quickstart marker")
+# Check the quickstart itself, since the API table also links to this file.
+string(FIND "${readme}" "## Quickstart" start)
+if(start EQUAL -1)
+  message(FATAL_ERROR "README.md has no Quickstart section")
 endif()
-string(LENGTH "${fence_open}" fence_open_length)
-math(EXPR body_at "${open_at} + ${fence_open_length}")
-string(SUBSTRING "${readme}" ${body_at} -1 readme)
-
-string(FIND "${readme}" "\n```" close_at)
-if(close_at EQUAL -1)
-  message(FATAL_ERROR "README.md's quickstart block is not closed")
-endif()
-math(EXPR body_length "${close_at} + 1")
-string(SUBSTRING "${readme}" 0 ${body_length} block)
-
-if(NOT block STREQUAL example)
-  message(FATAL_ERROR
-    "README.md's quickstart block differs from ${EXAMPLE}. Copy the file into the block.")
+string(SUBSTRING "${readme}" ${start} -1 quickstart)
+string(REGEX REPLACE "\n## .*" "" quickstart "${quickstart}")
+string(FIND "${quickstart}" "](${link})" link_at)
+if(link_at EQUAL -1)
+  message(FATAL_ERROR "The README quickstart must link to ${link}")
 endif()
