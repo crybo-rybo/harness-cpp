@@ -1,0 +1,14 @@
+# Run from the repository root with doxygen docs/Doxyfile.
+PROJECT_NAME           = harnesscpp
+PROJECT_BRIEF          = "C++26 LLM tool calling, structured outputs and streaming"
+OUTPUT_DIRECTORY       = build/api
+INPUT                  = include/harnesscpp
+RECURSIVE              = YES
+FILE_PATTERNS          = *.hpp
+STRIP_FROM_PATH        = include
+STRIP_FROM_INC_PATH    = include
+EXCLUDE_SYMBOLS        = harnesscpp::detail* harnesscpp::testing::stream_frames*
+EXTRACT_ALL            = YES
+GENERATE_LATEX         = NO
+HAVE_DOT               = NO
+QUIET                  = YES
