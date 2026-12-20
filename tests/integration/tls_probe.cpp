@@ -1,6 +1,6 @@
 #include <chrono>
+#include <harnesscpp/harnesscpp.hpp>
 #include <iostream>
-#include <scry/scry.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -9,9 +9,10 @@ using namespace std::chrono_literals;
 
 namespace {
 
-[[nodiscard]] int verify_failure(const scry::Result<scry::Completion>& result,
-                                 const scry::Conversation& conversation) {
-  if (result || result.error().category != scry::ErrorCategory::protocol ||
+[[nodiscard]] int
+verify_failure(const harnesscpp::Result<harnesscpp::Completion>& result,
+               const harnesscpp::Conversation& conversation) {
+  if (result || result.error().category != harnesscpp::ErrorCategory::protocol ||
       result.error().attempt != 1 || !conversation.empty()) {
     std::cerr << "default TLS verification did not reject exactly once\n";
     return 1;
@@ -19,8 +20,9 @@ namespace {
   return 0;
 }
 
-[[nodiscard]] int verify_success(const scry::Result<scry::Completion>& result,
-                                 const scry::Conversation& conversation) {
+[[nodiscard]] int
+verify_success(const harnesscpp::Result<harnesscpp::Completion>& result,
+               const harnesscpp::Conversation& conversation) {
   if (!result || result->text != "TLS mock" || result->attempt_count != 1 ||
       conversation.message_count() != 2) {
     std::cerr << "explicit TLS opt-out did not complete the mock turn\n";
@@ -41,7 +43,7 @@ int main(const int argc, char** argv) {
     return 2;
   }
 
-  auto config = scry::Config{
+  auto config = harnesscpp::Config{
       .base_url = argv[1],
       .api_key = "tls-test-key",
       .model = "tls-test-model",
@@ -56,8 +58,8 @@ int main(const int argc, char** argv) {
   config.timeouts.transfer = 5s;
   config.timeouts.shutdown = 50ms;
 
-  auto harness = scry::Harness::create(std::move(config));
-  auto conversation = scry::Conversation::create();
+  auto harness = harnesscpp::Harness::create(std::move(config));
+  auto conversation = harnesscpp::Conversation::create();
   if (!harness || !conversation) {
     return 2;
   }

@@ -3,10 +3,10 @@
 #include "kernel/transport/transport.hpp"
 
 #include <cstdint>
+#include <harnesscpp/error.hpp>
 #include <optional>
-#include <scry/error.hpp>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 struct CurlRuntimeCapabilities {
   std::uint32_t version_number{};
@@ -60,4 +60,4 @@ private:
   void* multi_{};
 };
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

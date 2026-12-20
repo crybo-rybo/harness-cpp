@@ -10,15 +10,15 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <harnesscpp/events.hpp>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <scry/events.hpp>
 #include <string>
 #include <unordered_map>
 #include <utility>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 template <typename Fn> class ScopeGuard final {
 public:
@@ -158,4 +158,4 @@ private:
   bool updating_{false};
 };
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

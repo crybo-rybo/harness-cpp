@@ -6,18 +6,18 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <harnesscpp/config.hpp>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/turn_id.hpp>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <scry/config.hpp>
-#include <scry/error.hpp>
-#include <scry/turn_id.hpp>
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 enum class MachinePhase : std::uint8_t {
   queued,
@@ -180,4 +180,4 @@ private:
   std::string answer_tool_{};
 };
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

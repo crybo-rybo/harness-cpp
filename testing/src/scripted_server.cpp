@@ -10,15 +10,15 @@
 #include <cstdint>
 #include <deque>
 #include <format>
+#include <harnesscpp/config.hpp>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/testing/scripted_server.hpp>
 #include <memory>
 #include <mutex>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <optional>
 #include <poll.h>
-#include <scry/config.hpp>
-#include <scry/error.hpp>
-#include <scry/testing/scripted_server.hpp>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -28,7 +28,7 @@
 #include <utility>
 #include <vector>
 
-namespace scry::testing {
+namespace harnesscpp::testing {
 namespace {
 
 // How long a blocking step waits before it checks for shutdown or for a client
@@ -456,4 +456,4 @@ std::size_t ScriptedServer::accepted_connections() const {
   return impl_->accepted_connections;
 }
 
-} // namespace scry::testing
+} // namespace harnesscpp::testing

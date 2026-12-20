@@ -1,0 +1,34 @@
+# harnesscpp
+
+> C++26 LLM and agent runtime for Anthropic Messages and OpenAI-compatible Chat Completions. Calls C++ tools, streams text and returns validated structs. Requires a model server for live inference.
+
+Use GCC 16.2+, CMake 3.30+ and libcurl 7.84+ on Linux or macOS.
+Include <harnesscpp/harnesscpp.hpp> and link harnesscpp::harnesscpp.
+Use harnesscpp:: for the runtime and schemacpp:: for annotations.
+Each link is relative to this checkout.
+
+## Integration
+
+- [Install and quickstart](README.md): CMake FetchContent and a complete Ollama program.
+- [Task guide](docs/guide.md): registration, typed answers, tool policy, errors and persistence.
+- [Provider configuration](docs/providers.md): dialects, URLs and required capabilities.
+- [Architecture](docs/architecture.md): call update() on the host thread after asynchronous send().
+- [Cookbook](docs/cookbook.md): build examples and inspect schemas offline.
+- [Migration](docs/migration.md): replace Scry headers, targets and namespace in 0.13.
+
+## Compiled examples
+
+- [Blocking tool loop](examples/quickstart.cpp): ToolRegistry::add and send_and_wait.
+- [Stateful tools](examples/tools.cpp): constrained arguments and refusals.
+- [Structured output](examples/typed_answer.cpp): ask<T> and result handling.
+- [Streaming](examples/main_loop.cpp): send, callbacks and update.
+- [Offline testing](examples/testing_scripted.cpp): link harnesscpp::testing for scripted HTTP.
+
+## Reference
+
+- [Harness](include/harnesscpp/harness.hpp): blocking and asynchronous operations.
+- [Config](include/harnesscpp/config.hpp): defaults, limits and retries.
+- [ToolRegistry](include/harnesscpp/tool_registry.hpp): reflected and dynamic tools.
+- [Callbacks](include/harnesscpp/events.hpp): tool requests, completion and typed answers.
+- [Conversation](include/harnesscpp/conversation.hpp): committed history and JSON restore.
+- [Errors](include/harnesscpp/error.hpp): categories and diagnostics.

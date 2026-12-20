@@ -4,14 +4,14 @@
 
 #include <atomic>
 #include <cstddef>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/turn_id.hpp>
 #include <limits>
 #include <memory>
-#include <scry/error.hpp>
-#include <scry/turn_id.hpp>
 #include <string>
 #include <variant>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 struct SendTurnCommand {
   TurnId turn_id{};
@@ -39,4 +39,4 @@ struct AnswerAcceptedCommand {
 using WorkerCommand = std::variant<SendTurnCommand, CancelTurnCommand,
                                    ToolResultCommand, AnswerAcceptedCommand>;
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

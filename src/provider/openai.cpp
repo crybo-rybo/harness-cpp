@@ -20,7 +20,7 @@
 #include <variant>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -646,4 +646,4 @@ std::unique_ptr<ProviderAdapter> make_openai_adapter() {
   return std::make_unique<OpenAiAdapter>();
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-using namespace scry::test_support;
+using namespace harnesscpp::test_support;
 
 namespace {
 
@@ -40,7 +40,8 @@ TEST_CASE("public async path streams and commits only inside update") {
           .on_text_delta =
               [&streamed](const std::string_view text) { streamed.append(text); },
           .on_finished =
-              [&completed, &callback_thread](scry::Result<scry::Completion> finished) {
+              [&completed,
+               &callback_thread](harnesscpp::Result<harnesscpp::Completion> finished) {
                 REQUIRE(finished);
                 completed = finished->text;
                 callback_thread = std::this_thread::get_id();
@@ -70,7 +71,7 @@ TEST_CASE("accepted failure uses one async error channel and commits nothing") {
 
   auto completion = fixture.harness.send_and_wait(fixture.conversation, "Question");
   REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::network);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::network);
   CHECK(completion.error().turn_id.has_value());
   CHECK(completion.error().attempt == 1);
   CHECK(fixture.conversation.empty());
@@ -80,7 +81,7 @@ TEST_CASE("busy conversations and queued cancellation issue no second transfer")
   auto config = test_config();
   config.limits.max_pending_turns = 2;
   auto fixture = make_harness_fixture(config, {held_response()});
-  auto second_conversation = scry::Conversation::create();
+  auto second_conversation = harnesscpp::Conversation::create();
   REQUIRE(second_conversation);
 
   bool first_completed = false;
@@ -89,7 +90,7 @@ TEST_CASE("busy conversations and queued cancellation issue no second transfer")
       fixture.conversation, "First",
       {
           .on_finished =
-              [&first_completed](scry::Result<scry::Completion> finished) {
+              [&first_completed](harnesscpp::Result<harnesscpp::Completion> finished) {
                 first_completed = finished.has_value();
               },
       });
@@ -97,14 +98,15 @@ TEST_CASE("busy conversations and queued cancellation issue no second transfer")
   REQUIRE(fixture.server.wait_for_request(1));
   auto busy = fixture.harness.send(fixture.conversation, "Duplicate");
   REQUIRE_FALSE(busy);
-  CHECK(busy.error().category == scry::ErrorCategory::busy);
+  CHECK(busy.error().category == harnesscpp::ErrorCategory::busy);
   auto second = fixture.harness.send(
       *second_conversation, "Second",
       {
           .on_finished =
-              [&second_cancelled](scry::Result<scry::Completion> finished) {
-                second_cancelled = !finished && finished.error().category ==
-                                                    scry::ErrorCategory::cancelled;
+              [&second_cancelled](harnesscpp::Result<harnesscpp::Completion> finished) {
+                second_cancelled =
+                    !finished &&
+                    finished.error().category == harnesscpp::ErrorCategory::cancelled;
               },
       });
   REQUIRE(second);
@@ -123,16 +125,16 @@ TEST_CASE("serialized turns begin in FIFO order with one active transfer") {
   config.limits.max_pending_turns = 3;
   auto fixture = make_harness_fixture(
       config, {held_response(), successful_response(), successful_response()});
-  auto second_conversation = scry::Conversation::create();
-  auto third_conversation = scry::Conversation::create();
+  auto second_conversation = harnesscpp::Conversation::create();
+  auto third_conversation = harnesscpp::Conversation::create();
   REQUIRE(second_conversation);
   REQUIRE(third_conversation);
 
   std::size_t completed = 0;
   const auto count_completion = [&completed] {
-    return scry::TurnCallbacks{
+    return harnesscpp::TurnCallbacks{
         .on_finished =
-            [&completed](scry::Result<scry::Completion> finished) {
+            [&completed](harnesscpp::Result<harnesscpp::Completion> finished) {
               completed += static_cast<std::size_t>(finished.has_value());
             },
     };
@@ -163,7 +165,7 @@ TEST_CASE("pending-turn admission limit rejects before acceptance") {
   auto config = test_config();
   config.limits.max_pending_turns = 1;
   auto fixture = make_harness_fixture(config, {held_response()});
-  auto second_conversation = scry::Conversation::create();
+  auto second_conversation = harnesscpp::Conversation::create();
   REQUIRE(second_conversation);
 
   bool completed = false;
@@ -171,7 +173,7 @@ TEST_CASE("pending-turn admission limit rejects before acceptance") {
       fixture.conversation, "First",
       {
           .on_finished =
-              [&completed](scry::Result<scry::Completion> finished) {
+              [&completed](harnesscpp::Result<harnesscpp::Completion> finished) {
                 completed = finished.has_value();
               },
       });
@@ -179,7 +181,7 @@ TEST_CASE("pending-turn admission limit rejects before acceptance") {
   REQUIRE(fixture.server.wait_for_request(1));
   auto rejected = fixture.harness.send(*second_conversation, "Second");
   REQUIRE_FALSE(rejected);
-  CHECK(rejected.error().category == scry::ErrorCategory::resource_limit);
+  CHECK(rejected.error().category == harnesscpp::ErrorCategory::resource_limit);
   fixture.server.release();
   REQUIRE(pump_until(fixture.harness, [&completed] { return completed; }));
 }
@@ -193,7 +195,7 @@ TEST_CASE("dropping a Turn detaches without cancelling its callbacks or commit")
         fixture.conversation, "Detached",
         {
             .on_finished =
-                [&completed](scry::Result<scry::Completion> finished) {
+                [&completed](harnesscpp::Result<harnesscpp::Completion> finished) {
                   completed = finished.has_value();
                 },
         });

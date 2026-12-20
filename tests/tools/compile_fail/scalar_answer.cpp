@@ -1,6 +1,6 @@
-#include <scry/harness.hpp>
+#include <harnesscpp/harness.hpp>
 
-scry::Result<scry::Turn> count(scry::Harness& harness,
-                               scry::Conversation& conversation) {
+harnesscpp::Result<harnesscpp::Turn> count(harnesscpp::Harness& harness,
+                                           harnesscpp::Conversation& conversation) {
   return harness.send<int>(conversation, "Must not compile");
 }

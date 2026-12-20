@@ -12,11 +12,11 @@
 
 namespace {
 
-using namespace scry;
-using namespace scry::detail;
-using namespace scry::test_fixtures;
+using namespace harnesscpp;
+using namespace harnesscpp::detail;
+using namespace harnesscpp::test_fixtures;
 
-// Every embedded payload below is spelled exactly as Scry's own codec would
+// Every embedded payload below is spelled exactly as harnesscpp's own codec would
 // have written it, because that is what reaches an adapter in production: the
 // turn machine canonicalizes tool-call arguments, dispatch canonicalizes
 // results, and registration canonicalizes schemas.
@@ -119,14 +119,14 @@ constexpr auto almanac_schema = std::string_view{
 
 TEST_CASE("Anthropic request over a tool history matches the encoder golden") {
   const auto body = encoded_body(anthropic_config(), tool_history_request());
-  CHECK(canonical(body) ==
-        canonical(scry::test_fixtures::anthropic_fixture("request_tool_history.json")));
+  CHECK(canonical(body) == canonical(harnesscpp::test_fixtures::anthropic_fixture(
+                               "request_tool_history.json")));
 }
 
 TEST_CASE("OpenAI request over a tool history matches the encoder golden") {
   const auto body = encoded_body(openai_config(), tool_history_request());
-  CHECK(canonical(body) ==
-        canonical(scry::test_fixtures::openai_fixture("request_tool_history.json")));
+  CHECK(canonical(body) == canonical(harnesscpp::test_fixtures::openai_fixture(
+                               "request_tool_history.json")));
 }
 
 TEST_CASE("request encoders omit the options a request leaves unset") {

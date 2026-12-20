@@ -2,21 +2,21 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <harnesscpp/harnesscpp.hpp>
 #include <optional>
-#include <scry/scry.hpp>
 #include <utility>
 
 // Retries wait in real time, so these cases check lower bounds, ordering, and
 // counts. An upper bound is only a guard against a hang, never a measure of
 // precision, because a loaded runner can delay any wake.
 using namespace std::chrono_literals;
-using namespace scry::test_support;
+using namespace harnesscpp::test_support;
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-[[nodiscard]] scry::Config retry_config() {
+[[nodiscard]] harnesscpp::Config retry_config() {
   auto config = test_config();
   config.retry.max_attempts = 3;
   config.retry.initial_backoff = 100ms;
@@ -36,17 +36,17 @@ TEST_CASE("retry backoff doubles from one failed attempt to the next") {
   auto fixture = make_harness_fixture(
       retry_config(),
       {unavailable(), unavailable(), scripted_response(anthropic_text_stream("done"))});
-  std::optional<scry::Result<scry::Completion>> finished;
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
 
   const auto start = Clock::now();
-  auto turn =
-      fixture.harness.send(fixture.conversation, "retry twice",
-                           {
-                               .on_finished =
-                                   [&finished](scry::Result<scry::Completion> result) {
-                                     finished = std::move(result);
-                                   },
-                           });
+  auto turn = fixture.harness.send(
+      fixture.conversation, "retry twice",
+      {
+          .on_finished =
+              [&finished](harnesscpp::Result<harnesscpp::Completion> result) {
+                finished = std::move(result);
+              },
+      });
   REQUIRE(turn);
   // The worker retries without the host, so the test thread can time each
   // attempt as the server receives it. A wait ends no earlier than the arrival
@@ -138,7 +138,7 @@ TEST_CASE("the elapsed-time cap ends retrying") {
   // the window ends; the turn then ends with the first failure instead. No third
   // attempt can run. The machine tests pin the exact schedule.
   REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::network);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::network);
   CHECK(completion.error().retryable);
   CHECK(completion.error().http_status == 503);
   const auto attempts = completion.error().attempt;

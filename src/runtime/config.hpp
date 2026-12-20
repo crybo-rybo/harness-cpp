@@ -2,12 +2,12 @@
 
 #include <cstddef>
 #include <functional>
-#include <scry/config.hpp>
-#include <scry/error.hpp>
+#include <harnesscpp/config.hpp>
+#include <harnesscpp/error.hpp>
 #include <system_error>
 #include <utility>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 // The worker keeps this many bytes of every turn's queued-event budget for the
 // terminal event, so a turn's outcome always fits in the queue.
@@ -37,4 +37,4 @@ template <typename Value, typename Operation>
   }
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

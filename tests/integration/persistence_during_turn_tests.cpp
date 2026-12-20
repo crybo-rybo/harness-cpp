@@ -2,29 +2,29 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <harnesscpp/conversation.hpp>
+#include <harnesscpp/harness.hpp>
 #include <schemacpp/json.hpp>
-#include <scry/conversation.hpp>
-#include <scry/harness.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
-using namespace scry::test_support;
+using namespace harnesscpp::test_support;
 
 namespace {
 
-[[nodiscard]] scry::Config bounded_config(const std::size_t conversation_bytes) {
+[[nodiscard]] harnesscpp::Config bounded_config(const std::size_t conversation_bytes) {
   auto config = test_config();
   config.limits.max_conversation_bytes = conversation_bytes;
   return config;
 }
 
 // No test pumps these turns, so they stay pending and need no server.
-[[nodiscard]] scry::Result<scry::Harness>
+[[nodiscard]] harnesscpp::Result<harnesscpp::Harness>
 idle_harness(const std::size_t conversation_bytes = 1024) {
-  return scry::Harness::create(bounded_config(conversation_bytes));
+  return harnesscpp::Harness::create(bounded_config(conversation_bytes));
 }
 
 // anthropic_text_stream with a bare content block ahead of the real one: the
@@ -61,8 +61,8 @@ idle_harness(const std::size_t conversation_bytes = 1024) {
   return stream;
 }
 
-void check_same_text_messages(const std::vector<scry::Message>& restored,
-                              const std::vector<scry::Message>& original) {
+void check_same_text_messages(const std::vector<harnesscpp::Message>& restored,
+                              const std::vector<harnesscpp::Message>& original) {
   REQUIRE(restored.size() == original.size());
   for (std::size_t index = 0; index < original.size(); ++index) {
     CHECK(restored[index].role == original[index].role);
@@ -70,8 +70,9 @@ void check_same_text_messages(const std::vector<scry::Message>& restored,
     const auto& actual_blocks = restored[index].content;
     REQUIRE(actual_blocks.size() == expected_blocks.size());
     for (std::size_t block = 0; block < expected_blocks.size(); ++block) {
-      const auto* expected = std::get_if<scry::TextBlock>(&expected_blocks[block]);
-      const auto* actual = std::get_if<scry::TextBlock>(&actual_blocks[block]);
+      const auto* expected =
+          std::get_if<harnesscpp::TextBlock>(&expected_blocks[block]);
+      const auto* actual = std::get_if<harnesscpp::TextBlock>(&actual_blocks[block]);
       REQUIRE(expected != nullptr);
       REQUIRE(actual != nullptr);
       CHECK(actual->text == expected->text);
@@ -81,10 +82,10 @@ void check_same_text_messages(const std::vector<scry::Message>& restored,
 
 // A committed history always survives the disk boundary: to_json accepts it and
 // from_json restores it block for block.
-void check_round_trip(const scry::Conversation& conversation) {
+void check_round_trip(const harnesscpp::Conversation& conversation) {
   const auto document = conversation.to_json();
   REQUIRE(document);
-  const auto restored = scry::Conversation::from_json(*document);
+  const auto restored = harnesscpp::Conversation::from_json(*document);
   REQUIRE(restored);
   check_same_text_messages(restored->messages(), conversation.messages());
 }
@@ -92,7 +93,7 @@ void check_round_trip(const scry::Conversation& conversation) {
 } // namespace
 
 TEST_CASE("Conversation persistence excludes busy and uncommitted turn state") {
-  auto conversation = scry::Conversation::from_json(
+  auto conversation = harnesscpp::Conversation::from_json(
       {.text =
            R"({"messages":[{"content":[{"text":"committed","type":"text"}],"role":"user"}],"system_prompt":"prompt","version":1})"});
   REQUIRE(conversation);
@@ -108,20 +109,20 @@ TEST_CASE("Conversation persistence excludes busy and uncommitted turn state") {
   REQUIRE(while_busy);
   CHECK(while_busy->text == committed->text);
 
-  auto restored = scry::Conversation::from_json(*while_busy);
+  auto restored = harnesscpp::Conversation::from_json(*while_busy);
   REQUIRE(restored);
   auto second_harness = idle_harness();
   REQUIRE(second_harness);
   auto accepted = second_harness->send(*restored, "accepted because restored is idle");
   REQUIRE(accepted);
 
-  auto bounded = scry::Conversation::from_json(*committed);
+  auto bounded = harnesscpp::Conversation::from_json(*committed);
   REQUIRE(bounded);
   auto bounded_harness = idle_harness(15);
   REQUIRE(bounded_harness);
   auto over_limit = bounded_harness->send(*bounded, "x");
   REQUIRE_FALSE(over_limit);
-  CHECK(over_limit.error().category == scry::ErrorCategory::resource_limit);
+  CHECK(over_limit.error().category == harnesscpp::ErrorCategory::resource_limit);
 }
 
 TEST_CASE("an empty text block never reaches the committed Anthropic history") {
@@ -136,6 +137,6 @@ TEST_CASE("an empty text block never reaches the committed Anthropic history") {
   REQUIRE(fixture.conversation.message_count() == 2);
   const auto& assistant = fixture.conversation.messages().back();
   REQUIRE(assistant.content.size() == 1);
-  CHECK(std::get<scry::TextBlock>(assistant.content.front()).text == "answered");
+  CHECK(std::get<harnesscpp::TextBlock>(assistant.content.front()).text == "answered");
   check_round_trip(fixture.conversation);
 }

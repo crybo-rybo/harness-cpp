@@ -1,9 +1,9 @@
 #pragma once
 
+#include <harnesscpp/turn_id.hpp>
 #include <memory>
-#include <scry/turn_id.hpp>
 
-namespace scry {
+namespace harnesscpp {
 
 /// Move-only control handle for one accepted agentic exchange.
 ///
@@ -83,4 +83,4 @@ private:
   friend class Harness;
 };
 
-} // namespace scry
+} // namespace harnesscpp

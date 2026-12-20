@@ -9,14 +9,14 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <harnesscpp/config.hpp>
 #include <memory>
 #include <optional>
-#include <scry/config.hpp>
 #include <stop_token>
 #include <string_view>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 // The worker's only two reads of real time. Both are empty in production,
 // meaning the real steady clock and CommandQueue::wait_pop_until; tests fill
@@ -88,4 +88,4 @@ private:
   std::deque<SendTurnCommand> pending_{};
 };
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

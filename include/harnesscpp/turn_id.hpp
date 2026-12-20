@@ -3,7 +3,7 @@
 #include <compare>
 #include <cstdint>
 
-namespace scry {
+namespace harnesscpp {
 
 /// Immutable correlation identifier assigned to an accepted turn.
 struct TurnId {
@@ -19,4 +19,4 @@ struct TurnId {
   auto operator<=>(const TurnId&) const = default;
 };
 
-} // namespace scry
+} // namespace harnesscpp

@@ -1,5 +1,5 @@
 // The scripted server is exercised the way a downstream consumer would use it:
-// nothing here includes a private Scry header, and each Harness comes from the
+// nothing here includes a private harnesscpp header, and each Harness comes from the
 // public Harness::create, so a change that breaks a consumer's test breaks this
 // suite first.
 #include "support/harness_test_support.hpp"
@@ -11,11 +11,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <harnesscpp/harnesscpp.hpp>
+#include <harnesscpp/testing/scripted_server.hpp>
+#include <harnesscpp/testing/streams.hpp>
 #include <netinet/in.h>
 #include <optional>
-#include <scry/scry.hpp>
-#include <scry/testing/scripted_server.hpp>
-#include <scry/testing/streams.hpp>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
@@ -26,21 +26,22 @@
 #include <vector>
 
 using namespace std::chrono_literals;
-using scry::test_support::pump_until;
-using scry::test_support::scripted_response;
-using scry::test_support::start_server;
-using scry::test_support::test_config;
-using scry::testing::ScriptedResponse;
-using scry::testing::ScriptedServer;
+using harnesscpp::test_support::pump_until;
+using harnesscpp::test_support::scripted_response;
+using harnesscpp::test_support::start_server;
+using harnesscpp::test_support::test_config;
+using harnesscpp::testing::ScriptedResponse;
+using harnesscpp::testing::ScriptedServer;
 
 static_assert(std::is_move_constructible_v<ScriptedServer>);
 static_assert(!std::is_copy_constructible_v<ScriptedServer>);
 
 namespace {
 
-[[nodiscard]] scry::Config
+[[nodiscard]] harnesscpp::Config
 server_config(const ScriptedServer& server,
-              const scry::ProviderDialect dialect = scry::ProviderDialect::anthropic) {
+              const harnesscpp::ProviderDialect dialect =
+                  harnesscpp::ProviderDialect::anthropic) {
   auto config = test_config();
   config.base_url = server.url();
   config.dialect = dialect;
@@ -82,15 +83,15 @@ struct RoundTrip {
 // Drives a two-round turn through a real Harness and reports what came back
 // out of the decoder, so an escaping regression shows up as changed text
 // rather than as a decoder error alone.
-[[nodiscard]] RoundTrip round_trip(const scry::ProviderDialect dialect,
+[[nodiscard]] RoundTrip round_trip(const harnesscpp::ProviderDialect dialect,
                                    std::string tool_body, std::string text_body) {
   auto server = start_server();
   server.enqueue(answer(std::move(tool_body)));
   server.enqueue(answer(std::move(text_body)));
   auto config = server_config(server, dialect);
-  auto harness = scry::Harness::create(std::move(config));
+  auto harness = harnesscpp::Harness::create(std::move(config));
   REQUIRE(harness);
-  auto conversation = scry::Conversation::create();
+  auto conversation = harnesscpp::Conversation::create();
   REQUIRE(conversation);
 
   RoundTrip observed;
@@ -116,25 +117,25 @@ TEST_CASE(
     "cancelling a held response frees the worker and the server without release") {
   auto server = start_server();
   server.enqueue({
-      .body_chunks = {scry::testing::anthropic_text_stream("never delivered")},
+      .body_chunks = {harnesscpp::testing::anthropic_text_stream("never delivered")},
       .hold = true,
   });
-  server.enqueue(answer(scry::testing::anthropic_text_stream("second turn")));
-  auto harness = scry::Harness::create(server_config(server));
+  server.enqueue(answer(harnesscpp::testing::anthropic_text_stream("second turn")));
+  auto harness = harnesscpp::Harness::create(server_config(server));
   REQUIRE(harness);
-  auto conversation = scry::Conversation::create();
+  auto conversation = harnesscpp::Conversation::create();
   REQUIRE(conversation);
 
   bool cancelled = false;
-  auto turn =
-      harness->send(*conversation, "Question",
-                    {
-                        .on_finished =
-                            [&cancelled](scry::Result<scry::Completion> result) {
-                              cancelled = !result && result.error().category ==
-                                                         scry::ErrorCategory::cancelled;
-                            },
-                    });
+  auto turn = harness->send(
+      *conversation, "Question",
+      {
+          .on_finished =
+              [&cancelled](harnesscpp::Result<harnesscpp::Completion> result) {
+                cancelled = !result && result.error().category ==
+                                           harnesscpp::ErrorCategory::cancelled;
+              },
+      });
   REQUIRE(turn);
 
   REQUIRE(server.wait_for_request(1));
@@ -145,7 +146,7 @@ TEST_CASE(
   REQUIRE(pump_until(*harness, [&cancelled] { return cancelled; }));
   CHECK(conversation->message_count() == 0);
 
-  auto second = scry::Conversation::create();
+  auto second = harnesscpp::Conversation::create();
   REQUIRE(second);
   const auto completion = harness->send_and_wait(*second, "Still there?");
   REQUIRE(completion);
@@ -157,12 +158,12 @@ TEST_CASE("a connection closed before any output is retried and the next answer 
           "completes the turn") {
   auto server = start_server();
   server.enqueue({.close_after_chunks = 0});
-  server.enqueue(answer(scry::testing::anthropic_text_stream("second try")));
+  server.enqueue(answer(harnesscpp::testing::anthropic_text_stream("second try")));
   auto config = server_config(server);
   config.retry.max_attempts = 2;
-  auto harness = scry::Harness::create(config);
+  auto harness = harnesscpp::Harness::create(config);
   REQUIRE(harness);
-  auto conversation = scry::Conversation::create();
+  auto conversation = harnesscpp::Conversation::create();
   REQUIRE(conversation);
 
   const auto completion = harness->send_and_wait(*conversation, "Question");
@@ -175,27 +176,27 @@ TEST_CASE("a connection closed before any output is retried and the next answer 
 TEST_CASE("a connection closed after partial output fails the turn without a retry") {
   auto server = start_server();
   server.enqueue({
-      .body_chunks = split_before(scry::testing::anthropic_text_stream("partial"),
+      .body_chunks = split_before(harnesscpp::testing::anthropic_text_stream("partial"),
                                   "event: message_delta"),
       .close_after_chunks = 1,
   });
-  server.enqueue(answer(scry::testing::anthropic_text_stream("never requested")));
+  server.enqueue(answer(harnesscpp::testing::anthropic_text_stream("never requested")));
   auto config = server_config(server);
   config.retry.max_attempts = 3;
-  auto harness = scry::Harness::create(config);
+  auto harness = harnesscpp::Harness::create(config);
   REQUIRE(harness);
-  auto conversation = scry::Conversation::create();
+  auto conversation = harnesscpp::Conversation::create();
   REQUIRE(conversation);
 
   std::string streamed;
-  std::optional<scry::Result<scry::Completion>> finished;
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
   auto turn = harness->send(
       *conversation, "Question",
       {
           .on_text_delta =
               [&streamed](const std::string_view text) { streamed += text; },
           .on_finished =
-              [&finished](scry::Result<scry::Completion> result) {
+              [&finished](harnesscpp::Result<harnesscpp::Completion> result) {
                 finished = std::move(result);
               },
       });
@@ -207,7 +208,7 @@ TEST_CASE("a connection closed after partial output fails the turn without a ret
   CHECK(streamed == "partial");
   REQUIRE_FALSE(*finished);
   const auto& error = finished->error();
-  CHECK(error.category == scry::ErrorCategory::network);
+  CHECK(error.category == harnesscpp::ErrorCategory::network);
   CHECK(error.retryable);
   CHECK(error.attempt == 1);
   CHECK(server.requests().size() == 1);
@@ -218,25 +219,26 @@ TEST_CASE("a connection closed after partial output fails the turn without a ret
 TEST_CASE("a pause after a chunk lets the host cancel after a text delta arrived") {
   auto server = start_server();
   server.enqueue({
-      .body_chunks = split_before(scry::testing::anthropic_text_stream("first words"),
-                                  "event: message_delta"),
+      .body_chunks =
+          split_before(harnesscpp::testing::anthropic_text_stream("first words"),
+                       "event: message_delta"),
       .pause_after_chunks = 1,
   });
-  server.enqueue(answer(scry::testing::anthropic_text_stream("next turn")));
-  auto harness = scry::Harness::create(server_config(server));
+  server.enqueue(answer(harnesscpp::testing::anthropic_text_stream("next turn")));
+  auto harness = harnesscpp::Harness::create(server_config(server));
   REQUIRE(harness);
-  auto conversation = scry::Conversation::create();
+  auto conversation = harnesscpp::Conversation::create();
   REQUIRE(conversation);
 
   std::string streamed;
-  std::optional<scry::Result<scry::Completion>> finished;
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
   auto turn = harness->send(
       *conversation, "Question",
       {
           .on_text_delta =
               [&streamed](const std::string_view text) { streamed += text; },
           .on_finished =
-              [&finished](scry::Result<scry::Completion> result) {
+              [&finished](harnesscpp::Result<harnesscpp::Completion> result) {
                 finished = std::move(result);
               },
       });
@@ -248,7 +250,7 @@ TEST_CASE("a pause after a chunk lets the host cancel after a text delta arrived
   CHECK(turn->cancel());
   REQUIRE(pump_until(*harness, [&finished] { return finished.has_value(); }));
   REQUIRE_FALSE(*finished);
-  CHECK(finished->error().category == scry::ErrorCategory::cancelled);
+  CHECK(finished->error().category == harnesscpp::ErrorCategory::cancelled);
   CHECK(conversation->message_count() == 0);
 
   // The paused response ended with the closed connection, so the server is
@@ -263,14 +265,14 @@ TEST_CASE("a request with no scripted response left fails the turn visibly") {
   CHECK_FALSE(server.wait_for_request(1, 1ms));
   auto config = server_config(server);
   config.retry.max_attempts = 3;
-  auto harness = scry::Harness::create(config);
+  auto harness = harnesscpp::Harness::create(config);
   REQUIRE(harness);
-  auto conversation = scry::Conversation::create();
+  auto conversation = harnesscpp::Conversation::create();
   REQUIRE(conversation);
 
   const auto completion = harness->send_and_wait(*conversation, "Question");
   REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::protocol);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::protocol);
   CHECK(completion.error().http_status == 404);
   CHECK(completion.error().provider_detail == "anthropic:unscripted_request");
   CHECK(server.requests().size() == 1);
@@ -280,17 +282,18 @@ TEST_CASE("a scripted OpenAI error body supplies the sanitized provider token") 
   auto server = start_server();
   server.enqueue({
       .status = 429,
-      .body_chunks = {scry::testing::openai_error_body(429, "rate_limit_exceeded")},
+      .body_chunks = {harnesscpp::testing::openai_error_body(429,
+                                                             "rate_limit_exceeded")},
   });
-  auto harness = scry::Harness::create(
-      server_config(server, scry::ProviderDialect::openai_compatible));
+  auto harness = harnesscpp::Harness::create(
+      server_config(server, harnesscpp::ProviderDialect::openai_compatible));
   REQUIRE(harness);
-  auto conversation = scry::Conversation::create();
+  auto conversation = harnesscpp::Conversation::create();
   REQUIRE(conversation);
 
   const auto completion = harness->send_and_wait(*conversation, "Question");
   REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::rate_limit);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::rate_limit);
   CHECK(completion.error().retryable);
   CHECK(completion.error().http_status == 429);
   CHECK(completion.error().provider_detail == "openai:rate_limit_exceeded");
@@ -301,48 +304,49 @@ TEST_CASE("a scripted 401 is an authentication failure that is not retried") {
   auto server = start_server();
   server.enqueue({
       .status = 401,
-      .body_chunks = {scry::testing::openai_error_body(401, "invalid_api_key")},
+      .body_chunks = {harnesscpp::testing::openai_error_body(401, "invalid_api_key")},
   });
   server.enqueue({
       .status = 401,
-      .body_chunks = {scry::testing::anthropic_error_body("authentication_error")},
+      .body_chunks = {harnesscpp::testing::anthropic_error_body(
+          "authentication_error")},
   });
-  auto config = server_config(server, scry::ProviderDialect::openai_compatible);
+  auto config = server_config(server, harnesscpp::ProviderDialect::openai_compatible);
   config.retry.max_attempts = 3;
-  auto harness = scry::Harness::create(config);
+  auto harness = harnesscpp::Harness::create(config);
   REQUIRE(harness);
-  auto conversation = scry::Conversation::create();
+  auto conversation = harnesscpp::Conversation::create();
   REQUIRE(conversation);
 
   const auto completion = harness->send_and_wait(*conversation, "Question");
   REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == scry::ErrorCategory::authentication);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::authentication);
   CHECK_FALSE(completion.error().retryable);
   CHECK(completion.error().http_status == 401);
   CHECK(completion.error().provider_detail == "openai:invalid_api_key");
   CHECK(server.requests().size() == 1);
 
-  auto anthropic = scry::Harness::create(server_config(server));
+  auto anthropic = harnesscpp::Harness::create(server_config(server));
   REQUIRE(anthropic);
-  auto other = scry::Conversation::create();
+  auto other = harnesscpp::Conversation::create();
   REQUIRE(other);
   const auto second = anthropic->send_and_wait(*other, "Question");
   REQUIRE_FALSE(second);
-  CHECK(second.error().category == scry::ErrorCategory::authentication);
+  CHECK(second.error().category == harnesscpp::ErrorCategory::authentication);
   CHECK(second.error().provider_detail == "anthropic:authentication_error");
 }
 
 TEST_CASE(
     "scripted Anthropic bodies round-trip text and arguments that need escaping") {
   const auto observed = round_trip(
-      scry::ProviderDialect::anthropic,
-      scry::testing::anthropic_tool_stream(
+      harnesscpp::ProviderDialect::anthropic,
+      harnesscpp::testing::anthropic_tool_stream(
           {
               {.id = R"(call_"a")", .name = "lookup", .arguments = pretty_arguments},
           },
           R"(msg_"tools")"),
-      scry::testing::anthropic_text_stream(tricky_text, R"(msg_"text")",
-                                           R"(req_"id")"));
+      harnesscpp::testing::anthropic_text_stream(tricky_text, R"(msg_"text")",
+                                                 R"(req_"id")"));
 
   CHECK(observed.text == tricky_text);
   CHECK(observed.city == expected_city);
@@ -350,13 +354,13 @@ TEST_CASE(
 
 TEST_CASE("scripted OpenAI bodies round-trip text and arguments that need escaping") {
   const auto observed = round_trip(
-      scry::ProviderDialect::openai_compatible,
-      scry::testing::openai_tool_stream(
+      harnesscpp::ProviderDialect::openai_compatible,
+      harnesscpp::testing::openai_tool_stream(
           {
               {.id = R"(call_"a")", .name = "lookup", .arguments = pretty_arguments},
           },
           R"(chatcmpl_"tools")"),
-      scry::testing::openai_text_stream(tricky_text, R"(chatcmpl_"text")"));
+      harnesscpp::testing::openai_text_stream(tricky_text, R"(chatcmpl_"text")"));
 
   CHECK(observed.text == tricky_text);
   CHECK(observed.city == expected_city);
@@ -430,22 +434,24 @@ TEST_CASE("raw_response sends verbatim wire bytes and honors hold") {
           "request-id: raw-req\r\n"
           "Connection: close\r\n"
           "Content-Length: " +
-          std::to_string(scry::testing::anthropic_text_stream("raw answer").size()) +
-          "\r\n\r\n" + scry::testing::anthropic_text_stream("raw answer"),
+          std::to_string(
+              harnesscpp::testing::anthropic_text_stream("raw answer").size()) +
+          "\r\n\r\n" + harnesscpp::testing::anthropic_text_stream("raw answer"),
   });
-  auto harness = scry::Harness::create(server_config(server));
+  auto harness = harnesscpp::Harness::create(server_config(server));
   REQUIRE(harness);
-  auto conversation = scry::Conversation::create();
+  auto conversation = harnesscpp::Conversation::create();
   REQUIRE(conversation);
 
-  std::optional<scry::Result<scry::Completion>> finished;
-  auto turn = harness->send(*conversation, "Raw question",
-                            {
-                                .on_finished =
-                                    [&finished](scry::Result<scry::Completion> result) {
-                                      finished = std::move(result);
-                                    },
-                            });
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
+  auto turn = harness->send(
+      *conversation, "Raw question",
+      {
+          .on_finished =
+              [&finished](harnesscpp::Result<harnesscpp::Completion> result) {
+                finished = std::move(result);
+              },
+      });
   REQUIRE(turn);
   REQUIRE(server.wait_for_request(1));
   static_cast<void>(harness->update());
@@ -462,21 +468,21 @@ TEST_CASE("keep_alive reuses one accepted connection across sequential requests"
   auto server = start_server();
   server.enqueue({
       .headers = {{.name = "request-id", .value = "req-1"}},
-      .body_chunks = {scry::testing::anthropic_text_stream("first")},
+      .body_chunks = {harnesscpp::testing::anthropic_text_stream("first")},
       .keep_alive = true,
   });
   server.enqueue({
       .headers = {{.name = "request-id", .value = "req-2"}},
-      .body_chunks = {scry::testing::anthropic_text_stream("second")},
+      .body_chunks = {harnesscpp::testing::anthropic_text_stream("second")},
       .keep_alive = false,
   });
-  server.enqueue(answer(scry::testing::anthropic_text_stream("third")));
+  server.enqueue(answer(harnesscpp::testing::anthropic_text_stream("third")));
 
-  auto harness = scry::Harness::create(server_config(server));
+  auto harness = harnesscpp::Harness::create(server_config(server));
   REQUIRE(harness);
-  auto first_conversation = scry::Conversation::create();
-  auto second_conversation = scry::Conversation::create();
-  auto third_conversation = scry::Conversation::create();
+  auto first_conversation = harnesscpp::Conversation::create();
+  auto second_conversation = harnesscpp::Conversation::create();
+  auto third_conversation = harnesscpp::Conversation::create();
   REQUIRE(first_conversation);
   REQUIRE(second_conversation);
   REQUIRE(third_conversation);
@@ -503,16 +509,16 @@ TEST_CASE("keep_alive reuses one accepted connection across sequential requests"
 TEST_CASE("an idle keep_alive connection lets a second harness use the server") {
   auto server = start_server();
   server.enqueue({
-      .body_chunks = {scry::testing::anthropic_text_stream("first")},
+      .body_chunks = {harnesscpp::testing::anthropic_text_stream("first")},
       .keep_alive = true,
   });
-  server.enqueue(answer(scry::testing::anthropic_text_stream("second")));
+  server.enqueue(answer(harnesscpp::testing::anthropic_text_stream("second")));
 
   auto config = server_config(server);
   config.timeouts.transfer = 2s;
-  auto first = scry::Harness::create(config);
-  auto second = scry::Harness::create(config);
-  auto conversation = scry::Conversation::create();
+  auto first = harnesscpp::Harness::create(config);
+  auto second = harnesscpp::Harness::create(config);
+  auto conversation = harnesscpp::Conversation::create();
   REQUIRE(first);
   REQUIRE(second);
   REQUIRE(conversation);

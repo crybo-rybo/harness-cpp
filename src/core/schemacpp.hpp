@@ -4,9 +4,9 @@
 #include <string>
 #include <string_view>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
-// Words a schemacpp codec failure as a Scry diagnostic about `subject`. A failure
+// Words a schemacpp codec failure as a harnesscpp diagnostic about `subject`. A failure
 // located in the value carries `<path> <reason>` text, so it reads
 // `Conversation document at $.messages[0].role is a required member`; a decode
 // that found several issues has one such line for each, and the subject leads the
@@ -20,4 +20,4 @@ namespace scry::detail {
   return text;
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

@@ -5,22 +5,22 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/turn_id.hpp>
 #include <limits>
 #include <optional>
 #include <schemacpp/json.hpp>
-#include <scry/error.hpp>
-#include <scry/turn_id.hpp>
 #include <string>
 #include <variant>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 using MachineTimePoint = std::chrono::steady_clock::time_point;
 
 // What the host thread does with a published call. Only `tool` reaches a handler,
 // the per-turn call limit, and the host's tool hooks; the other two are calls to
-// a typed turn's response tool, which Scry answers itself.
+// a typed turn's response tool, which harnesscpp answers itself.
 enum class ToolCallRole : std::uint8_t {
   // A registered (or unknown) tool: dispatched as usual.
   tool,
@@ -93,4 +93,4 @@ using WorkerEvent = std::variant<TextDeltaEvent, ToolCallEvent, CompletionEvent,
   return std::visit([](const auto& value) { return value.turn_id; }, event);
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

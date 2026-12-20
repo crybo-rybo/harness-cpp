@@ -5,7 +5,7 @@
 #include <schemacpp/error.hpp>
 #include <utility>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 Error make_error(const ErrorCategory category, std::string message,
                  const bool retryable) {
@@ -16,9 +16,9 @@ Error make_error(const ErrorCategory category, std::string message,
   };
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail
 
-namespace scry {
+namespace harnesscpp {
 
 Error tool_error(std::string model_message, std::string host_message) {
   return tool_error(
@@ -37,4 +37,4 @@ Error tool_error(schemacpp::Error error) {
   };
 }
 
-} // namespace scry
+} // namespace harnesscpp

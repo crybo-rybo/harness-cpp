@@ -5,16 +5,16 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <harnesscpp/error.hpp>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <scry/error.hpp>
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 struct ProviderTextDelta {
   std::string text{};
@@ -27,7 +27,7 @@ struct ProviderCompleted {
 // Unknown optional events are ignored without producing an event.
 using ProviderEvent = std::variant<ProviderTextDelta, ProviderCompleted>;
 
-// Scry skips thinking blocks: each holds its index, but the response never
+// harnesscpp skips thinking blocks: each holds its index, but the response never
 // holds the block.
 enum class AnthropicSkippedBlock : std::uint8_t { none, thinking, redacted_thinking };
 
@@ -88,4 +88,4 @@ public:
 [[nodiscard]] std::unique_ptr<ProviderAdapter>
 make_provider_adapter(ProviderDialect dialect);
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

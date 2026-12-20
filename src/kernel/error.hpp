@@ -1,9 +1,9 @@
 #pragma once
 
-#include <scry/error.hpp>
+#include <harnesscpp/error.hpp>
 #include <string>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 // The library's shared private Error factory. It lives in the bottom layer so
 // every layer can construct errors without depending on an unrelated subsystem
@@ -11,4 +11,4 @@ namespace scry::detail {
 [[nodiscard]] Error make_error(ErrorCategory category, std::string message,
                                bool retryable = false);
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

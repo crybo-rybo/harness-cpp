@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 namespace {
 
 constexpr auto minimum_curl_version = CURL_VERSION_BITS(7, 84, 0);
@@ -756,4 +756,4 @@ Result<TransportResult> CurlTransport::perform(const TransportRequest& request,
   return finish_transfer(easy.get(), *code, context, request);
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

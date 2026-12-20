@@ -7,7 +7,7 @@
 #include <variant>
 #include <vector>
 
-using namespace scry::test_support;
+using namespace harnesscpp::test_support;
 
 TEST_CASE("pump queues a tool result before notifying the ToolCall observer") {
   PumpFixture fixture;
@@ -16,22 +16,23 @@ TEST_CASE("pump queues a tool result before notifying the ToolCall observer") {
   schemacpp::Json observed_result{};
   bool observed_is_error = true;
   const auto route = fixture.add(
-      302, {
-               .tools = one_tool("forecast",
-                                 [](schemacpp::Json) -> scry::Result<schemacpp::Json> {
-                                   return schemacpp::Json{.text = R"({"ok":true})"};
-                                 }),
-               .callbacks =
-                   {
-                       .on_tool_call =
-                           [&](const scry::ToolCall& call) {
-                             queued_when_observed = fixture.commands->size();
-                             observed_id = call.id;
-                             observed_result = call.result;
-                             observed_is_error = call.is_error;
-                           },
-                   },
-           });
+      302,
+      {
+          .tools = one_tool("forecast",
+                            [](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+                              return schemacpp::Json{.text = R"({"ok":true})"};
+                            }),
+          .callbacks =
+              {
+                  .on_tool_call =
+                      [&](const harnesscpp::ToolCall& call) {
+                        queued_when_observed = fixture.commands->size();
+                        observed_id = call.id;
+                        observed_result = call.result;
+                        observed_is_error = call.is_error;
+                      },
+              },
+      });
   CHECK(fixture.push_and_update(tool_event(route->id())).callbacks_delivered == 1);
 
   CHECK(queued_when_observed == 1);
@@ -45,7 +46,7 @@ TEST_CASE("pump queues a tool result before notifying the ToolCall observer") {
 
 TEST_CASE("the observed ToolCall carries every field of the call it answers") {
   PumpFixture fixture;
-  scry::TurnId handler_turn{};
+  harnesscpp::TurnId handler_turn{};
   std::string handler_call_id;
   std::string handler_tool_name;
   std::uint32_t handler_round{};
@@ -53,32 +54,33 @@ TEST_CASE("the observed ToolCall carries every field of the call it answers") {
   std::string handler_arguments;
   std::string admitted_call_id;
   std::string admitted_arguments;
-  std::optional<scry::ToolCall> observed;
+  std::optional<harnesscpp::ToolCall> observed;
   const auto route = fixture.add(
-      312, {
-               .tools = one_tool(
-                   "forecast",
-                   [&](const scry::ToolCallContext& context,
-                       schemacpp::Json arguments) -> scry::Result<schemacpp::Json> {
-                     handler_turn = context.turn_id;
-                     handler_call_id = context.call_id;
-                     handler_tool_name = context.tool_name;
-                     handler_round = context.round;
-                     handler_index = context.index;
-                     handler_arguments = arguments.text;
-                     return schemacpp::Json{.text = R"({"ok":true})"};
-                   }),
-               .callbacks = {
-                   .on_tool_request = [&](const scry::ToolRequest& request)
-                       -> std::optional<scry::ToolRejection> {
-                     admitted_call_id = request.context.call_id;
-                     admitted_arguments = request.arguments.text;
-                     return std::nullopt;
-                   },
-                   .on_tool_call =
-                       [&observed](const scry::ToolCall& call) { observed = call; },
-               },
-           });
+      312,
+      {
+          .tools = one_tool(
+              "forecast",
+              [&](const harnesscpp::ToolCallContext& context,
+                  schemacpp::Json arguments) -> harnesscpp::Result<schemacpp::Json> {
+                handler_turn = context.turn_id;
+                handler_call_id = context.call_id;
+                handler_tool_name = context.tool_name;
+                handler_round = context.round;
+                handler_index = context.index;
+                handler_arguments = arguments.text;
+                return schemacpp::Json{.text = R"({"ok":true})"};
+              }),
+          .callbacks = {
+              .on_tool_request = [&](const harnesscpp::ToolRequest& request)
+                  -> std::optional<harnesscpp::ToolRejection> {
+                admitted_call_id = request.context.call_id;
+                admitted_arguments = request.arguments.text;
+                return std::nullopt;
+              },
+              .on_tool_call =
+                  [&observed](const harnesscpp::ToolCall& call) { observed = call; },
+          },
+      });
   auto event = tool_event(route->id(), "forecast", "call-77");
   event.round = 3;
   event.index = 2;
@@ -111,33 +113,35 @@ TEST_CASE("the observed ToolCall carries every field of the call it answers") {
 
 TEST_CASE("cancellation during a handler suppresses its result and later calls") {
   PumpFixture fixture;
-  std::shared_ptr<scry::detail::TurnRoute> route;
+  std::shared_ptr<harnesscpp::detail::TurnRoute> route;
   std::size_t first_calls = 0;
   std::size_t second_calls = 0;
   std::size_t observer_calls = 0;
   bool cancellation_requested = false;
-  scry::detail::ToolSnapshot tools{
+  harnesscpp::detail::ToolSnapshot tools{
       registered_tool("first",
-                      [&](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+                      [&](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
                         ++first_calls;
                         cancellation_requested = route->cancel();
                         return schemacpp::Json{.text = R"({"first":true})"};
                       }),
       registered_tool("second",
-                      [&](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+                      [&](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
                         ++second_calls;
                         return schemacpp::Json{.text = R"({"second":true})"};
                       }),
   };
-  route = fixture.add(
-      303, {
-               .tools = frozen_tools(std::move(tools)),
-               .callbacks =
-                   {
-                       .on_tool_call = [&observer_calls](
-                                           const scry::ToolCall&) { ++observer_calls; },
-                   },
-           });
+  route =
+      fixture.add(303, {
+                           .tools = frozen_tools(std::move(tools)),
+                           .callbacks =
+                               {
+                                   .on_tool_call =
+                                       [&observer_calls](const harnesscpp::ToolCall&) {
+                                         ++observer_calls;
+                                       },
+                               },
+                       });
   REQUIRE(fixture.push(tool_event(route->id(), "first", "call-1")));
   const auto stats =
       fixture.push_and_update(tool_event(route->id(), "second", "call-2"));
@@ -150,22 +154,23 @@ TEST_CASE("cancellation during a handler suppresses its result and later calls")
   CHECK(fixture.commands->size() == 1);
   auto command = fixture.commands->try_pop();
   REQUIRE(command);
-  CHECK(std::holds_alternative<scry::detail::CancelTurnCommand>(*command));
+  CHECK(std::holds_alternative<harnesscpp::detail::CancelTurnCommand>(*command));
 }
 
 TEST_CASE("fatal tool result failure suppresses every later handler") {
   PumpFixture fixture;
   std::size_t first_calls = 0;
   std::size_t second_calls = 0;
-  const scry::detail::ToolSnapshot tools{
-      registered_tool("first",
-                      [&first_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
-                        ++first_calls;
-                        return schemacpp::Json{.text = R"({"oversized":true})"};
-                      }),
+  const harnesscpp::detail::ToolSnapshot tools{
+      registered_tool(
+          "first",
+          [&first_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+            ++first_calls;
+            return schemacpp::Json{.text = R"({"oversized":true})"};
+          }),
       registered_tool(
           "second",
-          [&second_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+          [&second_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
             ++second_calls;
             return schemacpp::Json{.text = "{}"};
           }),
@@ -182,19 +187,19 @@ TEST_CASE("fatal tool result failure suppresses every later handler") {
   CHECK(fixture.commands->size() == 1);
   const auto result = pop_tool_result(fixture);
   REQUIRE_FALSE(result);
-  CHECK(result.error().category == scry::ErrorCategory::resource_limit);
+  CHECK(result.error().category == harnesscpp::ErrorCategory::resource_limit);
 }
 
 TEST_CASE("cumulative result failure suppresses remaining calls in the batch") {
   PumpFixture fixture;
   std::array<std::size_t, 3> calls{};
   const auto handler = [&calls](const std::size_t index) {
-    return [&calls, index](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+    return [&calls, index](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
       ++calls[index];
       return schemacpp::Json{.text = "{}"};
     };
   };
-  const scry::detail::ToolSnapshot tools{
+  const harnesscpp::detail::ToolSnapshot tools{
       registered_tool("first", handler(0)),
       registered_tool("second", handler(1)),
       registered_tool("third", handler(2)),
@@ -219,12 +224,13 @@ TEST_CASE("detached routes continue dispatching tool calls") {
   PumpFixture fixture;
   std::size_t handler_calls = 0;
   const auto route = fixture.add(
-      304, {.tools = one_tool(
-                "forecast",
-                [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
-                  ++handler_calls;
-                  return schemacpp::Json{.text = R"({"ok":true})"};
-                })});
+      304,
+      {.tools = one_tool(
+           "forecast",
+           [&handler_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+             ++handler_calls;
+             return schemacpp::Json{.text = R"({"ok":true})"};
+           })});
   route->detach();
 
   CHECK(fixture.push_and_update(tool_event(route->id())).callbacks_delivered == 1);
@@ -239,22 +245,23 @@ TEST_CASE("a terminal route suppresses a previously buffered tool call") {
   std::size_t observer_calls = 0;
   bool completed = false;
   const auto route = fixture.add(
-      305, {
-               .tools = one_tool(
-                   "forecast",
-                   [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
-                     ++handler_calls;
-                     return schemacpp::Json{.text = R"({"ok":true})"};
-                   }),
-               .callbacks = {
-                   .on_tool_call =
-                       [&observer_calls](const scry::ToolCall&) { ++observer_calls; },
-                   .on_finished =
-                       [&completed](scry::Result<scry::Completion> done) {
-                         completed = done.has_value();
-                       },
-               },
-           });
+      305,
+      {
+          .tools = one_tool(
+              "forecast",
+              [&handler_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+                ++handler_calls;
+                return schemacpp::Json{.text = R"({"ok":true})"};
+              }),
+          .callbacks = {
+              .on_tool_call =
+                  [&observer_calls](const harnesscpp::ToolCall&) { ++observer_calls; },
+              .on_finished =
+                  [&completed](harnesscpp::Result<harnesscpp::Completion> done) {
+                    completed = done.has_value();
+                  },
+          },
+      });
   CHECK(fixture.push_and_update(tool_event(route->id()), 1024, {.max_callbacks = 0})
             .events_remaining == 1);
 
@@ -280,30 +287,32 @@ TEST_CASE("an admission hook refuses one call and lets the next through") {
   std::vector<bool> observed_errors;
   std::vector<std::string> observed_results;
   const auto route = fixture.add(
-      310, {
-               .tools = one_tool("forecast",
-                                 [&](schemacpp::Json) -> scry::Result<schemacpp::Json> {
-                                   ++handler_calls;
-                                   return schemacpp::Json{.text = R"({"ok":true})"};
-                                 }),
-               .callbacks = {
-                   .on_tool_request = [&](const scry::ToolRequest& request)
-                       -> std::optional<scry::ToolRejection> {
-                     if (++admissions == 1) {
-                       return std::nullopt;
-                     }
-                     second_request_call_id = std::string{request.context.call_id};
-                     second_request_tool_name = std::string{request.context.tool_name};
-                     second_request_arguments = request.arguments.text;
-                     return scry::ToolRejection{.model_message = "one call is enough"};
-                   },
-                   .on_tool_call =
-                       [&](const scry::ToolCall& call) {
-                         observed_errors.push_back(call.is_error);
-                         observed_results.push_back(call.result.text);
-                       },
-               },
-           });
+      310,
+      {
+          .tools =
+              one_tool("forecast",
+                       [&](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+                         ++handler_calls;
+                         return schemacpp::Json{.text = R"({"ok":true})"};
+                       }),
+          .callbacks = {
+              .on_tool_request = [&](const harnesscpp::ToolRequest& request)
+                  -> std::optional<harnesscpp::ToolRejection> {
+                if (++admissions == 1) {
+                  return std::nullopt;
+                }
+                second_request_call_id = std::string{request.context.call_id};
+                second_request_tool_name = std::string{request.context.tool_name};
+                second_request_arguments = request.arguments.text;
+                return harnesscpp::ToolRejection{.model_message = "one call is enough"};
+              },
+              .on_tool_call =
+                  [&](const harnesscpp::ToolCall& call) {
+                    observed_errors.push_back(call.is_error);
+                    observed_results.push_back(call.result.text);
+                  },
+          },
+      });
   REQUIRE(fixture.push(tool_event(route->id(), "forecast", "call-1")));
   CHECK(fixture.push_and_update(tool_event(route->id(), "forecast", "call-2"))
             .events_remaining == 0);
@@ -333,26 +342,27 @@ TEST_CASE("the per-turn call limit refuses calls past it without failing the tur
   std::size_t admissions = 0;
   std::vector<std::string> observed_results;
   const auto route = fixture.add(
-      311, {
-               .tools = one_tool(
-                   "forecast",
-                   [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
-                     ++handler_calls;
-                     return schemacpp::Json{.text = R"({"ok":true})"};
-                   }),
-               .max_tool_calls = 1,
-               .callbacks = {
-                   .on_tool_request = [&admissions](const scry::ToolRequest&)
-                       -> std::optional<scry::ToolRejection> {
-                     ++admissions;
-                     return std::nullopt;
-                   },
-                   .on_tool_call =
-                       [&observed_results](const scry::ToolCall& call) {
-                         observed_results.push_back(call.result.text);
-                       },
-               },
-           });
+      311,
+      {
+          .tools = one_tool(
+              "forecast",
+              [&handler_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+                ++handler_calls;
+                return schemacpp::Json{.text = R"({"ok":true})"};
+              }),
+          .max_tool_calls = 1,
+          .callbacks = {
+              .on_tool_request = [&admissions](const harnesscpp::ToolRequest&)
+                  -> std::optional<harnesscpp::ToolRejection> {
+                ++admissions;
+                return std::nullopt;
+              },
+              .on_tool_call =
+                  [&observed_results](const harnesscpp::ToolCall& call) {
+                    observed_results.push_back(call.result.text);
+                  },
+          },
+      });
   REQUIRE(fixture.push(tool_event(route->id(), "forecast", "call-1")));
   CHECK(fixture.push_and_update(tool_event(route->id(), "forecast", "call-2"))
             .events_remaining == 0);
@@ -374,25 +384,26 @@ TEST_CASE("an unknown tool spends the call limit without consulting the hook") {
   std::vector<bool> observed_errors;
   std::vector<std::string> observed_results;
   const auto route = fixture.add(
-      312, {
-               .tools = one_tool("forecast",
-                                 [](schemacpp::Json) -> scry::Result<schemacpp::Json> {
-                                   return schemacpp::Json{.text = R"({"ok":true})"};
-                                 }),
-               .max_tool_calls = 1,
-               .callbacks = {
-                   .on_tool_request = [&admissions](const scry::ToolRequest&)
-                       -> std::optional<scry::ToolRejection> {
-                     ++admissions;
-                     return std::nullopt;
-                   },
-                   .on_tool_call =
-                       [&](const scry::ToolCall& call) {
-                         observed_errors.push_back(call.is_error);
-                         observed_results.push_back(call.result.text);
-                       },
-               },
-           });
+      312,
+      {
+          .tools = one_tool("forecast",
+                            [](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+                              return schemacpp::Json{.text = R"({"ok":true})"};
+                            }),
+          .max_tool_calls = 1,
+          .callbacks = {
+              .on_tool_request = [&admissions](const harnesscpp::ToolRequest&)
+                  -> std::optional<harnesscpp::ToolRejection> {
+                ++admissions;
+                return std::nullopt;
+              },
+              .on_tool_call =
+                  [&](const harnesscpp::ToolCall& call) {
+                    observed_errors.push_back(call.is_error);
+                    observed_results.push_back(call.result.text);
+                  },
+          },
+      });
   REQUIRE(fixture.push(tool_event(route->id(), "absent_tool", "call-1")));
   CHECK(fixture.push_and_update(tool_event(route->id(), "forecast", "call-2"))
             .events_remaining == 0);
@@ -421,17 +432,17 @@ TEST_CASE("a throwing admission hook refuses the call and the turn continues") {
       {
           .tools = one_tool(
               "forecast",
-              [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+              [&handler_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
                 ++handler_calls;
                 return schemacpp::Json{.text = R"({"ok":true})"};
               }),
           .callbacks = {
-              .on_tool_request =
-                  [](const scry::ToolRequest&) -> std::optional<scry::ToolRejection> {
+              .on_tool_request = [](const harnesscpp::ToolRequest&)
+                  -> std::optional<harnesscpp::ToolRejection> {
                 throw std::runtime_error{"policy exploded"};
               },
               .on_tool_call =
-                  [&observed_results](const scry::ToolCall& call) {
+                  [&observed_results](const harnesscpp::ToolCall& call) {
                     observed_results.push_back(call.result.text);
                   },
           },
@@ -451,24 +462,24 @@ TEST_CASE("a throwing admission hook refuses the call and the turn continues") {
 
 TEST_CASE("an admission hook that disconnects suppresses its own observation") {
   PumpFixture fixture;
-  std::shared_ptr<scry::detail::TurnRoute> route;
+  std::shared_ptr<harnesscpp::detail::TurnRoute> route;
   std::size_t observer_calls = 0;
   bool disconnected = false;
   route = fixture.add(
       314,
       {
           .tools = one_tool("forecast",
-                            [](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+                            [](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
                               return schemacpp::Json{.text = R"({"ok":true})"};
                             }),
           .callbacks = {
-              .on_tool_request =
-                  [&](const scry::ToolRequest&) -> std::optional<scry::ToolRejection> {
+              .on_tool_request = [&](const harnesscpp::ToolRequest&)
+                  -> std::optional<harnesscpp::ToolRejection> {
                 disconnected = route->disconnect();
-                return scry::ToolRejection{.model_message = "no more tools"};
+                return harnesscpp::ToolRejection{.model_message = "no more tools"};
               },
               .on_tool_call =
-                  [&observer_calls](const scry::ToolCall&) { ++observer_calls; },
+                  [&observer_calls](const harnesscpp::ToolCall&) { ++observer_calls; },
           },
       });
   CHECK(fixture.push_and_update(tool_event(route->id(), "forecast", "call-1"))
@@ -487,7 +498,7 @@ TEST_CASE("an admission hook that disconnects suppresses its own observation") {
 
 TEST_CASE("an admission hook that cancels stops the call it admitted") {
   PumpFixture fixture;
-  std::shared_ptr<scry::detail::TurnRoute> route;
+  std::shared_ptr<harnesscpp::detail::TurnRoute> route;
   std::size_t handler_calls = 0;
   std::size_t observer_calls = 0;
   bool cancellation_requested = false;
@@ -496,18 +507,18 @@ TEST_CASE("an admission hook that cancels stops the call it admitted") {
       {
           .tools = one_tool(
               "forecast",
-              [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+              [&handler_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
                 ++handler_calls;
                 return schemacpp::Json{.text = R"({"ok":true})"};
               }),
           .callbacks = {
-              .on_tool_request =
-                  [&](const scry::ToolRequest&) -> std::optional<scry::ToolRejection> {
+              .on_tool_request = [&](const harnesscpp::ToolRequest&)
+                  -> std::optional<harnesscpp::ToolRejection> {
                 cancellation_requested = route->cancel();
                 return std::nullopt;
               },
               .on_tool_call =
-                  [&observer_calls](const scry::ToolCall&) { ++observer_calls; },
+                  [&observer_calls](const harnesscpp::ToolCall&) { ++observer_calls; },
           },
       });
   CHECK(fixture.push_and_update(tool_event(route->id(), "forecast", "call-1"))
@@ -522,5 +533,5 @@ TEST_CASE("an admission hook that cancels stops the call it admitted") {
   CHECK(fixture.commands->size() == 1);
   auto command = fixture.commands->try_pop();
   REQUIRE(command);
-  CHECK(std::holds_alternative<scry::detail::CancelTurnCommand>(*command));
+  CHECK(std::holds_alternative<harnesscpp::detail::CancelTurnCommand>(*command));
 }

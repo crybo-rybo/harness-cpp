@@ -4,21 +4,21 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
+#include <harnesscpp/config.hpp>
+#include <harnesscpp/harness.hpp>
+#include <harnesscpp/response_format.hpp>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <schemacpp/codec.hpp>
-#include <scry/config.hpp>
-#include <scry/harness.hpp>
-#include <scry/response_format.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-// What Scry does with a reflected tool or a typed answer: how a schemacpp
+// What harnesscpp does with a reflected tool or a typed answer: how a schemacpp
 // handler lowers into the registry, how its results and failures reach the model
-// and the host, and which category Scry gives its errors. The codec itself, its
+// and the host, and which category harnesscpp gives its errors. The codec itself, its
 // schemas, and its decode rules are tested in schemacpp's repository.
 namespace {
 
@@ -67,17 +67,18 @@ struct ConstExpectedHandler {
 // A reflected handler in the registry's shape, as ToolRegistry::add<Args>() builds
 // it.
 template <typename Args, typename Handler>
-[[nodiscard]] scry::detail::DispatchedToolHandler make_tool_handler(Handler&& handler) {
-  return scry::detail::adapt_handler(
-      schemacpp::bind_handler<Args, scry::ToolCallContext>(
+[[nodiscard]] harnesscpp::detail::DispatchedToolHandler
+make_tool_handler(Handler&& handler) {
+  return harnesscpp::detail::adapt_handler(
+      schemacpp::bind_handler<Args, harnesscpp::ToolCallContext>(
           std::forward<Handler>(handler)));
 }
 
 // A dispatchable snapshot holding one reflected handler under the given name.
-[[nodiscard]] scry::detail::ToolSnapshot
-snapshot_of(std::string name, scry::detail::DispatchedToolHandler handler) {
-  return {
-      std::make_shared<const scry::detail::RegisteredTool>(scry::detail::RegisteredTool{
+[[nodiscard]] harnesscpp::detail::ToolSnapshot
+snapshot_of(std::string name, harnesscpp::detail::DispatchedToolHandler handler) {
+  return {std::make_shared<const harnesscpp::detail::RegisteredTool>(
+      harnesscpp::detail::RegisteredTool{
           .definition =
               {
                   .name = std::move(name),
@@ -94,9 +95,9 @@ TEST_CASE("a reflected tool's decode failure keeps schemacpp's texts and issues"
   auto handler = make_tool_handler<PresenceArguments>([](PresenceArguments) {});
   auto missing = handler({}, schemacpp::Json{.text = R"({"required":"Detroit"})"});
   REQUIRE_FALSE(missing);
-  // schemacpp words the failure; Scry files it under its tool category and
+  // schemacpp words the failure; harnesscpp files it under its tool category and
   // carries the issues to the host.
-  CHECK(missing.error().category == scry::ErrorCategory::tool);
+  CHECK(missing.error().category == harnesscpp::ErrorCategory::tool);
   CHECK(missing.error().model_message == "$.nullable is a required member");
   REQUIRE(missing.error().issues.size() == 1);
   CHECK(missing.error().issues[0].kind == schemacpp::IssueKind::missing_member);
@@ -108,10 +109,10 @@ TEST_CASE("a reflected handler's private decode failure stays with the host") {
       snapshot_of("lookup", make_tool_handler<PresenceArguments>([](PresenceArguments) {
                     return schemacpp::decode<NestedResult>(R"({"label":false})");
                   }));
-  std::optional<scry::Error> observed;
-  const auto result = scry::detail::dispatch_tool(
+  std::optional<harnesscpp::Error> observed;
+  const auto result = harnesscpp::detail::dispatch_tool(
       tools,
-      scry::ToolCallBlock{
+      harnesscpp::ToolCallBlock{
           .id = "call-1",
           .name = "lookup",
           .arguments = {.text = R"({"nullable":null,"required":"ok"})"}},
@@ -132,9 +133,9 @@ TEST_CASE("reflected result-encoding failures reach the model as the fixed text"
   });
   const auto tools = snapshot_of("private_calculation", std::move(handler));
 
-  const auto result = scry::detail::dispatch_tool(
+  const auto result = harnesscpp::detail::dispatch_tool(
       tools,
-      scry::ToolCallBlock{
+      harnesscpp::ToolCallBlock{
           .id = "call-1",
           .name = "private_calculation",
           .arguments = {.text = R"({"nullable":null,"required":"value"})"},
@@ -184,11 +185,11 @@ TEST_CASE("reflected erased handlers retain move-only captures and typed errors"
 
   result = handler({}, schemacpp::Json{.text = R"({"required":"missing nullable"})"});
   REQUIRE_FALSE(result);
-  CHECK(result.error().category == scry::ErrorCategory::tool);
+  CHECK(result.error().category == harnesscpp::ErrorCategory::tool);
 }
 
 TEST_CASE("tool manifests include reflected and explicit contracts together") {
-  auto harness = scry::Harness::create(scry::test_support::test_config());
+  auto harness = harnesscpp::Harness::create(harnesscpp::test_support::test_config());
   REQUIRE(harness);
   REQUIRE(harness->tools().add<PresenceArguments>(
       {.name = "presence", .description = "Reflected arguments"}, DirectHandler{}));
@@ -196,7 +197,9 @@ TEST_CASE("tool manifests include reflected and explicit contracts together") {
       {.name = "explicit",
        .description = "Explicit arguments",
        .input_schema = {.text = R"({"type":"object"})"}},
-      [](schemacpp::Json input) -> scry::Result<schemacpp::Json> { return input; }));
+      [](schemacpp::Json input) -> harnesscpp::Result<schemacpp::Json> {
+        return input;
+      }));
 
   const auto manifest = harness->tools().to_json();
   REQUIRE(manifest);
@@ -208,7 +211,7 @@ TEST_CASE("tool manifests include reflected and explicit contracts together") {
 }
 
 TEST_CASE("reflected handlers may take the call context as a leading parameter") {
-  auto created = scry::Harness::create(scry::test_support::test_config());
+  auto created = harnesscpp::Harness::create(harnesscpp::test_support::test_config());
   REQUIRE(created);
   auto harness = std::move(*created);
 
@@ -219,7 +222,7 @@ TEST_CASE("reflected handlers may take the call context as a leading parameter")
           .name = "contextual",
           .description = "Record the call it was invoked for",
       },
-      [&](const scry::ToolCallContext& context, PresenceArguments arguments) {
+      [&](const harnesscpp::ToolCallContext& context, PresenceArguments arguments) {
         // The views borrow from the live call block, so the test owns copies.
         observed_call_id = std::string{context.call_id};
         observed_tool_name = std::string{context.tool_name};
@@ -234,16 +237,17 @@ TEST_CASE("reflected handlers may take the call context as a leading parameter")
   CHECK(harness.tools().size() == 2);
 
   const auto snapshot =
-      scry::detail::ToolRegistryAccess::snapshot(harness.tools()).entries;
+      harnesscpp::detail::ToolRegistryAccess::snapshot(harness.tools()).entries;
   REQUIRE(snapshot);
   const auto arguments =
       schemacpp::Json{.text = R"({"nullable":null,"required":"value"})"};
 
-  const auto contextual = scry::detail::dispatch_tool(
+  const auto contextual = harnesscpp::detail::dispatch_tool(
       *snapshot,
-      scry::ToolCallBlock{.id = "call-9", .name = "contextual", .arguments = arguments},
-      scry::ToolCallContext{
-          .turn_id = scry::TurnId{.value = 3},
+      harnesscpp::ToolCallBlock{
+          .id = "call-9", .name = "contextual", .arguments = arguments},
+      harnesscpp::ToolCallContext{
+          .turn_id = harnesscpp::TurnId{.value = 3},
           .call_id = "call-9",
           .tool_name = "contextual",
           .round = 1,
@@ -255,52 +259,53 @@ TEST_CASE("reflected handlers may take the call context as a leading parameter")
   CHECK(observed_call_id == "call-9");
   CHECK(observed_tool_name == "contextual");
 
-  const auto plain = scry::detail::dispatch_tool(
+  const auto plain = harnesscpp::detail::dispatch_tool(
       *snapshot,
-      scry::ToolCallBlock{.id = "call-10", .name = "plain", .arguments = arguments}, {},
-      1024);
+      harnesscpp::ToolCallBlock{
+          .id = "call-10", .name = "plain", .arguments = arguments},
+      {}, 1024);
   REQUIRE(plain);
   CHECK(plain->result.text == R"({"label":""})");
 }
 
 TEST_CASE("a dynamic tool forwards a schemacpp decode failure with tool_error") {
-  // A dynamic handler returns scry::Result, and schemacpp's errors have no
-  // category. scry::tool_error() files one as a tool error and keeps its texts
+  // A dynamic handler returns harnesscpp::Result, and schemacpp's errors have no
+  // category. harnesscpp::tool_error() files one as a tool error and keeps its texts
   // and issues, so the model and the host get what a reflected tool gives them.
   const auto tools = snapshot_of(
       "presence",
-      [](const scry::ToolCallContext&,
-         const schemacpp::Json& arguments) -> scry::Result<schemacpp::Json> {
+      [](const harnesscpp::ToolCallContext&,
+         const schemacpp::Json& arguments) -> harnesscpp::Result<schemacpp::Json> {
         auto decoded = schemacpp::decode<PresenceArguments>(arguments);
         if (!decoded) {
-          return std::unexpected(scry::tool_error(std::move(decoded.error())));
+          return std::unexpected(harnesscpp::tool_error(std::move(decoded.error())));
         }
         return schemacpp::Json{.text = "{}"};
       });
 
-  std::optional<scry::Error> handler_error;
+  std::optional<harnesscpp::Error> handler_error;
   const auto result =
-      scry::detail::dispatch_tool(tools,
-                                  scry::ToolCallBlock{
-                                      .id = "call-1",
-                                      .name = "presence",
-                                      .arguments = {.text = R"({"required":7})"},
-                                  },
-                                  {}, 1024, &handler_error);
+      harnesscpp::detail::dispatch_tool(tools,
+                                        harnesscpp::ToolCallBlock{
+                                            .id = "call-1",
+                                            .name = "presence",
+                                            .arguments = {.text = R"({"required":7})"},
+                                        },
+                                        {}, 1024, &handler_error);
 
   REQUIRE(result);
   CHECK(result->is_error);
   CHECK(result->result.text ==
         R"({"error":"$.nullable is a required member\n$.required must be a string"})");
   REQUIRE(handler_error);
-  CHECK(handler_error->category == scry::ErrorCategory::tool);
+  CHECK(handler_error->category == harnesscpp::ErrorCategory::tool);
   CHECK(handler_error->issues.size() == 2);
 }
 
 TEST_CASE("response_format validators report a rejected answer as invalid_argument") {
-  // schemacpp's errors carry no category; Scry files a rejected typed answer
+  // schemacpp's errors carry no category; harnesscpp files a rejected typed answer
   // under invalid_argument, with the decoder's host and model texts.
-  auto format = scry::response_format<PresenceArguments>();
+  auto format = harnesscpp::response_format<PresenceArguments>();
   REQUIRE(format.validate);
   CHECK(format.schema.text == schemacpp::input_schema_v<PresenceArguments>);
   CHECK(
@@ -308,13 +313,13 @@ TEST_CASE("response_format validators report a rejected answer as invalid_argume
 
   const auto missing = format.validate(schemacpp::Json{.text = R"({"required":"ok"})"});
   REQUIRE_FALSE(missing);
-  CHECK(missing.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(missing.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(missing.error().message == "$.nullable is a required member");
   CHECK(missing.error().model_message == "$.nullable is a required member");
 
   const auto malformed = format.validate(schemacpp::Json{.text = "{"});
   REQUIRE_FALSE(malformed);
-  CHECK(malformed.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(malformed.error().category == harnesscpp::ErrorCategory::invalid_argument);
   constexpr std::string_view text =
       "JSON text is not valid JSON: unexpected end of input at line 1, column 2";
   CHECK(malformed.error().message == text);
@@ -326,26 +331,27 @@ TEST_CASE("response_format honors DecodeOptions without changing its schema") {
   const schemacpp::Json stringified{.text =
                                         R"({"score":"4","ok":"true","tags":"[1,2]"})"};
 
-  auto strict = scry::response_format<CoercedAnswer>();
+  auto strict = harnesscpp::response_format<CoercedAnswer>();
   CHECK(strict.schema.text == expected_schema);
   CHECK(strict.validate(
       schemacpp::Json{.text = R"({"score":4,"ok":true,"tags":[1,2]})"}));
   const auto rejected = strict.validate(stringified);
   REQUIRE_FALSE(rejected);
-  CHECK(rejected.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(rejected.error().category == harnesscpp::ErrorCategory::invalid_argument);
 
   const schemacpp::Json only_scalars{.text =
                                          R"({"score":"4","ok":"true","tags":[1,2]})"};
   const schemacpp::Json only_structures{.text =
                                             R"({"score":4,"ok":true,"tags":"[1,2]"})"};
-  auto scalars = scry::response_format<CoercedAnswer>({.coerce_scalars = true});
-  auto structures = scry::response_format<CoercedAnswer>({.coerce_structures = true});
+  auto scalars = harnesscpp::response_format<CoercedAnswer>({.coerce_scalars = true});
+  auto structures =
+      harnesscpp::response_format<CoercedAnswer>({.coerce_structures = true});
   CHECK(scalars.validate(only_scalars));
   CHECK_FALSE(scalars.validate(only_structures));
   CHECK(structures.validate(only_structures));
   CHECK_FALSE(structures.validate(only_scalars));
 
-  auto coerced = scry::response_format<CoercedAnswer>(
+  auto coerced = harnesscpp::response_format<CoercedAnswer>(
       {.coerce_scalars = true, .coerce_structures = true});
   CHECK(coerced.schema.text == expected_schema);
   CHECK(coerced.validate(stringified));
@@ -354,29 +360,30 @@ TEST_CASE("response_format honors DecodeOptions without changing its schema") {
   const auto out_of_range = coerced.validate(
       schemacpp::Json{.text = R"({"score":"9","ok":"true","tags":"[1,2]"})"});
   REQUIRE_FALSE(out_of_range);
-  CHECK(out_of_range.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(out_of_range.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(out_of_range.error().model_message == "$.score must be at most 5");
 
   const auto failed_check = coerced.validate(
       schemacpp::Json{.text = R"({"score":"3","ok":"true","tags":"[1,2]"})"});
   REQUIRE_FALSE(failed_check);
-  CHECK(failed_check.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(failed_check.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(failed_check.error().model_message == "$.score must be even");
 }
 
 TEST_CASE("detail::answered fallback decode honors DecodeOptions") {
-  scry::Completion completion{
+  harnesscpp::Completion completion{
       .structured =
           schemacpp::Json{.text = R"({"score":"4","ok":"true","tags":"[1,2]"})"},
   };
 
-  std::optional<scry::detail::AcceptedAnswer<CoercedAnswer>> empty_strict;
-  const auto rejected = scry::detail::answered<CoercedAnswer>(completion, empty_strict);
+  std::optional<harnesscpp::detail::AcceptedAnswer<CoercedAnswer>> empty_strict;
+  const auto rejected =
+      harnesscpp::detail::answered<CoercedAnswer>(completion, empty_strict);
   REQUIRE_FALSE(rejected);
-  CHECK(rejected.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(rejected.error().category == harnesscpp::ErrorCategory::invalid_argument);
 
-  std::optional<scry::detail::AcceptedAnswer<CoercedAnswer>> empty_coerced;
-  const auto decoded = scry::detail::answered<CoercedAnswer>(
+  std::optional<harnesscpp::detail::AcceptedAnswer<CoercedAnswer>> empty_coerced;
+  const auto decoded = harnesscpp::detail::answered<CoercedAnswer>(
       std::move(completion), empty_coerced,
       {.coerce_scalars = true, .coerce_structures = true});
   REQUIRE(decoded);

@@ -1,5 +1,5 @@
+#include <harnesscpp/harnesscpp.hpp>
 #include <iostream>
-#include <scry/scry.hpp>
 #include <string>
 #include <utility>
 
@@ -11,19 +11,19 @@
 }
 
 int main() {
-  scry::ToolRegistry tools;
+  harnesscpp::ToolRegistry tools;
   if (auto added = tools.add<^^weather>(); !added) {
     std::cerr << added.error().message << '\n';
     return 1;
   }
 
   // A local Ollama server: `ollama pull qwen2.5:7b`.
-  auto harness =
-      scry::Harness::create({.base_url = "http://127.0.0.1:11434/v1",
-                             .model = "qwen2.5:7b",
-                             .dialect = scry::ProviderDialect::openai_compatible},
-                            std::move(tools));
-  auto conversation = scry::Conversation::create();
+  auto harness = harnesscpp::Harness::create(
+      {.base_url = "http://127.0.0.1:11434/v1",
+       .model = "qwen2.5:7b",
+       .dialect = harnesscpp::ProviderDialect::openai_compatible},
+      std::move(tools));
+  auto conversation = harnesscpp::Conversation::create();
   if (!harness || !conversation) {
     std::cerr << (harness ? conversation.error() : harness.error()).message << '\n';
     return 1;

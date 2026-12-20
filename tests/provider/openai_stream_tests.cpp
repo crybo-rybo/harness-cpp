@@ -11,9 +11,9 @@
 
 namespace {
 
-using namespace scry;
-using namespace scry::detail;
-using namespace scry::test_fixtures;
+using namespace harnesscpp;
+using namespace harnesscpp::detail;
+using namespace harnesscpp::test_fixtures;
 
 // Most OpenAI data arrives as unnamed `message` events.
 [[nodiscard]] StreamResult event(const ProviderAdapter& adapter,

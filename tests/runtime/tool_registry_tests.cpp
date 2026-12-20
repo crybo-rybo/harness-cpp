@@ -1,39 +1,39 @@
 #include "runtime/tool_registry_impl.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <harnesscpp/tool_registry.hpp>
 #include <memory>
-#include <scry/tool_registry.hpp>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace {
 
-[[nodiscard]] scry::ToolDefinition definition(
+[[nodiscard]] harnesscpp::ToolDefinition definition(
     std::string name = "forecast",
     std::string schema =
         R"({"type":"object","required":["city"],"properties":{"city":{"type":"string","description":"Place"}}})") {
-  return scry::ToolDefinition{
+  return harnesscpp::ToolDefinition{
       .name = std::move(name),
       .description = "Get a forecast",
       .input_schema = schemacpp::Json{.text = std::move(schema)},
   };
 }
 
-[[nodiscard]] scry::ToolHandler
+[[nodiscard]] harnesscpp::ToolHandler
 handler(const std::shared_ptr<int>& calls = std::make_shared<int>(0)) {
-  return scry::ToolHandler{
-      [calls](schemacpp::Json input) -> scry::Result<schemacpp::Json> {
+  return harnesscpp::ToolHandler{
+      [calls](schemacpp::Json input) -> harnesscpp::Result<schemacpp::Json> {
         ++*calls;
         return input;
       }};
 }
 
-[[nodiscard]] scry::ContextualToolHandler
+[[nodiscard]] harnesscpp::ContextualToolHandler
 contextual_handler(const std::shared_ptr<int>& calls = std::make_shared<int>(0)) {
-  return scry::ContextualToolHandler{
-      [calls](const scry::ToolCallContext&,
-              schemacpp::Json input) -> scry::Result<schemacpp::Json> {
+  return harnesscpp::ContextualToolHandler{
+      [calls](const harnesscpp::ToolCallContext&,
+              schemacpp::Json input) -> harnesscpp::Result<schemacpp::Json> {
         ++*calls;
         return input;
       }};
@@ -41,26 +41,27 @@ contextual_handler(const std::shared_ptr<int>& calls = std::make_shared<int>(0))
 
 // Registrations hold one handler shape, so every direct invocation in this suite
 // names the call it stands in for.
-[[nodiscard]] scry::Result<schemacpp::Json>
-invoke(const scry::detail::RegisteredTool& tool, std::string arguments) {
-  return tool.handler(scry::ToolCallContext{.tool_name = tool.definition.name},
+[[nodiscard]] harnesscpp::Result<schemacpp::Json>
+invoke(const harnesscpp::detail::RegisteredTool& tool, std::string arguments) {
+  return tool.handler(harnesscpp::ToolCallContext{.tool_name = tool.definition.name},
                       schemacpp::Json{.text = std::move(arguments)});
 }
 
 // The registrations a Harness would freeze for its next turn.
-[[nodiscard]] scry::detail::ToolSnapshot entries(scry::ToolRegistry& registry) {
-  return *scry::detail::ToolRegistryAccess::snapshot(registry).entries;
+[[nodiscard]] harnesscpp::detail::ToolSnapshot
+entries(harnesscpp::ToolRegistry& registry) {
+  return *harnesscpp::detail::ToolRegistryAccess::snapshot(registry).entries;
 }
 
 } // namespace
 
 TEST_CASE("tool registration accepts only JSON object schemas and canonicalizes them") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
 
   auto status =
       registry.add_dynamic(definition("malformed", "{"), contextual_handler());
   REQUIRE_FALSE(status);
-  CHECK(status.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(status.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(status.error().message ==
         "tool input schema must be a valid JSON object: JSON text is not valid: "
         "unexpected end of input at line 1, column 2");
@@ -68,11 +69,11 @@ TEST_CASE("tool registration accepts only JSON object schemas and canonicalizes 
   status = registry.add_dynamic(definition("array", R"(["not","an","object"])"),
                                 contextual_handler());
   REQUIRE_FALSE(status);
-  CHECK(status.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(status.error().category == harnesscpp::ErrorCategory::invalid_argument);
 
   status = registry.add_dynamic(definition("empty", ""), contextual_handler());
   REQUIRE_FALSE(status);
-  CHECK(status.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(status.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(registry.empty());
 
   REQUIRE(registry.add_dynamic(definition(), contextual_handler()));
@@ -85,7 +86,7 @@ TEST_CASE("tool registration accepts only JSON object schemas and canonicalizes 
 }
 
 TEST_CASE("tool registration is additive and duplicate names do not replace records") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add_dynamic(definition(), contextual_handler()));
   const auto original = entries(registry).front();
 
@@ -94,53 +95,54 @@ TEST_CASE("tool registration is additive and duplicate names do not replace reco
       contextual_handler());
 
   REQUIRE_FALSE(status);
-  CHECK(status.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(status.error().category == harnesscpp::ErrorCategory::invalid_argument);
   const auto registered = entries(registry);
   REQUIRE(registered.size() == 1);
   CHECK(registered.front() == original);
 }
 
 TEST_CASE("tool registration argument failures report invalid_argument") {
-  scry::ToolRegistry registry;
+  harnesscpp::ToolRegistry registry;
 
   auto empty_name = registry.add_dynamic(definition(""), contextual_handler());
   REQUIRE_FALSE(empty_name);
-  CHECK(empty_name.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(empty_name.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(empty_name.error().message == "tool name must not be empty");
 
   // An empty dynamic handler adapts to an empty dispatched one rather than to a
   // wrapper that would throw on the first call, so both spellings are rejected
   // at registration.
-  auto empty_handler = registry.add_dynamic(definition(), scry::ToolHandler{});
+  auto empty_handler = registry.add_dynamic(definition(), harnesscpp::ToolHandler{});
   REQUIRE_FALSE(empty_handler);
-  CHECK(empty_handler.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(empty_handler.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(empty_handler.error().message == "tool handler must not be empty");
 
   auto empty_contextual =
-      registry.add_dynamic(definition(), scry::ContextualToolHandler{});
+      registry.add_dynamic(definition(), harnesscpp::ContextualToolHandler{});
   REQUIRE_FALSE(empty_contextual);
-  CHECK(empty_contextual.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(empty_contextual.error().category ==
+        harnesscpp::ErrorCategory::invalid_argument);
   CHECK(empty_contextual.error().message == "tool handler must not be empty");
 
   REQUIRE(registry.add_dynamic(definition(), contextual_handler()));
   auto duplicate = registry.add_dynamic(definition(), contextual_handler());
   REQUIRE_FALSE(duplicate);
-  CHECK(duplicate.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(duplicate.error().category == harnesscpp::ErrorCategory::invalid_argument);
   CHECK(registry.size() == 1);
 }
 
 TEST_CASE("tool snapshots retain immutable registrations across later additions") {
   auto calls = std::make_shared<int>(0);
-  scry::detail::FrozenToolSnapshot snapshot{};
+  harnesscpp::detail::FrozenToolSnapshot snapshot{};
   {
-    scry::ToolRegistry registry;
+    harnesscpp::ToolRegistry registry;
     REQUIRE(registry.add_dynamic(definition(), contextual_handler(calls)));
 
-    snapshot = scry::detail::ToolRegistryAccess::snapshot(registry);
+    snapshot = harnesscpp::detail::ToolRegistryAccess::snapshot(registry);
     REQUIRE(snapshot.entries->size() == 1);
     REQUIRE(registry.add_dynamic(definition("current_time", R"({"type":"object"})"),
                                  contextual_handler()));
-    const auto current = scry::detail::ToolRegistryAccess::snapshot(registry);
+    const auto current = harnesscpp::detail::ToolRegistryAccess::snapshot(registry);
     CHECK(current.entries->size() == 2);
     REQUIRE(current.schemas->size() == 2);
     CHECK(current.schemas->back().name == "current_time");
@@ -167,7 +169,7 @@ TEST_CASE("a standalone registry exports its manifest without a Harness or its "
   // No Config, no libcurl, no worker: a registry is a plain value, so a build or
   // CI step can emit the tool contract from a program that never talks to a
   // provider.
-  scry::ToolRegistry tools;
+  harnesscpp::ToolRegistry tools;
   CHECK(tools.empty());
   const auto empty = tools.to_json();
   REQUIRE(empty);
@@ -198,10 +200,10 @@ TEST_CASE("a standalone registry exports its manifest without a Harness or its "
 }
 
 TEST_CASE("a moved-from registry is inactive and reports invalid_state") {
-  scry::ToolRegistry tools;
+  harnesscpp::ToolRegistry tools;
   REQUIRE(tools.add_dynamic(definition(), handler()));
 
-  const scry::ToolRegistry adopted{std::move(tools)};
+  const harnesscpp::ToolRegistry adopted{std::move(tools)};
   CHECK(adopted.size() == 1);
   CHECK(adopted.contains("forecast"));
 
@@ -214,14 +216,14 @@ TEST_CASE("a moved-from registry is inactive and reports invalid_state") {
   const auto added =
       tools.add_dynamic(definition("another", R"({"type":"object"})"), handler());
   REQUIRE_FALSE(added);
-  CHECK(added.error().category == scry::ErrorCategory::invalid_state);
+  CHECK(added.error().category == harnesscpp::ErrorCategory::invalid_state);
 
   const auto manifest = tools.to_json();
   REQUIRE_FALSE(manifest);
-  CHECK(manifest.error().category == scry::ErrorCategory::invalid_state);
+  CHECK(manifest.error().category == harnesscpp::ErrorCategory::invalid_state);
 
   // Move-assigning a fresh registry makes the variable usable again.
-  tools = scry::ToolRegistry{};
+  tools = harnesscpp::ToolRegistry{};
   // NOLINTEND(bugprone-use-after-move)
   REQUIRE(tools.add_dynamic(definition(), handler()));
   CHECK(tools.size() == 1);

@@ -14,6 +14,6 @@ WarningsAsErrors: '*'
 HeaderFilterRegex: '^.*/(include|src|tests|examples)/.*'
 CheckOptions:
   readability-function-cognitive-complexity.Threshold: '25'
-# Allocation failures are outside Scry's failure-as-value contract, including main().
+# Allocation failures are outside harnesscpp's failure-as-value contract, including main().
 # Explicit aggregate defaults keep partial designated initialization warning-clean.
 ...

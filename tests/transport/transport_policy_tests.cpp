@@ -7,19 +7,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <curl/curl.h>
+#include <harnesscpp/error.hpp>
+#include <harnesscpp/turn_id.hpp>
 #include <limits>
 #include <optional>
-#include <scry/error.hpp>
-#include <scry/turn_id.hpp>
 #include <string>
 #include <string_view>
 
 namespace {
 
-using scry::ErrorCategory;
-using scry::HttpHeader;
+using harnesscpp::ErrorCategory;
+using harnesscpp::HttpHeader;
 
-void check_category(const scry::Error& error, const ErrorCategory category,
+void check_category(const harnesscpp::Error& error, const ErrorCategory category,
                     const bool retryable, const char* message) {
   CHECK(error.category == category);
   CHECK(error.retryable == retryable);
@@ -29,16 +29,16 @@ void check_category(const scry::Error& error, const ErrorCategory category,
 } // namespace
 
 TEST_CASE("transport request validation rejects incomplete requests") {
-  using scry::detail::transport_policy::validate_request;
+  using harnesscpp::detail::transport_policy::validate_request;
 
-  scry::detail::BodyChunkSink body_sink{
-      [](std::string_view) -> scry::Status { return {}; }};
-  auto request = scry::detail::TransportRequest{
+  harnesscpp::detail::BodyChunkSink body_sink{
+      [](std::string_view) -> harnesscpp::Status { return {}; }};
+  auto request = harnesscpp::detail::TransportRequest{
       .url = "https://example.invalid/messages",
   };
   CHECK(validate_request(request, body_sink));
 
-  scry::detail::BodyChunkSink missing_sink;
+  harnesscpp::detail::BodyChunkSink missing_sink;
   auto result = validate_request(request, missing_sink);
   REQUIRE_FALSE(result);
   CHECK(result.error().category == ErrorCategory::invalid_state);
@@ -57,18 +57,18 @@ TEST_CASE("transport request validation rejects incomplete requests") {
 
 TEST_CASE("transport timeout validation requires positive bounds") {
   using namespace std::chrono_literals;
-  using scry::detail::transport_policy::validate_timeouts;
+  using harnesscpp::detail::transport_policy::validate_timeouts;
 
   // An unset total transfer bound is the default and is accepted; a set one must
   // be positive like every other bound.
   CHECK(validate_timeouts({}));
   CHECK(validate_timeouts({.transfer = 1ms}));
   for (const auto& timeouts : {
-           scry::TransportTimeouts{.connect = 0ms},
-           scry::TransportTimeouts{.idle = 0ms},
-           scry::TransportTimeouts{.transfer = 0ms},
-           scry::TransportTimeouts{.transfer = -1ms},
-           scry::TransportTimeouts{.shutdown = 0ms},
+           harnesscpp::TransportTimeouts{.connect = 0ms},
+           harnesscpp::TransportTimeouts{.idle = 0ms},
+           harnesscpp::TransportTimeouts{.transfer = 0ms},
+           harnesscpp::TransportTimeouts{.transfer = -1ms},
+           harnesscpp::TransportTimeouts{.shutdown = 0ms},
        }) {
     const auto result = validate_timeouts(timeouts);
     REQUIRE_FALSE(result);
@@ -77,7 +77,7 @@ TEST_CASE("transport timeout validation requires positive bounds") {
 }
 
 TEST_CASE("transport header validation accepts RFC tokens and rejects injection") {
-  using scry::detail::transport_policy::validate_headers;
+  using harnesscpp::detail::transport_policy::validate_headers;
 
   CHECK(validate_headers({}));
   CHECK(validate_headers({HttpHeader{.name = "x!#$%&'*+-.^_`|~", .value = "safe"}}));
@@ -109,7 +109,7 @@ TEST_CASE("transport header validation accepts RFC tokens and rejects injection"
 }
 
 TEST_CASE("transport header names compare case-insensitively") {
-  using scry::detail::transport_policy::header_name_equal;
+  using harnesscpp::detail::transport_policy::header_name_equal;
 
   CHECK(header_name_equal("Content-Length", "content-length"));
   CHECK_FALSE(header_name_equal("content", "content-length"));
@@ -118,7 +118,7 @@ TEST_CASE("transport header names compare case-insensitively") {
 }
 
 TEST_CASE("transport size parsing rejects malformed and overflowing values") {
-  using scry::detail::transport_policy::parse_size;
+  using harnesscpp::detail::transport_policy::parse_size;
 
   CHECK(parse_size("42") == 42);
   CHECK(parse_size(std::to_string(std::numeric_limits<std::size_t>::max())) ==
@@ -132,7 +132,7 @@ TEST_CASE("transport size parsing rejects malformed and overflowing values") {
 }
 
 TEST_CASE("HTTP status policy maps retryability and preserves correlation") {
-  using scry::detail::transport_policy::http_error;
+  using harnesscpp::detail::transport_policy::http_error;
 
   struct Case {
     std::int32_t status;
@@ -162,7 +162,7 @@ TEST_CASE("HTTP status policy maps retryability and preserves correlation") {
 }
 
 TEST_CASE("HTTP error detail extracts only a sanitized provider token") {
-  using scry::detail::transport_policy::http_error_detail;
+  using harnesscpp::detail::transport_policy::http_error_detail;
 
   CHECK(http_error_detail(
             R"({"type":"error","error":{"type":"not_found_error","message":"secret"}})",
@@ -192,8 +192,8 @@ TEST_CASE("HTTP error detail extracts only a sanitized provider token") {
 }
 
 TEST_CASE("a retained error body stops growing at the documented cap") {
-  using scry::detail::transport_policy::append_error_body;
-  using scry::detail::transport_policy::maximum_error_body_bytes;
+  using harnesscpp::detail::transport_policy::append_error_body;
+  using harnesscpp::detail::transport_policy::maximum_error_body_bytes;
 
   std::string body;
   append_error_body(body, std::string(maximum_error_body_bytes - 1, 'a'));
@@ -205,7 +205,7 @@ TEST_CASE("a retained error body stops growing at the documented cap") {
 }
 
 TEST_CASE("provider detail policy accepts only bounded structured identifiers") {
-  using scry::detail::transport_policy::sanitize_provider_detail;
+  using harnesscpp::detail::transport_policy::sanitize_provider_detail;
 
   CHECK(sanitize_provider_detail("anthropic:overloaded_error") ==
         "anthropic:overloaded_error");
@@ -227,17 +227,17 @@ TEST_CASE("provider detail policy accepts only bounded structured identifiers") 
 }
 
 TEST_CASE("curl error classification prefers consumer errors and cancellation causes") {
-  using scry::detail::curl_error::AbortCause;
-  using scry::detail::curl_error::classify;
+  using harnesscpp::detail::curl_error::AbortCause;
+  using harnesscpp::detail::curl_error::classify;
 
-  const scry::Error callback{
+  const harnesscpp::Error callback{
       .category = ErrorCategory::tool,
       .retryable = true,
       .attempt = 3,
       .message = "consumer failed",
       .provider_detail = "provider:safe_code",
       .retry_after = std::chrono::milliseconds{17},
-      .turn_id = scry::TurnId{42},
+      .turn_id = harnesscpp::TurnId{42},
       .provider_request_id = "body-request",
   };
   const auto preserved =
@@ -261,8 +261,8 @@ TEST_CASE("curl error classification prefers consumer errors and cancellation ca
 }
 
 TEST_CASE("curl error classification maps transfer codes onto error categories") {
-  using scry::detail::curl_error::AbortCause;
-  using scry::detail::curl_error::classify;
+  using harnesscpp::detail::curl_error::AbortCause;
+  using harnesscpp::detail::curl_error::classify;
 
   struct Case {
     CURLcode code;

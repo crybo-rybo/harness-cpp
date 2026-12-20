@@ -13,12 +13,12 @@
 
 namespace {
 
-using namespace scry;
-using namespace scry::detail;
-using namespace scry::test_fixtures;
+using namespace harnesscpp;
+using namespace harnesscpp::detail;
+using namespace harnesscpp::test_fixtures;
 
 [[nodiscard]] std::string stream_fixture() {
-  return scry::test_fixtures::anthropic_fixture("stream.sse");
+  return harnesscpp::test_fixtures::anthropic_fixture("stream.sse");
 }
 
 // Every decoded event of the whole response lands in one caller-owned sink, so

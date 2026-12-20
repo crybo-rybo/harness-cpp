@@ -4,7 +4,7 @@
 #include <cassert>
 #include <ranges>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 namespace {
 
 // An answered turn's final message ends with the answer's text block, which is
@@ -321,4 +321,4 @@ void PumpState::clean_routes() {
   });
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

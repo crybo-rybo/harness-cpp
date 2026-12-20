@@ -11,8 +11,8 @@
 #include <utility>
 #include <variant>
 
-using namespace scry::test_support;
-using scry::detail::ToolCallRole;
+using namespace harnesscpp::test_support;
+using harnesscpp::detail::ToolCallRole;
 
 // The host side of a typed turn: the route validates a candidate answer on the
 // update() thread and posts the verdict, and the pump turns an answered
@@ -20,10 +20,12 @@ using scry::detail::ToolCallRole;
 namespace {
 
 // The next command the pump posted, which has to be an answer acceptance.
-[[nodiscard]] scry::detail::AnswerAcceptedCommand pop_acceptance(PumpFixture& fixture) {
+[[nodiscard]] harnesscpp::detail::AnswerAcceptedCommand
+pop_acceptance(PumpFixture& fixture) {
   auto command = fixture.commands->try_pop();
   REQUIRE(command);
-  auto* const accepted = std::get_if<scry::detail::AnswerAcceptedCommand>(&*command);
+  auto* const accepted =
+      std::get_if<harnesscpp::detail::AnswerAcceptedCommand>(&*command);
   REQUIRE(accepted);
   return std::move(*accepted);
 }
@@ -34,22 +36,22 @@ struct HookCounts {
   std::size_t observations{};
 };
 
-[[nodiscard]] scry::TurnCallbacks counting_hooks(HookCounts& counts) {
+[[nodiscard]] harnesscpp::TurnCallbacks counting_hooks(HookCounts& counts) {
   return {
-      .on_tool_request =
-          [&counts](const scry::ToolRequest&) -> std::optional<scry::ToolRejection> {
+      .on_tool_request = [&counts](const harnesscpp::ToolRequest&)
+          -> std::optional<harnesscpp::ToolRejection> {
         ++counts.requests;
         return std::nullopt;
       },
-      .on_tool_call = [&counts](const scry::ToolCall&) { ++counts.observations; },
+      .on_tool_call = [&counts](const harnesscpp::ToolCall&) { ++counts.observations; },
   };
 }
 
-[[nodiscard]] scry::AnswerValidator rejecting(std::string model_message) {
+[[nodiscard]] harnesscpp::AnswerValidator rejecting(std::string model_message) {
   return [model_message =
-              std::move(model_message)](const schemacpp::Json&) -> scry::Status {
-    return std::unexpected(scry::Error{
-        .category = scry::ErrorCategory::invalid_argument,
+              std::move(model_message)](const schemacpp::Json&) -> harnesscpp::Status {
+    return std::unexpected(harnesscpp::Error{
+        .category = harnesscpp::ErrorCategory::invalid_argument,
         .message = "host-only diagnostic",
         .model_message = model_message,
     });
@@ -64,14 +66,15 @@ TEST_CASE("the answer validator runs on the update thread and accepts the answer
   std::thread::id validator_thread{};
   std::string validated;
   const auto route = fixture.add(
-      401, {
-               .callbacks = counting_hooks(hooks),
-               .validate_answer = [&](const schemacpp::Json& answer) -> scry::Status {
-                 validator_thread = std::this_thread::get_id();
-                 validated = answer.text;
-                 return {};
-               },
-           });
+      401,
+      {
+          .callbacks = counting_hooks(hooks),
+          .validate_answer = [&](const schemacpp::Json& answer) -> harnesscpp::Status {
+            validator_thread = std::this_thread::get_id();
+            validated = answer.text;
+            return {};
+          },
+      });
   REQUIRE(fixture.push(answer_event(route->id())));
 
   CHECK(fixture.update().callbacks_delivered == 1);
@@ -117,12 +120,12 @@ TEST_CASE("a validator that publishes nothing or throws is answered like a handl
   const bool throws = GENERATE(false, true);
   PumpFixture fixture;
   const auto route = fixture.add(
-      404,
-      {.validate_answer =
-           throws ? scry::AnswerValidator{[](const schemacpp::Json&) -> scry::Status {
-             throw std::runtime_error{"secret detail"};
-           }}
-                  : rejecting("")});
+      404, {.validate_answer =
+                throws ? harnesscpp::AnswerValidator{[](const schemacpp::Json&)
+                                                         -> harnesscpp::Status {
+                  throw std::runtime_error{"secret detail"};
+                }}
+                       : rejecting("")});
 
   static_cast<void>(fixture.push_and_update(answer_event(route->id())));
 
@@ -142,13 +145,14 @@ TEST_CASE("a misplaced answer is refused without its validator or the call limit
       {
           .tools = one_tool(
               "forecast",
-              [&handler_calls](schemacpp::Json) -> scry::Result<schemacpp::Json> {
+              [&handler_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
                 ++handler_calls;
                 return schemacpp::Json{.text = "{}"};
               }),
           .max_tool_calls = 1,
           .callbacks = counting_hooks(hooks),
-          .validate_answer = [&validations](const schemacpp::Json&) -> scry::Status {
+          .validate_answer =
+              [&validations](const schemacpp::Json&) -> harnesscpp::Status {
             ++validations;
             return {};
           },
@@ -177,9 +181,9 @@ TEST_CASE("a misplaced answer is refused without its validator or the call limit
 
 TEST_CASE("a validator that cancels the turn posts no verdict") {
   PumpFixture fixture;
-  std::shared_ptr<scry::detail::TurnRoute> route;
+  std::shared_ptr<harnesscpp::detail::TurnRoute> route;
   route = fixture.add(
-      407, {.validate_answer = [&route](const schemacpp::Json&) -> scry::Status {
+      407, {.validate_answer = [&route](const schemacpp::Json&) -> harnesscpp::Status {
         static_cast<void>(route->cancel());
         return {};
       }});
@@ -188,33 +192,32 @@ TEST_CASE("a validator that cancels the turn posts no verdict") {
   // The cancellation itself is the only command: no verdict follows it.
   auto command = fixture.commands->try_pop();
   REQUIRE(command);
-  CHECK(std::holds_alternative<scry::detail::CancelTurnCommand>(*command));
+  CHECK(std::holds_alternative<harnesscpp::detail::CancelTurnCommand>(*command));
   CHECK_FALSE(fixture.commands->try_pop());
 }
 
 TEST_CASE("an answer of a turn cancelled from a callback is never validated") {
   PumpFixture fixture;
-  std::shared_ptr<scry::detail::TurnRoute> route;
+  std::shared_ptr<harnesscpp::detail::TurnRoute> route;
   std::size_t validations = 0;
-  route = fixture.add(
-      408,
-      {
-          .callbacks = {.on_text_delta =
-                            [&route](std::string_view) {
-                              static_cast<void>(route->cancel());
-                            }},
-          .validate_answer = [&validations](const schemacpp::Json&) -> scry::Status {
-            ++validations;
-            return {};
-          },
-      });
+  route = fixture.add(408, {
+                               .callbacks = {.on_text_delta =
+                                                 [&route](std::string_view) {
+                                                   static_cast<void>(route->cancel());
+                                                 }},
+                               .validate_answer = [&validations](const schemacpp::Json&)
+                                   -> harnesscpp::Status {
+                                 ++validations;
+                                 return {};
+                               },
+                           });
   REQUIRE(fixture.push_delta(route->id(), "thinking"));
   static_cast<void>(fixture.push_and_update(answer_event(route->id())));
 
   CHECK(validations == 0);
   auto command = fixture.commands->try_pop();
   REQUIRE(command);
-  CHECK(std::holds_alternative<scry::detail::CancelTurnCommand>(*command));
+  CHECK(std::holds_alternative<harnesscpp::detail::CancelTurnCommand>(*command));
   CHECK_FALSE(fixture.commands->try_pop());
 }
 
@@ -223,7 +226,7 @@ TEST_CASE("an answer of a turn cancelled from a callback is never validated") {
 TEST_CASE("a disconnected turn still validates its answer and posts the verdict") {
   const bool from_validator = GENERATE(false, true);
   PumpFixture fixture;
-  std::shared_ptr<scry::detail::TurnRoute> route;
+  std::shared_ptr<harnesscpp::detail::TurnRoute> route;
   std::size_t validations = 0;
   const auto disconnect_if = [&route](const bool now) {
     if (now) {
@@ -235,7 +238,7 @@ TEST_CASE("a disconnected turn still validates its answer and posts the verdict"
       {
           .callbacks = {.on_text_delta =
                             [&](std::string_view) { disconnect_if(!from_validator); }},
-          .validate_answer = [&](const schemacpp::Json&) -> scry::Status {
+          .validate_answer = [&](const schemacpp::Json&) -> harnesscpp::Status {
             ++validations;
             disconnect_if(from_validator);
             return {};
@@ -250,15 +253,16 @@ TEST_CASE("a disconnected turn still validates its answer and posts the verdict"
 
 TEST_CASE("an answered completion carries the answer apart from the prose") {
   PumpFixture fixture;
-  std::optional<scry::Result<scry::Completion>> finished;
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
   const auto route = fixture.add(
-      411,
-      {.callbacks = {.on_finished = [&finished](scry::Result<scry::Completion> result) {
-         finished = std::move(result);
-       }}});
+      411, {.callbacks = {
+                .on_finished =
+                    [&finished](harnesscpp::Result<harnesscpp::Completion> result) {
+                      finished = std::move(result);
+                    }}});
   auto completion = completion_event(route->id(), {.text = "Here it is."});
   completion.transcript.back().content.emplace_back(
-      scry::TextBlock{.text = R"({"supported":true})"});
+      harnesscpp::TextBlock{.text = R"({"supported":true})"});
   completion.answered = true;
   completion.answer_attempt_count = 2;
   static_cast<void>(fixture.push_and_update(std::move(completion), 4096));
@@ -274,18 +278,19 @@ TEST_CASE("an answered completion carries the answer apart from the prose") {
   const auto& history = *fixture.conversation->messages;
   REQUIRE(history.size() == 2);
   REQUIRE(history.back().content.size() == 2);
-  CHECK(std::get<scry::TextBlock>(history.back().content.back()).text ==
+  CHECK(std::get<harnesscpp::TextBlock>(history.back().content.back()).text ==
         R"({"supported":true})");
 }
 
 TEST_CASE("an unanswered completion carries no structured answer") {
   PumpFixture fixture;
-  std::optional<scry::Result<scry::Completion>> finished;
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
   const auto route = fixture.add(
-      412,
-      {.callbacks = {.on_finished = [&finished](scry::Result<scry::Completion> result) {
-         finished = std::move(result);
-       }}});
+      412, {.callbacks = {
+                .on_finished =
+                    [&finished](harnesscpp::Result<harnesscpp::Completion> result) {
+                      finished = std::move(result);
+                    }}});
   static_cast<void>(fixture.push_and_update(completion_event(route->id()), 4096));
 
   REQUIRE(finished);

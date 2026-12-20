@@ -12,10 +12,10 @@ status=0
 
 # Resolve dependency headers through CMake, including installed packages and
 # FetchContent overrides. No dependency sources are linted in this repository.
-lint_build_dir="${SCRY_LINT_BUILD_DIR:-build/lint}"
+lint_build_dir="${HARNESSCPP_LINT_BUILD_DIR:-build/lint}"
 cmake -S . -B "${lint_build_dir}" -G Ninja \
   -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" \
-  -DSCRY_BUILD_TESTS=OFF -DSCRY_BUILD_EXAMPLES=OFF
+  -DHARNESSCPP_BUILD_TESTS=OFF -DHARNESSCPP_BUILD_EXAMPLES=OFF
 json_includes=()
 while IFS= read -r include_dir; do
   if [[ -n "${include_dir}" ]]; then
@@ -31,9 +31,9 @@ while IFS= read -r source; do kernel_sources+=("${source}"); done \
 
 # The kernel may include only these public headers, schemacpp's C++23 JSON
 # core headers, and no src/ header outside src/kernel/.
-if git grep -nE '#[[:space:]]*include[[:space:]]*[<"](scry|schemacpp|core|machine|provider|runtime)/' \
+if git grep -nE '#[[:space:]]*include[[:space:]]*[<"](harnesscpp|schemacpp|core|machine|provider|runtime)/' \
   -- 'src/kernel/' |
-  grep -vE '<scry/(config|error|turn_id|unique_function)\.hpp>' |
+  grep -vE '<harnesscpp/(config|error|turn_id|unique_function)\.hpp>' |
   grep -vE '<schemacpp/(error|json)\.hpp>'; then
   echo "error: the kernel includes a header outside its boundary" >&2
   status=1

@@ -2,9 +2,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
+#include <harnesscpp/harnesscpp.hpp>
 #include <iostream>
 #include <optional>
-#include <scry/scry.hpp>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -23,7 +23,8 @@ constexpr std::string_view lookup_code = "KESTREL-7319";
   return value == nullptr ? std::string{} : std::string{value};
 }
 
-[[nodiscard]] int report_error(std::string_view operation, const scry::Error& error) {
+[[nodiscard]] int report_error(std::string_view operation,
+                               const harnesscpp::Error& error) {
   std::cerr << operation << " failed: " << error.message << '\n';
   return 1;
 }
@@ -49,38 +50,39 @@ struct LookupResult {
 };
 
 // Reads the server, the model, and the dialect from the environment. Anthropic
-// requires an API key. Scry rejects disabled reasoning for Anthropic, so that
+// requires an API key. harnesscpp rejects disabled reasoning for Anthropic, so that
 // dialect keeps the provider default.
-[[nodiscard]] std::expected<scry::Config, std::string> config_from_environment() {
-  auto base_url = environment("SCRY_E2E_BASE_URL");
-  auto model = environment("SCRY_E2E_MODEL");
+[[nodiscard]] std::expected<harnesscpp::Config, std::string> config_from_environment() {
+  auto base_url = environment("HARNESSCPP_E2E_BASE_URL");
+  auto model = environment("HARNESSCPP_E2E_MODEL");
   if (base_url.empty() || model.empty()) {
-    return std::unexpected("Set SCRY_E2E_BASE_URL and SCRY_E2E_MODEL");
+    return std::unexpected("Set HARNESSCPP_E2E_BASE_URL and HARNESSCPP_E2E_MODEL");
   }
-  const auto dialect_name = environment("SCRY_E2E_DIALECT");
+  const auto dialect_name = environment("HARNESSCPP_E2E_DIALECT");
   if (!dialect_name.empty() && dialect_name != "openai" &&
       dialect_name != "anthropic") {
-    return std::unexpected("SCRY_E2E_DIALECT must be openai or anthropic, not " +
+    return std::unexpected("HARNESSCPP_E2E_DIALECT must be openai or anthropic, not " +
                            dialect_name);
   }
   const bool anthropic = dialect_name == "anthropic";
-  auto api_key = environment("SCRY_E2E_API_KEY");
+  auto api_key = environment("HARNESSCPP_E2E_API_KEY");
   if (anthropic && api_key.empty()) {
-    return std::unexpected("SCRY_E2E_DIALECT=anthropic requires SCRY_E2E_API_KEY");
+    return std::unexpected(
+        "HARNESSCPP_E2E_DIALECT=anthropic requires HARNESSCPP_E2E_API_KEY");
   }
-  return scry::Config{
+  return harnesscpp::Config{
       .base_url = std::move(base_url),
       .api_key = std::move(api_key),
       .model = std::move(model),
-      .dialect = anthropic ? scry::ProviderDialect::anthropic
-                           : scry::ProviderDialect::openai_compatible,
+      .dialect = anthropic ? harnesscpp::ProviderDialect::anthropic
+                           : harnesscpp::ProviderDialect::openai_compatible,
       .sampling =
           {
               .temperature = 0.0,
               .max_tokens = 512,
           },
-      .reasoning_mode = anthropic ? scry::ReasoningMode::provider_default
-                                  : scry::ReasoningMode::disabled,
+      .reasoning_mode = anthropic ? harnesscpp::ReasoningMode::provider_default
+                                  : harnesscpp::ReasoningMode::disabled,
       .retry =
           {
               .max_attempts = 1,
@@ -97,8 +99,8 @@ struct LookupResult {
 
 // A typed turn: the request forces a tool call, the model answers through the
 // response tool, and ask<T>() decodes the answer.
-[[nodiscard]] int run_typed_answer(scry::Harness& harness) {
-  auto conversation = scry::Conversation::create({
+[[nodiscard]] int run_typed_answer(harnesscpp::Harness& harness) {
+  auto conversation = harnesscpp::Conversation::create({
       .system_prompt = "You are a deterministic protocol conformance agent. Answer "
                        "by calling the respond tool with the requested fields.",
   });
@@ -121,18 +123,18 @@ struct LookupResult {
 
 // One tool round, streamed: send() accepts the turn and an update() loop delivers
 // the text deltas, the reflected tool call, and the completion.
-[[nodiscard]] int run_streamed_tool_turn(scry::Harness& harness,
-                                         scry::Conversation& conversation) {
+[[nodiscard]] int run_streamed_tool_turn(harnesscpp::Harness& harness,
+                                         harnesscpp::Conversation& conversation) {
   std::string streamed;
-  std::optional<scry::Result<scry::Completion>> finished;
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
   auto turn = harness.send(
       conversation,
-      "Call e2e_lookup_code with name \"scry\" now. After its result, reply with "
+      "Call e2e_lookup_code with name \"harnesscpp\" now. After its result, reply with "
       "only the code it returned.",
       {
           .on_text_delta = [&streamed](std::string_view delta) { streamed += delta; },
           .on_finished =
-              [&finished](scry::Result<scry::Completion> result) {
+              [&finished](harnesscpp::Result<harnesscpp::Completion> result) {
                 finished = std::move(result);
               },
       });
@@ -168,13 +170,13 @@ struct LookupResult {
 
 // Restores the Conversation from its JSON document and sends a follow-up on the
 // copy. The server must accept a history that holds a tool call and its result.
-[[nodiscard]] int run_restored_follow_up(scry::Harness& harness,
-                                         const scry::Conversation& conversation) {
+[[nodiscard]] int run_restored_follow_up(harnesscpp::Harness& harness,
+                                         const harnesscpp::Conversation& conversation) {
   auto saved = conversation.to_json();
   if (!saved) {
     return report_error("Conversation::to_json", saved.error());
   }
-  auto restored = scry::Conversation::from_json(*saved);
+  auto restored = harnesscpp::Conversation::from_json(*saved);
   if (!restored) {
     return report_error("Conversation::from_json", restored.error());
   }
@@ -205,7 +207,7 @@ struct LookupResult {
     std::cerr << config.error() << '\n';
     return 2;
   }
-  auto created = scry::Harness::create(std::move(*config));
+  auto created = harnesscpp::Harness::create(std::move(*config));
   if (!created) {
     return report_error("Harness::create", created.error());
   }
@@ -224,8 +226,8 @@ struct LookupResult {
                          "known without calling this tool.",
       },
       [](LookupArguments arguments) -> schemacpp::Result<LookupResult> {
-        if (arguments.name != "scry") {
-          return schemacpp::fail("only the name scry has a code");
+        if (arguments.name != "harnesscpp") {
+          return schemacpp::fail("only the name harnesscpp has a code");
         }
         return LookupResult{.code = std::string{lookup_code}};
       });
@@ -233,7 +235,7 @@ struct LookupResult {
     return report_error("ToolRegistry::add", registration.error());
   }
 
-  auto conversation = scry::Conversation::create({
+  auto conversation = harnesscpp::Conversation::create({
       .system_prompt = "You are a deterministic protocol conformance agent. Follow "
                        "the instructions exactly and answer briefly.",
   });

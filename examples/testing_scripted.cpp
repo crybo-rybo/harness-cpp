@@ -1,10 +1,10 @@
-// Tests an application without a model. scry::testing is a scripted HTTP server on
-// 127.0.0.1, so the whole of Scry runs: only the replies are canned.
+// Tests an application without a model. harnesscpp::testing is a scripted HTTP server
+// on 127.0.0.1, so the whole of harnesscpp runs: only the replies are canned.
 
+#include <harnesscpp/harnesscpp.hpp>
+#include <harnesscpp/testing/scripted_server.hpp>
+#include <harnesscpp/testing/streams.hpp>
 #include <iostream>
-#include <scry/scry.hpp>
-#include <scry/testing/scripted_server.hpp>
-#include <scry/testing/streams.hpp>
 #include <string>
 #include <utility>
 
@@ -14,24 +14,24 @@
 }
 
 int main() {
-  auto server = scry::testing::ScriptedServer::create();
+  auto server = harnesscpp::testing::ScriptedServer::create();
   if (!server) {
     std::cerr << server.error().message << '\n';
     return 1;
   }
   // One reply per request: first the model calls the tool, then it answers.
   server->enqueue(
-      {.body_chunks = {scry::testing::anthropic_tool_stream(
+      {.body_chunks = {harnesscpp::testing::anthropic_tool_stream(
            {{.id = "call-1", .name = "weather", .arguments = R"({"city":"Oslo"})"}})}});
-  server->enqueue(
-      {.body_chunks = {scry::testing::anthropic_text_stream("No umbrella needed.")}});
+  server->enqueue({.body_chunks = {harnesscpp::testing::anthropic_text_stream(
+                       "No umbrella needed.")}});
 
-  scry::ToolRegistry tools;
+  harnesscpp::ToolRegistry tools;
   const auto added = tools.add<^^weather>();
-  auto harness = scry::Harness::create(
+  auto harness = harnesscpp::Harness::create(
       {.base_url = server->url(), .api_key = "test-key", .model = "test-model"},
       std::move(tools));
-  auto conversation = scry::Conversation::create();
+  auto conversation = harnesscpp::Conversation::create();
   if (!added || !harness || !conversation) {
     std::cerr << "setup failed\n";
     return 1;

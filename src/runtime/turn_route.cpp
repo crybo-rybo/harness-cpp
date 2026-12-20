@@ -9,7 +9,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 namespace {
 
 template <typename> inline constexpr bool unhandled_worker_event = false;
@@ -284,7 +284,7 @@ void TurnRoute::dispatch(ToolCallEvent& event) {
   }
 }
 
-// A response-tool call is Scry's own business, not the host's: it reaches no
+// A response-tool call is harnesscpp's own business, not the host's: it reaches no
 // handler, no per-turn call limit, no on_tool_request, and no on_tool_call, and
 // it is not counted as a host tool call. Only the validator of a lone candidate
 // runs host code, under the same invocation guard and cancellation rules as a
@@ -378,4 +378,4 @@ TurnRoute::observation(const ToolCallEvent& event,
   };
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

@@ -6,9 +6,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstdint>
+#include <harnesscpp/error.hpp>
 #include <memory>
 #include <optional>
-#include <scry/error.hpp>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -16,17 +16,17 @@
 #include <vector>
 
 using namespace std::chrono_literals;
-using scry::ContentBlock;
-using scry::FinishReason;
-using scry::Message;
-using scry::Role;
-using scry::TextBlock;
-using scry::ToolCallBlock;
-using scry::ToolResultBlock;
-using scry::Usage;
-using namespace scry::detail;
+using harnesscpp::ContentBlock;
+using harnesscpp::FinishReason;
+using harnesscpp::Message;
+using harnesscpp::Role;
+using harnesscpp::TextBlock;
+using harnesscpp::ToolCallBlock;
+using harnesscpp::ToolResultBlock;
+using harnesscpp::Usage;
+using namespace harnesscpp::detail;
 
-namespace scry::detail::machine_test {
+namespace harnesscpp::detail::machine_test {
 
 inline constexpr TurnId turn_id{42};
 
@@ -202,4 +202,4 @@ is_terminal_action(const std::optional<MachineAction>& action) {
          std::holds_alternative<CancelledEvent>(event);
 }
 
-} // namespace scry::detail::machine_test
+} // namespace harnesscpp::detail::machine_test

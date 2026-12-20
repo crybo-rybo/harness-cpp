@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 namespace {
 
 [[nodiscard]] Error oversized_result() {
@@ -116,4 +116,4 @@ Result<ToolResultBlock> dispatch_tool(const ToolSnapshot& snapshot,
                                handler_error);
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail

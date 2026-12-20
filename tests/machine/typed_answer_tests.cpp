@@ -8,7 +8,7 @@
 #include <vector>
 
 using namespace std::chrono_literals;
-using namespace scry::detail::machine_test;
+using namespace harnesscpp::detail::machine_test;
 
 // Event replays for a turn sent with a response format. The machine sees the
 // response tool through its request, publishes the model's call to it for the
@@ -58,7 +58,7 @@ TEST_CASE("a lone answer is published for validation and its acceptance commits 
   const auto accepted = machine.on_answer_accepted("answer-1");
   const auto& commit = expect_action<CompletionEvent>(accepted);
   CHECK(commit.answered);
-  CHECK(commit.finish_reason == scry::FinishReason::completed);
+  CHECK(commit.finish_reason == harnesscpp::FinishReason::completed);
   CHECK(commit.tool_round_count == 0);
   CHECK(commit.tool_call_count == 0);
   CHECK(commit.answer_attempt_count == 1);
@@ -186,7 +186,7 @@ TEST_CASE("a typed turn whose response calls no tool fails with protocol") {
     begin(machine);
     const auto failed = machine.on_model_completed(final_response("I think yes."));
     const auto& error = expect_action<ErrorEvent>(failed).error;
-    CHECK(error.category == scry::ErrorCategory::protocol);
+    CHECK(error.category == harnesscpp::ErrorCategory::protocol);
     CHECK(error.message == "model response did not call the response tool \"respond\"; "
                            "the server may not honor the required tool choice");
     CHECK(error.provider_request_id == "final-request");
@@ -196,10 +196,10 @@ TEST_CASE("a typed turn whose response calls no tool fails with protocol") {
     auto machine = make_typed_machine();
     begin(machine);
     auto truncated = final_response("I think");
-    truncated.finish_reason = scry::FinishReason::length;
+    truncated.finish_reason = harnesscpp::FinishReason::length;
     const auto failed = machine.on_model_completed(truncated);
     const auto& error = expect_action<ErrorEvent>(failed).error;
-    CHECK(error.category == scry::ErrorCategory::protocol);
+    CHECK(error.category == harnesscpp::ErrorCategory::protocol);
     CHECK(error.message ==
           "model output reached its token limit before calling the response tool "
           "\"respond\"");
@@ -210,7 +210,7 @@ TEST_CASE("a forced call reported with a plain stop is still a tool response") {
   auto machine = make_typed_machine();
   begin(machine);
   auto response = answer_response({answer_call()});
-  response.finish_reason = scry::FinishReason::completed;
+  response.finish_reason = harnesscpp::FinishReason::completed;
   const auto published = machine.on_model_completed(response);
   CHECK(only_tool_call(published).role == ToolCallRole::answer);
 }
@@ -221,8 +221,8 @@ namespace {
 // running out of rounds without one fails either way.
 [[nodiscard]] std::vector<ToolLoopPolicy> one_round_policies() {
   std::vector<ToolLoopPolicy> policies;
-  for (const auto policy :
-       {scry::ToolRoundLimitPolicy::fail, scry::ToolRoundLimitPolicy::complete}) {
+  for (const auto policy : {harnesscpp::ToolRoundLimitPolicy::fail,
+                            harnesscpp::ToolRoundLimitPolicy::complete}) {
     auto limits = tool_policy();
     limits.max_rounds = 1;
     limits.limit_policy = policy;
@@ -256,7 +256,7 @@ TEST_CASE("a rejected answer at the round limit fails under either policy") {
         machine.on_model_completed(answer_response({answer_call("answer-2")}))));
     const auto failed = reject_answer(machine, "answer-2");
     const auto& error = expect_action<ErrorEvent>(failed).error;
-    CHECK(error.category == scry::ErrorCategory::max_tool_rounds);
+    CHECK(error.category == harnesscpp::ErrorCategory::max_tool_rounds);
     CHECK(error.message ==
           "model exceeded the configured tool-round limit without a valid answer");
   }
@@ -270,7 +270,7 @@ TEST_CASE("tool calls at the round limit fail a typed turn under either policy")
     const auto failed =
         machine.on_model_completed(tool_response({tool_call("call-2"), answer_call()}));
     CHECK(expect_action<ErrorEvent>(failed).error.category ==
-          scry::ErrorCategory::max_tool_rounds);
+          harnesscpp::ErrorCategory::max_tool_rounds);
   }
 }
 
@@ -283,7 +283,7 @@ TEST_CASE("an accepted answer at the round limit completes") {
         only_tool_call(machine.on_model_completed(answer_response({answer_call()}))));
     const auto accepted = machine.on_answer_accepted("answer-1");
     const auto& commit = expect_action<CompletionEvent>(accepted);
-    CHECK(commit.finish_reason == scry::FinishReason::completed);
+    CHECK(commit.finish_reason == harnesscpp::FinishReason::completed);
     CHECK(commit.tool_round_count == 1);
     CHECK(commit.tool_call_count == 1);
   }

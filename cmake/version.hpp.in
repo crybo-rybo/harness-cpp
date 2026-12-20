@@ -2,39 +2,39 @@
 
 #include <string_view>
 
-/// @brief Scry release major version.
+/// @brief harnesscpp release major version.
 ///
 /// These macros are generated from the CMake project version, which is the single
 /// source of the release number; do not edit the generated header.
-#define SCRY_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
-/// @brief Scry release minor version.
-#define SCRY_VERSION_MINOR @PROJECT_VERSION_MINOR@
-/// @brief Scry release patch version.
-#define SCRY_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define HARNESSCPP_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+/// @brief harnesscpp release minor version.
+#define HARNESSCPP_VERSION_MINOR @PROJECT_VERSION_MINOR@
+/// @brief harnesscpp release patch version.
+#define HARNESSCPP_VERSION_PATCH @PROJECT_VERSION_PATCH@
 
 /// @brief Integer release version for consumer preprocessor gates.
 ///
 /// Version 1.2.3 encodes as 10203.
-#define SCRY_VERSION                                                                   \
-  (SCRY_VERSION_MAJOR * 10000 + SCRY_VERSION_MINOR * 100 + SCRY_VERSION_PATCH)
+#define HARNESSCPP_VERSION                                                                   \
+  (HARNESSCPP_VERSION_MAJOR * 10000 + HARNESSCPP_VERSION_MINOR * 100 + HARNESSCPP_VERSION_PATCH)
 
-#define SCRY_DETAIL_VERSION_STRINGIZE(value) #value
-#define SCRY_DETAIL_VERSION_EXPAND(value) SCRY_DETAIL_VERSION_STRINGIZE(value)
+#define HARNESSCPP_DETAIL_VERSION_STRINGIZE(value) #value
+#define HARNESSCPP_DETAIL_VERSION_EXPAND(value) HARNESSCPP_DETAIL_VERSION_STRINGIZE(value)
 
-namespace scry {
+namespace harnesscpp {
 
-/// Scry release major version.
-inline constexpr int version_major = SCRY_VERSION_MAJOR;
-/// Scry release minor version.
-inline constexpr int version_minor = SCRY_VERSION_MINOR;
-/// Scry release patch version.
-inline constexpr int version_patch = SCRY_VERSION_PATCH;
-/// Scry semantic version string.
+/// harnesscpp release major version.
+inline constexpr int version_major = HARNESSCPP_VERSION_MAJOR;
+/// harnesscpp release minor version.
+inline constexpr int version_minor = HARNESSCPP_VERSION_MINOR;
+/// harnesscpp release patch version.
+inline constexpr int version_patch = HARNESSCPP_VERSION_PATCH;
+/// harnesscpp semantic version string.
 inline constexpr std::string_view version =
-    SCRY_DETAIL_VERSION_EXPAND(SCRY_VERSION_MAJOR) "." SCRY_DETAIL_VERSION_EXPAND(
-        SCRY_VERSION_MINOR) "." SCRY_DETAIL_VERSION_EXPAND(SCRY_VERSION_PATCH);
+    HARNESSCPP_DETAIL_VERSION_EXPAND(HARNESSCPP_VERSION_MAJOR) "." HARNESSCPP_DETAIL_VERSION_EXPAND(
+        HARNESSCPP_VERSION_MINOR) "." HARNESSCPP_DETAIL_VERSION_EXPAND(HARNESSCPP_VERSION_PATCH);
 
-} // namespace scry
+} // namespace harnesscpp
 
-#undef SCRY_DETAIL_VERSION_EXPAND
-#undef SCRY_DETAIL_VERSION_STRINGIZE
+#undef HARNESSCPP_DETAIL_VERSION_EXPAND
+#undef HARNESSCPP_DETAIL_VERSION_STRINGIZE

@@ -20,19 +20,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <harnesscpp/config.hpp>
 #include <memory>
 #include <optional>
 #include <schemacpp/annotations.hpp>
 #include <schemacpp/codec.hpp>
 #include <schemacpp/json.hpp>
-#include <scry/config.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
-namespace scry::detail {
+namespace harnesscpp::detail {
 
 [[nodiscard]] std::unique_ptr<ProviderAdapter> make_anthropic_adapter();
 [[nodiscard]] std::unique_ptr<ProviderAdapter> make_openai_adapter();
@@ -137,7 +137,7 @@ endpoint_url(std::string configured, const std::string_view full_path,
 // Config is immutable per Harness and validated once at Harness::create, so the
 // adapters build the request without re-checking endpoint, auth, or sampling
 // bounds. The host's verbatim extra headers follow the dialect's own; validation
-// has already rejected any name that collides with a Scry-managed header, so the
+// has already rejected any name that collides with a harnesscpp-managed header, so the
 // order is presentation only.
 [[nodiscard]] inline TransportRequest
 transport_request(const Config& config, std::string url,
@@ -332,4 +332,4 @@ inline void append_text_delta(std::string& dst, std::string text,
   return validate_json_object(arguments, ErrorCategory::protocol, message);
 }
 
-} // namespace scry::detail
+} // namespace harnesscpp::detail
