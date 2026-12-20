@@ -1,19 +1,21 @@
 # ![harnesscpp](docs/harnesscpp.svg)
 
-[![CI](https://github.com/crybo-rybo/harnesscpp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/crybo-rybo/harnesscpp/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/crybo-rybo/harnesscpp?color=249cd6)](https://github.com/crybo-rybo/harnesscpp/releases/latest)
-[![C++26](https://img.shields.io/badge/C%2B%2B-26-176da0)](#installation)
-[![MIT license](https://img.shields.io/badge/license-MIT-14877e)](LICENSE)
+<p align="center">
+  <a href="https://github.com/crybo-rybo/harnesscpp/actions/workflows/ci.yml"><img src="https://github.com/crybo-rybo/harnesscpp/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/crybo-rybo/harnesscpp/releases/latest"><img src="https://img.shields.io/github/v/release/crybo-rybo/harnesscpp?color=249cd6" alt="Latest release"></a>
+  <a href="#installation"><img src="https://img.shields.io/badge/C%2B%2B-26-176da0" alt="C++26"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-14877e" alt="MIT license"></a>
+</p>
 
 **harnesscpp is a C++26 library for building LLM agents.**
 
-- **Tool calling.** Register a C++ function once. When the model requests it,
-  harnesscpp runs it for you. You don't need to write a tool loop.
+- **Tool calling.** Register your C++ functions as tools. When the model asks
+  to use one, harnesscpp calls it for you. You don't have to write a tool loop.
 - **Structured outputs.** Get the model's answer as a validated C++ struct
   without parsing JSON yourself.
-- **Streaming.** Display text as it arrives in your existing UI loop.
-- **Conversation history.** Save a conversation and resume it later.
-- **Offline testing.** Test your application without a model or an API key.
+- **Streaming.** Show each part of a reply as it arrives.
+- **Conversation history.** Resume a saved conversation when your app restarts.
+- **Offline testing.** Test tool calls with scripted replies. You don't need an API key.
 
 Connect to Anthropic or an OpenAI-compatible Chat Completions server.
 Local options include Ollama, vLLM and llama.cpp.
@@ -24,26 +26,27 @@ Local options include Ollama, vLLM and llama.cpp.
 
 ## Let an LLM use your C++ functions
 
-Suppose you want users to ask how much water is left in a greenhouse tank.
-Start with the function your application already uses to read the sensor.
-Add a short description for the model.
+Your greenhouse app already reads a water sensor. To let users ask “How
+much water is left?”, add a description to the function that reads it.
 
 ```cpp
 [[= schemacpp::tool{"Read the available water in liters"}]]
 double water_left() { return 5.0; }  // Replace with a sensor reading.
 ```
 
-Register the function on a [configured harness](#quickstart-with-ollama).
-You can now ask about the tank with `send_and_wait()`.
+Register the function once on a [configured harness](#quickstart-with-ollama).
+Then use `send_and_wait()` for each question.
 
 ```cpp
-auto added = harness->tools().add<^^water_left>();
+auto& tools = harness->tools();
+const auto added = tools.add<^^water_left>();
 if (!added) {
     std::cerr << added.error().message << '\n';
     return 1;
 }
 
-auto reply = harness->send_and_wait(*conversation, "How much water is left?");
+const std::string question = "How much water is left?";
+const auto reply = harness->send_and_wait(*conversation, question);
 if (!reply) {
     std::cerr << reply.error().message << '\n';
     return 1;
@@ -62,43 +65,58 @@ function signature using C++26 static reflection (P2996).
 ## Get the answer as a C++ struct
 
 Your UI can use a Boolean to decide whether to show a low-water warning.
-Define the fields you need in a struct. Pass that type to `ask<T>()`.
+Define the fields you need in a struct. Leave off default initializers so
+the model must supply both fields. Pass the type to `ask<T>()`.
 
 ```cpp
 struct WateringPlan {
-    bool enough_water{};
-    double liters_needed{};
+    bool enough_water;
+    double liters_needed;
 };
 
-auto plan = harness->ask<WateringPlan>(
-    *conversation, "Can I give 3 beds 2 liters each with the water left in the tank?");
+const std::string request =
+    "How many liters in total do 3 beds need at 2 liters each? "
+    "Is there enough water in the tank?";
+const auto plan = harness->ask<WateringPlan>(*conversation, request);
 if (!plan) {
     std::cerr << plan.error().message << '\n';
     return 1;
 }
-std::cout << std::boolalpha << plan->value.enough_water;  // expected: false
+
+const WateringPlan& watering = plan->value;
+if (!watering.enough_water) {
+    std::cout << "Low water. You need " << watering.liters_needed
+              << " liters in total.\n";
+}
 ```
 
-On success, `plan->value` contains a validated `WateringPlan`. You can use
-`enough_water` directly in an `if` statement. You can also
-[request a struct without registering any tools](examples/typed_answer.cpp).
+With five liters in the tank, the expected output is `Low water. You need 6 liters in total.`
+You can also [request a struct without registering any tools](examples/typed_answer.cpp).
 
 ## Stream a reply in your main loop
 
-Use `send()` to start a request without waiting for a reply. Call `update()`
-each frame. Use `on_text_delta` to append new text to your UI.
+Keep your UI responsive while you wait for the model. Start the request with
+`send()`. Call `update()` each frame. The `on_text_delta` callback receives
+each new piece of text.
 
 ```cpp
-auto turn = harness->send(*conversation, "How much water should I add?", {
-    .on_text_delta = [](std::string_view text) { std::cout << text; },
-});
+harnesscpp::TurnCallbacks callbacks;
+callbacks.on_text_delta = [](std::string_view text) {
+    std::cout << text << std::flush;
+};
+
+const std::string follow_up = "How much water should I add?";
+auto turn = harness->send(*conversation, follow_up, std::move(callbacks));
 if (!turn) {
     std::cerr << turn.error().message << '\n';
     return 1;
 }
 
+harnesscpp::UpdateOptions options;
+options.time_budget = std::chrono::milliseconds{2};
+
 // Inside your frame loop
-harness->update({.time_budget = std::chrono::milliseconds{2}});
+harness->update(options);
 ```
 
 Tools and callbacks run on the thread where you call `update()`. Keep your
@@ -156,35 +174,44 @@ Here is the complete [quickstart.cpp](examples/quickstart.cpp).
 #include <string>
 #include <utility>
 
-// Any annotated function can be a tool. Reflection generates its JSON schema,
-// argument decoder, and result encoder from the signature.
-[[= schemacpp::tool{"Get the current weather in a city"}]] std::string
-    weather(std::string city) {
+// Replace this fixed reading with a call to your weather service.
+[[= schemacpp::tool{"Get the weather"}]] std::string weather(std::string city) {
   return city + ": 18C and sunny";
 }
 
 int main() {
   harnesscpp::ToolRegistry tools;
-  if (auto added = tools.add<^^weather>(); !added) {
+  const auto added = tools.add<^^weather>();
+  if (!added) {
     std::cerr << added.error().message << '\n';
     return 1;
   }
 
   // A local Ollama server: `ollama pull qwen2.5:7b`.
-  auto harness = harnesscpp::Harness::create(
-      {.base_url = "http://127.0.0.1:11434/v1",
-       .model = "qwen2.5:7b",
-       .dialect = harnesscpp::ProviderDialect::openai_compatible},
-      std::move(tools));
-  auto conversation = harnesscpp::Conversation::create();
-  if (!harness || !conversation) {
-    std::cerr << (harness ? conversation.error() : harness.error()).message << '\n';
+  harnesscpp::Config config{
+      .base_url = "http://127.0.0.1:11434/v1",
+      .model = "qwen2.5:7b",
+      .dialect = harnesscpp::ProviderDialect::openai_compatible,
+  };
+  auto harness = harnesscpp::Harness::create(config, std::move(tools));
+  if (!harness) {
+    std::cerr << harness.error().message << '\n';
     return 1;
   }
 
-  auto reply =
-      harness->send_and_wait(*conversation, "Do I need an umbrella in Oslo today?");
-  std::cout << (reply ? reply->text : reply.error().message) << '\n';
+  auto conversation = harnesscpp::Conversation::create();
+  if (!conversation) {
+    std::cerr << conversation.error().message << '\n';
+    return 1;
+  }
+
+  const std::string question = "Do I need an umbrella in Oslo today?";
+  const auto reply = harness->send_and_wait(*conversation, question);
+  if (!reply) {
+    std::cerr << reply.error().message << '\n';
+    return 1;
+  }
+  std::cout << reply->text << '\n';
 }
 ```
 

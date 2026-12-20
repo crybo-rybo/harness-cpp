@@ -1,10 +1,10 @@
-// Streams an answer from a frame loop. send() returns at once, and everything of
-// yours (tools and callbacks) runs inside update(), on this thread.
+// Stream an answer while the game keeps running.
 
 #include <chrono>
 #include <harnesscpp/harnesscpp.hpp>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -23,44 +23,62 @@ int main() {
   // Declared before the harness, because the registered tool uses it.
   const auto game = std::make_shared<Game>();
   harnesscpp::ToolRegistry tools;
-  if (auto added = tools.add(game); !added) {
+  const auto added = tools.add(game);
+  if (!added) {
     std::cerr << added.error().message << '\n';
     return 1;
   }
 
-  auto harness = harnesscpp::Harness::create(
-      {.base_url = "http://127.0.0.1:11434/v1",
-       .model = "qwen2.5:7b",
-       .dialect = harnesscpp::ProviderDialect::openai_compatible},
-      std::move(tools));
-  auto conversation = harnesscpp::Conversation::create({.system_prompt = "Be brief."});
-  if (!harness || !conversation) {
-    std::cerr << (harness ? conversation.error() : harness.error()).message << '\n';
+  harnesscpp::Config config{
+      .base_url = "http://127.0.0.1:11434/v1",
+      .model = "qwen2.5:7b",
+      .dialect = harnesscpp::ProviderDialect::openai_compatible,
+  };
+  auto harness = harnesscpp::Harness::create(config, std::move(tools));
+  if (!harness) {
+    std::cerr << harness.error().message << '\n';
     return 1;
   }
 
-  auto turn = harness->send(
-      *conversation, "How is the player doing?",
-      {
-          .on_text_delta =
-              [](const std::string_view text) { std::cout << text << std::flush; },
-          .on_tool_call =
-              [](const harnesscpp::ToolCall& call) {
-                std::cout << '[' << call.name << " -> " << call.result.text << "]\n";
-              },
-          .on_finished =
-              [](const harnesscpp::Result<harnesscpp::Completion>& done) {
-                std::cout << (done ? "" : done.error().message) << '\n';
-              },
-      });
+  harnesscpp::ConversationConfig settings;
+  settings.system_prompt = "Be brief.";
+  auto conversation = harnesscpp::Conversation::create(settings);
+  if (!conversation) {
+    std::cerr << conversation.error().message << '\n';
+    return 1;
+  }
+
+  int exit_code = 0;
+  harnesscpp::TurnCallbacks callbacks;
+  callbacks.on_text_delta = [](std::string_view text) {
+    std::cout << text << std::flush;
+  };
+  callbacks.on_tool_call = [](const harnesscpp::ToolCall& call) {
+    std::cout << '[' << call.name << " -> " << call.result.text << "]\n";
+  };
+  callbacks.on_finished =
+      [&exit_code](const harnesscpp::Result<harnesscpp::Completion>& result) {
+        if (!result) {
+          std::cerr << result.error().message << '\n';
+          exit_code = 1;
+          return;
+        }
+        std::cout << '\n';
+      };
+
+  const std::string question = "How is the player doing?";
+  auto turn = harness->send(*conversation, question, std::move(callbacks));
   if (!turn) {
     std::cerr << turn.error().message << '\n';
     return 1;
   }
 
+  harnesscpp::UpdateOptions options;
+  options.time_budget = std::chrono::milliseconds{2};
   while (!turn->finished()) {
     game->tick();
-    harness->update({.time_budget = std::chrono::milliseconds{2}});
+    harness->update(options);
     std::this_thread::sleep_for(std::chrono::milliseconds{16}); // the rest of the frame
   }
+  return exit_code;
 }

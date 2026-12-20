@@ -5,6 +5,7 @@
 #include <harnesscpp/harnesscpp.hpp>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -47,7 +48,8 @@ int main(const int argc, char* argv[]) {
   // The registry shares ownership. add(Greenhouse{}) would take it instead.
   const auto house = std::make_shared<Greenhouse>();
   harnesscpp::ToolRegistry tools;
-  if (auto added = tools.add(house); !added) {
+  const auto added = tools.add(house);
+  if (!added) {
     std::cerr << added.error().message << '\n';
     return 1;
   }
@@ -55,23 +57,37 @@ int main(const int argc, char* argv[]) {
   // Prints the generated schemas. Needs no model.
   if (argc == 2 && std::string_view{argv[1]} == "--schemas") {
     const auto manifest = tools.to_json();
-    std::cout << (manifest ? manifest->text : manifest.error().message) << '\n';
-    return manifest ? 0 : 1;
+    if (!manifest) {
+      std::cerr << manifest.error().message << '\n';
+      return 1;
+    }
+    std::cout << manifest->text << '\n';
+    return 0;
   }
 
-  auto harness = harnesscpp::Harness::create(
-      {.base_url = "http://127.0.0.1:11434/v1",
-       .model = "qwen2.5:7b",
-       .dialect = harnesscpp::ProviderDialect::openai_compatible},
-      std::move(tools));
-  auto conversation = harnesscpp::Conversation::create();
-  if (!harness || !conversation) {
-    std::cerr << (harness ? conversation.error() : harness.error()).message << '\n';
+  harnesscpp::Config config{
+      .base_url = "http://127.0.0.1:11434/v1",
+      .model = "qwen2.5:7b",
+      .dialect = harnesscpp::ProviderDialect::openai_compatible,
+  };
+  auto harness = harnesscpp::Harness::create(config, std::move(tools));
+  if (!harness) {
+    std::cerr << harness.error().message << '\n';
     return 1;
   }
 
-  auto reply = harness->send_and_wait(
-      *conversation, "Open the vents, then pour 2 liters of water on bed 3.");
-  std::cout << (reply ? reply->text : reply.error().message) << '\n';
+  auto conversation = harnesscpp::Conversation::create();
+  if (!conversation) {
+    std::cerr << conversation.error().message << '\n';
+    return 1;
+  }
+
+  const std::string question = "Open the vents, then pour 2 liters of water on bed 3.";
+  const auto reply = harness->send_and_wait(*conversation, question);
+  if (!reply) {
+    std::cerr << reply.error().message << '\n';
+    return 1;
+  }
+  std::cout << reply->text << '\n';
   std::cout << "left in the tank: " << house->tank() << '\n';
 }
