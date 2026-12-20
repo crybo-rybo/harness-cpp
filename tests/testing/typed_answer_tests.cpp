@@ -599,7 +599,7 @@ TEST_CASE(
   std::string validated;
   REQUIRE(harness.send_and_wait_structured(
       conversation, "List the parts",
-      {.schema = schema,
+      {.schema = {.text = R"({ "type":"object", "required":["parts"] })"},
        .validate = [&](const schemacpp::Json& answer) -> harnesscpp::Status {
          validated = answer.text;
          return {};
@@ -609,11 +609,12 @@ TEST_CASE(
   REQUIRE(requests.size() == 1);
   const auto body = schemacpp::JsonView::parse(requests.front().body);
   REQUIRE(body);
-  for (const auto path : {"/tools/0/input_schema", "/tools/1/input_schema"}) {
-    const auto embedded = body->at_pointer(path);
-    REQUIRE(embedded);
-    CHECK(embedded->source() == expected);
-  }
+  const auto upload = body->at_pointer("/tools/0/input_schema");
+  const auto respond_schema = body->at_pointer("/tools/1/input_schema");
+  REQUIRE(upload);
+  REQUIRE(respond_schema);
+  CHECK(upload->source() == expected);
+  CHECK(respond_schema->source() == R"({"required":["parts"],"type":"object"})");
 }
 
 TEST_CASE("ask<T> honors DecodeOptions without changing the response schema") {
