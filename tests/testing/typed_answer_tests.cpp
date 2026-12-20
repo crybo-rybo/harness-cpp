@@ -234,8 +234,15 @@ TEST_CASE("send delivers empty raw containers and an unrestricted scalar") {
   CHECK((*finished)->value.extra.text == "42");
   const auto requests = server.requests();
   REQUIRE(requests.size() == 2);
-  const auto schema = harnesscpp::response_format<Batch, compact>().schema;
-  CHECK(requests[0].body.contains(R"("parameters":)" + schema.text));
+  const auto body = schemacpp::JsonView::parse(requests[0].body);
+  REQUIRE(body);
+  for (const auto path :
+       {"/tools/0/function/parameters", "/tools/1/function/parameters"}) {
+    const auto schema = body->at_pointer(path);
+    REQUIRE(schema);
+    CHECK(schema->source() ==
+          harnesscpp::response_format<Batch, compact>().schema.text);
+  }
   CHECK(requests[1].body.contains(R"("content":)" +
                                   schemacpp::escape_json_string(empty)));
 }
