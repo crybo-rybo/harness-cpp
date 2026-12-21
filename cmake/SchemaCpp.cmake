@@ -3,7 +3,7 @@
 # To work on both libraries at once, set FETCHCONTENT_SOURCE_DIR_SCHEMACPP to your
 # schemacpp checkout. New codec, schema, or binding behavior belongs there, not
 # worked around here.
-set(HARNESSCPP_SCHEMACPP_MIN_VERSION 0.10.0)
+set(HARNESSCPP_SCHEMACPP_MIN_VERSION 0.11.0)
 option(HARNESSCPP_FETCH_SCHEMACPP "Fetch schemacpp when no package is available" ON)
 
 if(NOT TARGET schemacpp::schemacpp)
@@ -26,7 +26,7 @@ if(NOT TARGET schemacpp::schemacpp)
     FetchContent_Declare(
       schemacpp
       GIT_REPOSITORY https://github.com/crybo-rybo/schemacpp.git
-      GIT_TAG 597b887f0fbeaec7e27cf4af9015002807fcdd0e # v0.10.0
+      GIT_TAG 30ca109561dcd1aca78530c856da72959271e648 # v0.11.0
       SYSTEM
     )
     FetchContent_MakeAvailable(schemacpp)

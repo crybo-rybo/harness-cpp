@@ -35,12 +35,14 @@ run(
 run("${CMAKE_COMMAND}" --build "${work_dir}/consumer")
 run("${CMAKE_CTEST_COMMAND}" --test-dir "${work_dir}/consumer" --output-on-failure)
 
-# Reconfigure harnesscpp against an installed schemacpp with fetching disabled. This
-# also checks that harnesscppConfig's dependency version does not rely on FetchContent.
+# The consumer above exercises find_dependency in harnesscppConfig. Also build
+# the C++23 kernel against the installed JSON target with fetching disabled.
 run(
   "${CMAKE_COMMAND}" -S "${HARNESSCPP_SOURCE_DIR}" -B "${work_dir}/installed-dependency"
   -G Ninja -C "${work_dir}/dependency-paths.cmake"
   "-DCMAKE_CXX_COMPILER=${CXX_COMPILER}" ${dependency_dir_flag}
+  "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DHARNESSCPP_SANITIZER=${SANITIZER}"
   -DHARNESSCPP_FETCH_SCHEMACPP=OFF -DHARNESSCPP_BUILD_TESTS=OFF -DHARNESSCPP_BUILD_EXAMPLES=OFF
   "-DHARNESSCPP_BUILD_TESTING_SUPPORT=${TESTING_SUPPORT}"
 )
+run("${CMAKE_COMMAND}" --build "${work_dir}/installed-dependency" --target harnesscpp_kernel)

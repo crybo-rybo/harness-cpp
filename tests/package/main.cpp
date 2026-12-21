@@ -14,7 +14,7 @@ namespace tools {
 } // namespace tools
 
 struct Answer {
-  std::string label;
+  schemacpp::JsonObject metadata;
 };
 
 int main() {
@@ -32,8 +32,8 @@ int main() {
     return 3;
   }
   auto format = harnesscpp::response_format<Answer>();
-  if (!format.validate(schemacpp::Json{.text = R"({"label":"ok"})"}) ||
-      format.validate(schemacpp::Json{.text = R"({"label":1})"})) {
+  if (!format.validate(schemacpp::Json{.text = R"({"metadata":{"label":"ok"}})"}) ||
+      format.validate(schemacpp::Json{.text = R"({"metadata":[]})"})) {
     return 4;
   }
   auto conversation = harnesscpp::Conversation::create();

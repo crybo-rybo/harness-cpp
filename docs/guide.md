@@ -31,7 +31,7 @@ before anything its tools and callbacks refer to.
 
 `harnesscpp::` is the conversation with the model. `schemacpp::` is C++ types as JSON:
 the annotations, and what a tool returns. `<harnesscpp/harnesscpp.hpp>` includes both. The
-[schemacpp guide](https://github.com/crybo-rybo/schemacpp/blob/v0.10.0/docs/guide.md)
+[schemacpp v0.11.0 guide](https://github.com/crybo-rybo/schemacpp/blob/v0.11.0/docs/guide.md)
 lists every supported type and annotation.
 
 ## Choose a model

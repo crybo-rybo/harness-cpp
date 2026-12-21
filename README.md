@@ -195,10 +195,13 @@ ollama pull qwen2.5:7b
 ## Installation
 
 The public API requires GCC 16.2+ for reflection, CMake 3.30+ and libcurl 7.84+.
-The CMake target supplies the compiler flags and
-[schemacpp 0.10](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.10.0).
+The CMake target supplies the compiler flags and the schemacpp dependency.
+The current checkout uses
+[schemacpp 0.11.0](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.11.0).
+See [dependency setup](docs/schemacpp.md#dependency-setup) for installed packages.
 
-Add this to your CMake project after defining the `app` target.
+To use the released harnesscpp v0.13.0 (which uses schemacpp 0.10), add this
+to your CMake project after defining the `app` target.
 
 ```cmake
 include(FetchContent)
