@@ -294,13 +294,16 @@ if(HARNESSCPP_BUILD_EXAMPLES)
       )
     endforeach()
 
-    # Needs no model, so tests/CMakeLists.txt runs it under ctest.
+    # These need no model, so tests/CMakeLists.txt runs them under ctest.
     if(HARNESSCPP_BUILD_TESTING_SUPPORT)
       add_executable(harnesscpp_scripted_testing_example examples/testing_scripted.cpp)
-      target_link_libraries(
-        harnesscpp_scripted_testing_example
-        PRIVATE harnesscpp::testing harnesscpp_project_options
-      )
+      add_executable(harnesscpp_typed_payloads_example examples/typed_payloads.cpp)
+      foreach(HARNESSCPP_EXAMPLE IN ITEMS scripted_testing typed_payloads)
+        target_link_libraries(
+          harnesscpp_${HARNESSCPP_EXAMPLE}_example
+          PRIVATE harnesscpp::testing harnesscpp_project_options
+        )
+      endforeach()
     endif()
   endblock()
 endif()

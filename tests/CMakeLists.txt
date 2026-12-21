@@ -190,15 +190,18 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
       testing/typed_answer_tests.cpp
   )
 
-  # Examples are configured before tests, so the consumer-shaped example is
-  # already a target here when examples are enabled; its exit code is the result.
-  if(TARGET harnesscpp_scripted_testing_example)
+  # The offline examples check the exchange and signal failure with their exit code.
+  if(HARNESSCPP_BUILD_EXAMPLES)
     add_test(
       NAME "testing.scripted consumer example"
       COMMAND harnesscpp_scripted_testing_example
     )
+    add_test(
+      NAME "testing.typed payloads example"
+      COMMAND harnesscpp_typed_payloads_example
+    )
     set_tests_properties(
-      "testing.scripted consumer example"
+      "testing.scripted consumer example" "testing.typed payloads example"
       PROPERTIES TIMEOUT 15
     )
   endif()
