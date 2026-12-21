@@ -125,6 +125,112 @@ TEST_CASE("Conversation persistence excludes busy and uncommitted turn state") {
   CHECK(over_limit.error().category == harnesscpp::ErrorCategory::resource_limit);
 }
 
+TEST_CASE("a saved typed tool call replays through either provider without changing "
+          "its bytes") {
+  struct Batch {
+    schemacpp::JsonObject metadata;
+    schemacpp::JsonArray records;
+  };
+  struct Receipt {
+    std::vector<std::byte> data;
+  };
+  auto original = make_harness_fixture(
+      test_config(),
+      {
+          scripted_response(anthropic_tool_stream(
+              {{.id = "a",
+                .name = "pack",
+                .arguments =
+                    R"({ "records":[{"n":1.0}], "metadata":{"note":"a\nb"} })"}})),
+          scripted_response(anthropic_text_stream("done")),
+      });
+  REQUIRE(original.harness.tools().add<Batch>({.name = "pack"}, [](Batch) {
+    return Receipt{{std::byte{'H'}, std::byte{'i'}}};
+  }));
+  REQUIRE(original.harness.send_and_wait(original.conversation, "run"));
+  const auto saved = unwrap(original.conversation.to_json());
+  constexpr std::string_view arguments =
+      R"({"metadata":{"note":"a\nb"},"records":[{"n":1}]})";
+  constexpr std::string_view result = R"({"data":"SGk="})";
+  CHECK(
+      saved.text ==
+      R"({"messages":[{"content":[{"text":"run","type":"text"}],"role":"user"},)"
+      R"({"content":[{"arguments":{"metadata":{"note":"a\nb"},"records":[{"n":1}]},"id":"a","name":"pack","type":"tool_call"}],"role":"assistant"},)"
+      R"({"content":[{"is_error":false,"result":{"data":"SGk="},"tool_call_id":"a","type":"tool_result"}],"role":"user"},)"
+      R"({"content":[{"text":"done","type":"text"}],"role":"assistant"}],"system_prompt":"","version":1})");
+
+  // "run", ID "a", "pack", ID "a", the error flag and "done".
+  constexpr auto fixed_bytes = 3 + 1 + 4 + 1 + sizeof(bool) + 4;
+  constexpr auto bytes = fixed_bytes + arguments.size() + result.size();
+  for (const auto dialect : {harnesscpp::ProviderDialect::anthropic,
+                             harnesscpp::ProviderDialect::openai_compatible}) {
+    auto restored = unwrap(harnesscpp::Conversation::from_json(saved));
+    CHECK(unwrap(restored.to_json()).text == saved.text);
+    const bool anthropic = dialect == harnesscpp::ProviderDialect::anthropic;
+    auto config = bounded_config(bytes + 3); // "?" and "ok" fit exactly.
+    config.dialect = dialect;
+    auto replay = make_harness_fixture(
+        config, {scripted_response(anthropic ? anthropic_text_stream("ok")
+                                             : openai_text_stream("ok"))});
+    REQUIRE(replay.harness.send_and_wait(restored, "?"));
+    const auto requests = replay.server.requests();
+    REQUIRE(requests.size() == 1);
+    const auto body = schemacpp::JsonView::parse(requests.front().body);
+    REQUIRE(body);
+    const auto input =
+        body->at_pointer(anthropic ? "/messages/1/content/0/input"
+                                   : "/messages/1/tool_calls/0/function/arguments");
+    const auto output = body->at_pointer(anthropic ? "/messages/2/content/0/content"
+                                                   : "/messages/2/content");
+    REQUIRE(input);
+    REQUIRE(output);
+    if (anthropic) {
+      CHECK(input->source() == arguments);
+    } else {
+      CHECK(input->string() == arguments);
+    }
+    CHECK(output->string() == result);
+    const auto full = replay.harness.send(restored, "x");
+    REQUIRE_FALSE(full);
+    CHECK(full.error().category == harnesscpp::ErrorCategory::resource_limit);
+  }
+}
+
+TEST_CASE("tool results nested too deeply to save become error results") {
+  // Saving embeds a tool result five levels down; the limit leaves room for it.
+  constexpr auto limit = schemacpp::max_json_depth - 5;
+  auto fixture = make_harness_fixture(
+      test_config(), {scripted_response(anthropic_tool_stream(
+                          {{.id = "a", .name = "fits", .arguments = "{}"}})),
+                      scripted_response(anthropic_tool_stream(
+                          {{.id = "b", .name = "deep", .arguments = "{}"}})),
+                      scripted_response(anthropic_text_stream("done"))});
+  const auto nested = [](const std::size_t depth) {
+    return std::string(depth, '[') + std::string(depth, ']');
+  };
+  REQUIRE(fixture.harness.tools().add_dynamic(
+      {.name = "fits", .input_schema = {.text = "{}"}}, static_handler(nested(limit))));
+  REQUIRE(fixture.harness.tools().add_dynamic(
+      {.name = "deep", .input_schema = {.text = "{}"}},
+      static_handler(nested(limit + 1))));
+  REQUIRE(fixture.harness.send_and_wait(fixture.conversation, "run"));
+
+  const auto saved = unwrap(fixture.conversation.to_json());
+  const auto restored = unwrap(harnesscpp::Conversation::from_json(saved));
+  CHECK(unwrap(restored.to_json()).text == saved.text);
+
+  REQUIRE(fixture.conversation.message_count() == 6);
+  const auto& fits_result = std::get<harnesscpp::ToolResultBlock>(
+      fixture.conversation.messages()[2].content[0]);
+  CHECK_FALSE(fits_result.is_error);
+  CHECK(fits_result.result.text == nested(limit));
+  const auto& deep_result = std::get<harnesscpp::ToolResultBlock>(
+      fixture.conversation.messages()[4].content[0]);
+  CHECK(deep_result.is_error);
+  CHECK(deep_result.result.text ==
+        R"({"error":"tool handler returned JSON nested too deeply"})");
+}
+
 TEST_CASE("an empty text block never reaches the committed Anthropic history") {
   auto fixture = make_harness_fixture(
       test_config(), {scripted_response(leading_empty_text_stream("answered"))});

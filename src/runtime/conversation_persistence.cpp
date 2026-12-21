@@ -52,8 +52,12 @@ struct[[= schemacpp::ignore_unknown]] ConversationDocumentHeader {
   return reported;
 }
 
-// These rules apply to stored conversations in both directions. A host may
-// construct messages that are valid in memory but cannot be persisted.
+// These rules apply to stored conversations in both directions. Committed
+// messages enter impl_->messages only through canonicalizing paths
+// (TurnMachine, tool dispatch and Conversation::from_json); any future API
+// letting hosts construct or append messages directly must canonicalize
+// arguments and results on entry so to_json() keeps its canonical output under
+// JsonSpelling::verbatim.
 [[nodiscard]] Status validate_block(const TextBlock& block, Role) {
   if (block.text.empty()) {
     return std::unexpected(
@@ -124,11 +128,15 @@ Result<schemacpp::Json> Conversation::to_json() const {
   if (auto status = validate_messages(*impl_->messages); !status) {
     return std::unexpected(std::move(status.error()));
   }
-  auto encoded = schemacpp::encode(ConversationDocumentView{
-      .messages = *impl_->messages,
-      .system_prompt = impl_->config.system_prompt,
-      .version = conversation_document_version,
-  });
+  // The turn machine and dispatch store canonical arguments and results, as
+  // does restore. Verbatim still checks their syntax and depth in the document.
+  auto encoded = schemacpp::encode(
+      ConversationDocumentView{
+          .messages = *impl_->messages,
+          .system_prompt = impl_->config.system_prompt,
+          .version = conversation_document_version,
+      },
+      {.json = schemacpp::JsonSpelling::verbatim});
   if (!encoded) {
     return std::unexpected(invalid_document(encoded.error()));
   }

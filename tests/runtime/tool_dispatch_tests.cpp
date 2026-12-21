@@ -145,6 +145,36 @@ TEST_CASE("tool dispatch turns invalid handler JSON into a bounded tool error") 
   CHECK(result->result.text == R"({"error":"tool handler returned invalid JSON"})");
 }
 
+TEST_CASE("tool dispatch bounds result nesting so committed history can be saved") {
+  constexpr auto limit = schemacpp::max_json_depth - 5;
+  const auto nested = [](const std::size_t depth) {
+    return std::string(depth, '[') + std::string(depth, ']');
+  };
+  const harnesscpp::detail::ToolSnapshot tools{
+      registered_tool("fits",
+                      [&](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+                        return schemacpp::Json{.text = nested(limit)};
+                      }),
+      registered_tool("deep",
+                      [&](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+                        return schemacpp::Json{.text = nested(limit + 1)};
+                      }),
+  };
+
+  const auto fits =
+      harnesscpp::detail::dispatch_tool(tools, tool_call("fits"), {}, 2048);
+  REQUIRE(fits);
+  CHECK_FALSE(fits->is_error);
+  CHECK(fits->result.text == nested(limit));
+
+  const auto deep =
+      harnesscpp::detail::dispatch_tool(tools, tool_call("deep"), {}, 2048);
+  REQUIRE(deep);
+  CHECK(deep->is_error);
+  CHECK(deep->result.text ==
+        R"({"error":"tool handler returned JSON nested too deeply"})");
+}
+
 TEST_CASE("tool dispatch enforces the canonical result byte limit exactly") {
   constexpr std::string_view canonical = R"({"a":1})";
   const harnesscpp::detail::ToolSnapshot tools{registered_tool(
