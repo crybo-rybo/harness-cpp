@@ -80,7 +80,8 @@ void check_same_text_messages(const std::vector<harnesscpp::Message>& restored,
   }
 }
 
-// A committed text history round-trips block for block.
+// A committed history always survives the disk boundary: to_json accepts it and
+// from_json restores it block for block.
 void check_round_trip(const harnesscpp::Conversation& conversation) {
   const auto document = conversation.to_json();
   REQUIRE(document);
@@ -195,20 +196,39 @@ TEST_CASE("a saved typed tool call replays through either provider without chang
   }
 }
 
-TEST_CASE("saving a tool result counts the enclosing document toward the depth limit") {
+TEST_CASE("tool results nested too deeply to save become error results") {
+  // Saving embeds a tool result five levels down; the limit leaves room for it.
+  constexpr auto limit = schemacpp::max_json_depth - 5;
   auto fixture = make_harness_fixture(
       test_config(), {scripted_response(anthropic_tool_stream(
-                          {{.id = "a", .name = "deep", .arguments = "{}"}})),
+                          {{.id = "a", .name = "fits", .arguments = "{}"}})),
+                      scripted_response(anthropic_tool_stream(
+                          {{.id = "b", .name = "deep", .arguments = "{}"}})),
                       scripted_response(anthropic_text_stream("done"))});
-  // The result travels as a string on the wire. Saving embeds it five levels down.
-  constexpr auto depth = schemacpp::max_json_depth - 5 + 1;
+  const auto nested = [](const std::size_t depth) {
+    return std::string(depth, '[') + std::string(depth, ']');
+  };
+  REQUIRE(fixture.harness.tools().add_dynamic(
+      {.name = "fits", .input_schema = {.text = "{}"}}, static_handler(nested(limit))));
   REQUIRE(fixture.harness.tools().add_dynamic(
       {.name = "deep", .input_schema = {.text = "{}"}},
-      static_handler(std::string(depth, '[') + std::string(depth, ']'))));
+      static_handler(nested(limit + 1))));
   REQUIRE(fixture.harness.send_and_wait(fixture.conversation, "run"));
-  const auto saved = fixture.conversation.to_json();
-  REQUIRE_FALSE(saved);
-  CHECK(saved.error().category == harnesscpp::ErrorCategory::invalid_config);
+
+  const auto saved = unwrap(fixture.conversation.to_json());
+  const auto restored = unwrap(harnesscpp::Conversation::from_json(saved));
+  CHECK(unwrap(restored.to_json()).text == saved.text);
+
+  REQUIRE(fixture.conversation.message_count() == 6);
+  const auto& fits_result = std::get<harnesscpp::ToolResultBlock>(
+      fixture.conversation.messages()[2].content[0]);
+  CHECK_FALSE(fits_result.is_error);
+  CHECK(fits_result.result.text == nested(limit));
+  const auto& deep_result = std::get<harnesscpp::ToolResultBlock>(
+      fixture.conversation.messages()[4].content[0]);
+  CHECK(deep_result.is_error);
+  CHECK(deep_result.result.text ==
+        R"({"error":"tool handler returned JSON nested too deeply"})");
 }
 
 TEST_CASE("an empty text block never reaches the committed Anthropic history") {

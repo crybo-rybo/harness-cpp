@@ -52,8 +52,12 @@ struct[[= schemacpp::ignore_unknown]] ConversationDocumentHeader {
   return reported;
 }
 
-// These rules apply to stored conversations in both directions. A host may
-// construct messages that are valid in memory but cannot be persisted.
+// These rules apply to stored conversations in both directions. Committed
+// messages enter impl_->messages only through canonicalizing paths
+// (TurnMachine, tool dispatch and Conversation::from_json); any future API
+// letting hosts construct or append messages directly must canonicalize
+// arguments and results on entry so to_json() keeps its canonical output under
+// JsonSpelling::verbatim.
 [[nodiscard]] Status validate_block(const TextBlock& block, Role) {
   if (block.text.empty()) {
     return std::unexpected(

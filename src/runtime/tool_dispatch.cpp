@@ -4,8 +4,9 @@
 #include "kernel/json_text.hpp"
 
 #include <algorithm>
-#include <schemacpp/codec.hpp>
+#include <cstddef>
 #include <schemacpp/error.hpp>
+#include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -13,6 +14,11 @@
 
 namespace harnesscpp::detail {
 namespace {
+
+// Conversation::to_json() embeds each tool result five levels down
+// (document -> messages -> message -> content -> block -> result). Keeping
+// handler results within this bound guarantees committed history can be saved.
+constexpr std::size_t max_tool_result_depth = schemacpp::max_json_depth - 5;
 
 [[nodiscard]] Error oversized_result() {
   return make_error(ErrorCategory::resource_limit,
@@ -27,18 +33,22 @@ successful_result(const ToolCallBlock& call, const schemacpp::Json& value,
   if (value.text.size() > max_result_bytes) {
     return std::unexpected(oversized_result());
   }
-  auto canonical =
-      schemacpp::decode<schemacpp::Json>(value, {.canonicalize_json = true});
-  if (!canonical) {
+  auto parsed = schemacpp::JsonView::parse(value.text);
+  if (!parsed) {
     // Keep host JSON and parser diagnostics out of the model's reply.
     return error_result(call, "tool handler returned invalid JSON", max_result_bytes);
   }
-  if (canonical->text.size() > max_result_bytes) {
+  if (parsed->depth() > max_tool_result_depth) {
+    return error_result(call, "tool handler returned JSON nested too deeply",
+                        max_result_bytes);
+  }
+  auto canonical = parsed->to_json();
+  if (canonical.text.size() > max_result_bytes) {
     return std::unexpected(oversized_result());
   }
   return ToolResultBlock{
       .tool_call_id = call.id,
-      .result = std::move(*canonical),
+      .result = std::move(canonical),
   };
 }
 
