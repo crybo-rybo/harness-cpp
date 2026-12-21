@@ -83,14 +83,11 @@ TEST_CASE("a JSON text rejection locates the fault and repeats none of the text"
                                     "expected ':' at line 2, column 6");
 }
 
-TEST_CASE("a valid non-object needs no parse diagnostic, a malformed one does") {
-  std::string array = "[0";
-  for (int i = 0; i < 65535; ++i) {
-    array += ",0";
-  }
-  array += ']';
+TEST_CASE("validate_json_object omits json_location for valid non-objects and keeps it "
+          "for malformed JSON") {
+  // Pins the diagnostic contract rather than parser allocation count.
   const auto wrong_root =
-      harnesscpp::detail::validate_json_object(array, category, failure);
+      harnesscpp::detail::validate_json_object("[0,1,2]", category, failure);
   REQUIRE_FALSE(wrong_root);
   check_rejection(wrong_root.error(), failure);
   CHECK_FALSE(wrong_root.error().json_location);
