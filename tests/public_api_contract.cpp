@@ -26,7 +26,7 @@ constexpr harnesscpp::TurnId set_turn{42};
 static_assert(!unset_turn);
 static_assert(bool{set_turn});
 
-static_assert(harnesscpp::version == "0.13.0");
+static_assert(harnesscpp::version == "0.14.0");
 
 constexpr std::size_t kibibyte = 1024;
 constexpr harnesscpp::Config default_config{};
