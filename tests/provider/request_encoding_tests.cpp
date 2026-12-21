@@ -2,7 +2,10 @@
 #include "core/provider.hpp"
 #include "fixture_support.hpp"
 
+#include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
+#include <harnesscpp/response_format.hpp>
 #include <memory>
 #include <optional>
 #include <string>
@@ -387,6 +390,40 @@ namespace {
 }
 
 } // namespace
+
+TEST_CASE(
+    "both providers retain Base64 schema keywords on registered and response tools") {
+  struct Attachment {
+    [[= schemacpp::keyword_string{"contentMediaType",
+                                  "image/png"}]] std::vector<std::byte>
+        data;
+  };
+  const auto schema = response_format<Attachment>().schema;
+  auto request = text_request("Get the image");
+  request.tools =
+      std::make_shared<const std::vector<ToolDefinition>>(std::vector<ToolDefinition>{
+          ToolDefinition{.name = "upload", .input_schema = schema},
+      });
+  request.response_tool = std::make_shared<const ToolDefinition>(
+      ToolDefinition{.name = "respond", .input_schema = schema});
+  for (const auto& config : {anthropic_config(), openai_config()}) {
+    const auto body = json_view(encoded_body(config, request));
+    const auto pointers =
+        config.dialect == ProviderDialect::anthropic
+            ? std::array{"/tools/0/input_schema/properties/data",
+                         "/tools/1/input_schema/properties/data"}
+            : std::array{"/tools/0/function/parameters/properties/data",
+                         "/tools/1/function/parameters/properties/data"};
+    for (const auto pointer : pointers) {
+      CAPTURE(config.model, pointer);
+      const auto property = body.at_pointer(pointer);
+      REQUIRE(property);
+      CHECK(
+          property->to_json().text ==
+          R"({"contentEncoding":"base64","contentMediaType":"image/png","type":"string"})");
+    }
+  }
+}
 
 TEST_CASE("request encoders reject text that is not UTF-8 instead of sending it") {
   // A body holding such a string would not be JSON, so it fails before transport.

@@ -8,6 +8,15 @@ else()
   find_package(harnesscpp CONFIG REQUIRED)
 endif()
 
+# Compile and run the public JSON helpers without the reflection target's flags.
+add_executable(json_consumer json.cpp)
+target_link_libraries(json_consumer PRIVATE schemacpp::json)
+set_target_properties(
+  json_consumer
+  PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+)
+target_compile_options(json_consumer PRIVATE -Werror=c++26-extensions)
+
 add_executable(harnesscpp_package_consumer main.cpp)
 target_link_libraries(harnesscpp_package_consumer PRIVATE harnesscpp::harnesscpp)
 if(TESTING_SUPPORT)
@@ -16,13 +25,16 @@ if(TESTING_SUPPORT)
 endif()
 
 # Sanitizer flags are deliberately not part of harnesscpp's installed interface.
-if(SANITIZER STREQUAL "address-undefined")
-  target_compile_options(harnesscpp_package_consumer PRIVATE -fsanitize=address,undefined)
-  target_link_options(harnesscpp_package_consumer PRIVATE -fsanitize=address,undefined)
-elseif(SANITIZER STREQUAL "thread")
-  target_compile_options(harnesscpp_package_consumer PRIVATE -fsanitize=thread)
-  target_link_options(harnesscpp_package_consumer PRIVATE -fsanitize=thread)
-endif()
+foreach(consumer_target IN ITEMS json_consumer harnesscpp_package_consumer)
+  if(SANITIZER STREQUAL "address-undefined")
+    target_compile_options("${consumer_target}" PRIVATE -fsanitize=address,undefined)
+    target_link_options("${consumer_target}" PRIVATE -fsanitize=address,undefined)
+  elseif(SANITIZER STREQUAL "thread")
+    target_compile_options("${consumer_target}" PRIVATE -fsanitize=thread)
+    target_link_options("${consumer_target}" PRIVATE -fsanitize=thread)
+  endif()
+endforeach()
 
 enable_testing()
+add_test(NAME installed-json-consumer COMMAND json_consumer)
 add_test(NAME installed-consumer COMMAND harnesscpp_package_consumer)

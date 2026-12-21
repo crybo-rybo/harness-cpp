@@ -498,6 +498,35 @@ TEST_CASE("send<T> delivers a failed typed turn as its error") {
   CHECK(conversation.empty());
 }
 
+TEST_CASE("ask reports malformed Base64 and accepts the corrected bytes") {
+  using std::byte;
+  struct Reply {
+    std::vector<byte> data;
+    std::vector<byte> empty;
+    std::vector<byte> binary;
+  };
+  auto server = start_server();
+  server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
+      {respond("bad", R"({"data":"SGl=","empty":"","binary":"AP+A"})")})));
+  server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
+      {respond("ok", R"({"data":"SGk=","empty":"","binary":"AP+A"})")})));
+  auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
+  auto conversation = unwrap(harnesscpp::Conversation::create());
+  const auto answer = unwrap(harness.ask<Reply>(conversation, "Get the attachments"));
+  CHECK(answer.completion.answer_attempt_count == 2);
+  CHECK(answer.value.empty.empty());
+  CHECK(answer.value.data == std::vector{byte{'H'}, byte{'i'}});
+  CHECK(answer.value.binary == std::vector{byte{0}, byte{0xff}, byte{0x80}});
+
+  const auto requests = server.requests();
+  REQUIRE(requests.size() == 2);
+  const auto retry = schemacpp::JsonView::parse(requests.back().body);
+  REQUIRE(retry);
+  const auto feedback = retry->at_pointer("/messages/2/content/0/content");
+  REQUIRE(feedback);
+  CHECK(feedback->string() == R"({"error":"$.data must be valid base64"})");
+}
+
 TEST_CASE("a typed answer's validator error lists its issues") {
   auto format = harnesscpp::response_format<CheckedVerdict>();
   const auto rejected =
