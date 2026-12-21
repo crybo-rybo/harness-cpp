@@ -83,6 +83,24 @@ TEST_CASE("a JSON text rejection locates the fault and repeats none of the text"
                                     "expected ':' at line 2, column 6");
 }
 
+TEST_CASE("validate_json_object omits json_location for valid non-objects and keeps it "
+          "for malformed JSON") {
+  // Pins the diagnostic contract rather than parser allocation count.
+  const auto wrong_root =
+      harnesscpp::detail::validate_json_object("[0,1,2]", category, failure);
+  REQUIRE_FALSE(wrong_root);
+  check_rejection(wrong_root.error(), failure);
+  CHECK_FALSE(wrong_root.error().json_location);
+
+  const auto malformed =
+      harnesscpp::detail::validate_json_object("[1,\n]", category, failure);
+  REQUIRE_FALSE(malformed);
+  CHECK(malformed.error().category == category);
+  REQUIRE(malformed.error().json_location);
+  CHECK(malformed.error().json_location->line == 2);
+  CHECK(malformed.error().json_location->column == 1);
+}
+
 TEST_CASE("json_root_is_object reads only the first byte after whitespace") {
   CHECK(harnesscpp::detail::json_root_is_object("{"));
   CHECK(harnesscpp::detail::json_root_is_object(" \t\n\r{\"a\":1}"));

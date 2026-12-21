@@ -4,9 +4,11 @@
 #include "runtime/tool_registry_impl.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <iterator>
 #include <memory>
 #include <schemacpp/codec.hpp>
+#include <schemacpp/json.hpp>
 #include <span>
 #include <string>
 #include <string_view>
@@ -48,6 +50,12 @@ struct ToolManifest {
       detail::make_error(ErrorCategory::invalid_argument, std::move(message)));
 }
 
+// The OpenAI request nests each tool schema four levels down
+// (tools[].function.parameters), one level deeper than ToolRegistry::to_json()
+// and Anthropic requests. Enforcing the strictest bound here rejects schemas
+// that no request could encode while the caller can still fix them.
+constexpr std::size_t max_tool_schema_depth = schemacpp::max_json_depth - 4;
+
 // Checks one entry on its own and canonicalizes its schema in place.
 [[nodiscard]] Status validate_entry(detail::RegisteredTool& entry) {
   if (entry.definition.name.empty()) {
@@ -56,13 +64,16 @@ struct ToolManifest {
   if (!entry.handler) {
     return invalid("tool handler must not be empty");
   }
-  auto schema = detail::canonicalize_json_object(
-      entry.definition.input_schema, ErrorCategory::invalid_argument,
+  auto schema = detail::parse_json_object(
+      entry.definition.input_schema.text, ErrorCategory::invalid_argument,
       "tool input schema must be a valid JSON object");
   if (!schema) {
     return std::unexpected(std::move(schema.error()));
   }
-  entry.definition.input_schema = std::move(*schema);
+  if (schema->depth() > max_tool_schema_depth) {
+    return invalid("tool input schema nests arrays and objects too deeply");
+  }
+  entry.definition.input_schema = schema->to_json();
   return {};
 }
 
@@ -240,8 +251,10 @@ Result<schemacpp::Json> ToolRegistry::to_json() const {
         .input_schema = definition.input_schema,
     });
   }
-  // The public codec validates each schema and canonicalizes the whole manifest.
-  auto encoded = schemacpp::encode(manifest);
+  // validate_entry canonicalizes every schema before registration. Verbatim
+  // still checks JSON syntax and depth inside the manifest.
+  auto encoded =
+      schemacpp::encode(manifest, {.json = schemacpp::JsonSpelling::verbatim});
   if (!encoded) {
     return std::unexpected(detail::make_error(
         ErrorCategory::invalid_state,

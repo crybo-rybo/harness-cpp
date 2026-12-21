@@ -567,11 +567,54 @@ TEST_CASE("send_structured rejects a response format that cannot be offered") {
         "response format name must not be empty");
   CHECK(rejected({.schema = {.text = "[]"}}) ==
         "response format schema must be a valid JSON object");
+  CHECK(rejected({.schema = {.text = "{"}}).contains("line 1, column 2"));
   // Nothing was accepted, so the Conversation is free and nothing was sent.
   CHECK(server.requests().empty());
   server.enqueue(scripted_response(
       harnesscpp::testing::anthropic_tool_stream({respond("toolu_1", valid_answer)})));
   CHECK(harness.ask<Verdict>(conversation, "Is the moon made of cheese?"));
+}
+
+TEST_CASE(
+    "hand-written tool and response schemas reach the model as canonical objects") {
+  const schemacpp::Json schema{.text = R"({ "type":"object", "properties": {
+    "parts":{"type":"array","items":{"type":"string","contentEncoding":"base64"}}
+  } })"};
+  constexpr std::string_view expected =
+      R"({"properties":{"parts":{"items":{"contentEncoding":"base64","type":"string"},"type":"array"}},"type":"object"})";
+
+  auto server = start_server();
+  server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
+      {respond("toolu_1", R"({ "parts" : ["SGk="] })")})));
+  auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
+  REQUIRE(harness.tools().add_dynamic(
+      {.name = "upload", .description = "Upload parts", .input_schema = schema},
+      [](schemacpp::Json value) -> harnesscpp::Result<schemacpp::Json> {
+        return value;
+      }));
+  const auto manifest = unwrap(harness.tools().to_json());
+  CHECK(manifest.text.contains(expected));
+
+  auto conversation = unwrap(harnesscpp::Conversation::create());
+  std::string validated;
+  REQUIRE(harness.send_and_wait_structured(
+      conversation, "List the parts",
+      {.schema = {.text = R"({ "type":"object", "required":["parts"] })"},
+       .validate = [&](const schemacpp::Json& answer) -> harnesscpp::Status {
+         validated = answer.text;
+         return {};
+       }}));
+  CHECK(validated == R"({"parts":["SGk="]})");
+  const auto requests = server.requests();
+  REQUIRE(requests.size() == 1);
+  const auto body = schemacpp::JsonView::parse(requests.front().body);
+  REQUIRE(body);
+  const auto upload = body->at_pointer("/tools/0/input_schema");
+  const auto respond_schema = body->at_pointer("/tools/1/input_schema");
+  REQUIRE(upload);
+  REQUIRE(respond_schema);
+  CHECK(upload->source() == expected);
+  CHECK(respond_schema->source() == R"({"required":["parts"],"type":"object"})");
 }
 
 TEST_CASE("ask<T> honors DecodeOptions without changing the response schema") {

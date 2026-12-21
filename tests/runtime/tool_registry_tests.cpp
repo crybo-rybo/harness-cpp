@@ -199,6 +199,24 @@ TEST_CASE("a standalone registry exports its manifest without a Harness or its "
   CHECK(*calls == 0);
 }
 
+TEST_CASE("tool registration bounds schema depth to fit the manifest and requests") {
+  harnesscpp::ToolRegistry registry;
+  // OpenAI requests nest a tool schema four levels down (tools[].function.parameters),
+  // and the schema's own outer object takes one more level.
+  const auto nested = [](std::size_t depth) {
+    return R"({"example":)" + std::string(depth, '[') + std::string(depth, ']') + "}";
+  };
+  constexpr auto limit = schemacpp::max_json_depth - 5;
+  REQUIRE(registry.add_dynamic(definition("fits", nested(limit)), handler()));
+  CHECK(registry.to_json());
+  const auto too_deep =
+      registry.add_dynamic(definition("deep", nested(limit + 1)), handler());
+  REQUIRE_FALSE(too_deep);
+  CHECK(too_deep.error().category == harnesscpp::ErrorCategory::invalid_argument);
+  CHECK(too_deep.error().message.contains("too deeply"));
+  CHECK_FALSE(registry.contains("deep"));
+}
+
 TEST_CASE("a moved-from registry is inactive and reports invalid_state") {
   harnesscpp::ToolRegistry tools;
   REQUIRE(tools.add_dynamic(definition(), handler()));

@@ -37,9 +37,11 @@ Status validate_json(const std::string_view input, const ErrorCategory category,
 
 Status validate_json_object(const std::string_view input, const ErrorCategory category,
                             const std::string_view failure_message) {
-  // A valid document starts, after whitespace, with its root's first byte.
-  if (!schemacpp::is_valid_json(input) || !json_root_is_object(input)) {
-    return std::unexpected(json_text_error(input, category, failure_message));
+  if (auto status = validate_json(input, category, failure_message); !status) {
+    return status;
+  }
+  if (!json_root_is_object(input)) {
+    return std::unexpected(make_error(category, std::string{failure_message}));
   }
   return {};
 }
