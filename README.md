@@ -1,16 +1,16 @@
-# ![harnesscpp](docs/harnesscpp.svg)
+# ![harness-cpp](docs/harness-cpp.svg)
 
 <p align="center">
-  <a href="https://github.com/crybo-rybo/harnesscpp/actions/workflows/ci.yml"><img src="https://github.com/crybo-rybo/harnesscpp/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/crybo-rybo/harnesscpp/releases/latest"><img src="https://img.shields.io/github/v/release/crybo-rybo/harnesscpp?color=249cd6" alt="Latest release"></a>
+  <a href="https://github.com/crybo-rybo/harness-cpp/actions/workflows/ci.yml"><img src="https://github.com/crybo-rybo/harness-cpp/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/crybo-rybo/harness-cpp/releases/latest"><img src="https://img.shields.io/github/v/release/crybo-rybo/harness-cpp?color=249cd6" alt="Latest release"></a>
   <a href="#installation"><img src="https://img.shields.io/badge/C%2B%2B-26-176da0" alt="C++26"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-14877e" alt="MIT license"></a>
 </p>
 
-**harnesscpp is a C++26 library for building LLM agents.**
+**harness-cpp is a C++26 library for building LLM agents.**
 
 - **Tool calling.** Register your C++ functions as tools. When the model asks
-  to use one, harnesscpp calls it for you. You don't have to write a tool loop.
+  to use one, harness-cpp calls it for you. You don't have to write a tool loop.
 - **Structured outputs.** Get the model's answer as a validated C++ struct
   without parsing JSON yourself.
 - **Streaming.** Show each part of a reply as it arrives.
@@ -74,7 +74,7 @@ if (!reply) {
 std::cout << reply->text << '\n';
 ```
 
-When the model requests the lookup, harnesscpp calls `order_status(1042)`
+When the model requests the lookup, harness-cpp calls `order_status(1042)`
 for you. It sends the result back to the model. You get the final answer
 in `reply->text`.
 
@@ -205,22 +205,25 @@ The CMake target supplies the compiler flags and the
 dependency. See [dependency setup](docs/schemacpp.md#dependency-setup) for
 installed packages.
 
-Add this to your CMake project after defining the `app` target.
+To fetch the latest release, add this after defining your `app` target.
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
-  harnesscpp
-  GIT_REPOSITORY https://github.com/crybo-rybo/harnesscpp.git
+  harness-cpp
+  GIT_REPOSITORY https://github.com/crybo-rybo/harness-cpp.git
   GIT_TAG v0.14.0
 )
-FetchContent_MakeAvailable(harnesscpp)
+FetchContent_MakeAvailable(harness-cpp)
 target_link_libraries(app PRIVATE harnesscpp::harnesscpp)
 ```
 
-Include `<harnesscpp/harnesscpp.hpp>` in your application.
+The `v0.14.0` release predates the rename and uses `harnesscpp::harnesscpp`.
+On `main`, you can link `harness-cpp::harness-cpp` instead. Both use
+`#include <harnesscpp/harnesscpp.hpp>` and the `harnesscpp` namespace.
+
 To try a checkout directly, configure your application
-with `-DFETCHCONTENT_SOURCE_DIR_HARNESSCPP=/absolute/path/to/checkout`.
+with `-DFETCHCONTENT_SOURCE_DIR_HARNESS-CPP=/absolute/path/to/checkout`.
 
 Prefer an installed package? See [installing with CMake](docs/cookbook.md#install-a-cmake-package).
 Minor releases before 1.0 may change the API.

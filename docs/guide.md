@@ -1,4 +1,4 @@
-# harnesscpp guide
+# harness-cpp guide
 
 See the [cookbook](cookbook.md) for complete programs and build commands.
 The headers under
@@ -133,7 +133,7 @@ nested JSON as strings, any reflected `add()` takes an optional
 validators still run on the decoded values. Set `.validate_defaults = true` to
 check initializers for omitted or recovered members too.
 
-harnesscpp rejects duplicate object keys anywhere in model tool arguments, including
+harness-cpp rejects duplicate object keys anywhere in model tool arguments, including
 typed answers, before canonicalization. The turn fails with `protocol` before
 any call in that batch reaches the host. If you also coerce JSON inside strings,
 set `.reject_duplicate_keys = true` to check the decoded strings.
@@ -201,7 +201,7 @@ struct Batch {
 
 The example imports `schemacpp::annotations` only inside its `batches`
 namespace. The qualified `schemacpp::tool` spelling above works too.
-Direct decoding preserves raw JSON spelling by default. harnesscpp delivers
+Direct decoding preserves raw JSON spelling by default. harness-cpp delivers
 canonical arguments. See [raw JSON and byte fields](schemacpp.md#choose-a-json-field)
 for the difference, decoded-size checks and encoded byte budgets.
 
@@ -235,7 +235,7 @@ auto turn = harness.send(conversation, text, std::move(callbacks));
 `Config::max_tool_rounds` (8 by default) limits the round trips. Once an untyped
 turn spends its call limit, follow-up requests disable further tool calls on the
 wire (`tool_choice: "none"` / `{"type": "none"}`); typed turns keep the response
-tool callable. harnesscpp cannot undo what a tool already did when a turn fails or is
+tool callable. harness-cpp cannot undo what a tool already did when a turn fails or is
 cancelled.
 
 ## Get a typed answer
@@ -337,7 +337,7 @@ if (!reply) {
 }
 ```
 
-harnesscpp already retries network failures, rate limits, and server errors, until the
+harness-cpp already retries network failures, rate limits, and server errors, until the
 first output arrives. [error.hpp](../include/harnesscpp/error.hpp) lists the categories.
 
 In `on_tool_call`, inspect `call.error->tool_stage` when `call.error` is present.
@@ -374,11 +374,11 @@ The document holds the system prompt and the committed messages.
 ## Test without a model
 
 `harnesscpp::testing` is a scripted HTTP server on 127.0.0.1. Point a Harness at it, and
-your test runs all of harnesscpp with canned replies:
+your test runs all of harness-cpp with canned replies:
 
 ```cmake
-find_package(harnesscpp CONFIG REQUIRED COMPONENTS testing) # not needed with FetchContent
-target_link_libraries(app_tests PRIVATE harnesscpp::harnesscpp harnesscpp::testing)
+find_package(harness-cpp CONFIG REQUIRED COMPONENTS testing) # not needed with FetchContent
+target_link_libraries(app_tests PRIVATE harness-cpp::harness-cpp harness-cpp::testing)
 ```
 
 ```cpp
@@ -405,6 +405,6 @@ harnesscpp::Config config{
 auto harness = harnesscpp::Harness::create(config);
 ```
 
-`server->requests()` returns what harnesscpp sent.
+`server->requests()` returns what harness-cpp sent.
 [testing_scripted.cpp](../examples/testing_scripted.cpp) is a whole test with a
 tool call.

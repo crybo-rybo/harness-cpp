@@ -1,9 +1,9 @@
-# harnesscpp
+# harness-cpp
 
 > C++26 LLM and agent runtime for Anthropic Messages and OpenAI-compatible Chat Completions. Calls C++ tools, streams text and returns validated structs. Requires a model server for live inference.
 
 Use GCC 16.2+, CMake 3.30+ and libcurl 7.84+ on Linux or macOS.
-Include <harnesscpp/harnesscpp.hpp> and link harnesscpp::harnesscpp.
+Include <harnesscpp/harnesscpp.hpp> and link harness-cpp::harness-cpp.
 Use harnesscpp:: for the runtime and schemacpp:: for annotations.
 Each link is relative to this checkout.
 
@@ -22,7 +22,7 @@ Each link is relative to this checkout.
 - [Stateful tools](examples/tools.cpp): constrained arguments and refusals.
 - [Structured output](examples/typed_answer.cpp): ask<T> and result handling.
 - [Streaming](examples/main_loop.cpp): send, callbacks and update.
-- [Offline testing](examples/testing_scripted.cpp): link harnesscpp::testing for scripted HTTP.
+- [Offline testing](examples/testing_scripted.cpp): link harness-cpp::testing for scripted HTTP.
 - [Offline batch and receipt](examples/typed_payloads.cpp): JsonObject, JsonArray, a corrected tool call and a typed Base64 reply.
 
 ## Reference

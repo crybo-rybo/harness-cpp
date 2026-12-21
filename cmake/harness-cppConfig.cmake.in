@@ -1,0 +1,36 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(schemacpp @HARNESSCPP_SCHEMACPP_MIN_VERSION@ CONFIG)
+find_dependency(CURL 7.84)
+find_dependency(Threads)
+
+# Both package names use the same export, even when found in the same build.
+include("${CMAKE_CURRENT_LIST_DIR}/../harness-cpp/harness-cppTargets.cmake")
+if(NOT TARGET harnesscpp::harnesscpp)
+  add_library(harnesscpp::harnesscpp ALIAS harness-cpp::harness-cpp)
+endif()
+
+if(TARGET harness-cpp::testing)
+  set(${CMAKE_FIND_PACKAGE_NAME}_testing_FOUND TRUE)
+  if(NOT TARGET harnesscpp::testing)
+    add_library(harnesscpp::testing ALIAS harness-cpp::testing)
+  endif()
+else()
+  set(${CMAKE_FIND_PACKAGE_NAME}_testing_FOUND FALSE)
+endif()
+
+# harness-cpp's public headers are C++26 and use P2996 reflection, so a consumer
+# on any other toolchain cannot compile against this package at all.
+if(
+  NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+  OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16.2
+)
+  set(${CMAKE_FIND_PACKAGE_NAME}_FOUND FALSE)
+  set(
+    ${CMAKE_FIND_PACKAGE_NAME}_NOT_FOUND_MESSAGE
+    "harness-cpp requires GCC 16.2 or newer (C++26 reflection)"
+  )
+endif()
+
+check_required_components(${CMAKE_FIND_PACKAGE_NAME})

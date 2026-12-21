@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" role="img" aria-labelledby="title">
-  <title id="title">harnesscpp</title>
+  <title id="title">harness-cpp</title>
   <rect width="1200" height="340" fill="#030c1d"/>
   <defs>
     <path id="arch" d="M0 0h17v9Q24 -2 39 -2C57 -2 66 10 66 29V70H48V32C48 20 43 15 34 15S18 21 18 33V70H0Z"/>
@@ -7,14 +7,14 @@
     <path id="p" fill-rule="evenodd" d="M0 0H17V9C22 2 31 -2 41 -2C61 -2 76 14 76 35S61 72 41 72Q27 72 18 62V96H0ZM18 35A20 20 0 1 0 58 35A20 20 0 1 0 18 35"/>
     <path id="loop" d="M-63 -10V-18Q-63 -55 -26 -55H27V-76L64 -48L27 -20V-40H-26Q-47 -40 -47 -18V-10Z"/>
   </defs>
-  <g transform="translate(174 170)">
+  <g transform="translate(144 170)">
     <use href="#loop" fill="#36eedc"/>
     <use href="#loop" transform="rotate(180)" fill="#57afff"/>
     <path d="M-14 -18L15 0L-14 18Z" fill="#fff"/>
     <circle cx="-55" cy="-9" r="11" fill="#36eedc"/>
     <circle cx="55" cy="9" r="11" fill="#57afff"/>
   </g>
-  <g transform="translate(289 137) scale(1.09)" fill="#fff">
+  <g transform="translate(259 137) scale(1.09)" fill="#fff">
     <use href="#arch"/>
     <path d="M0 -26H18V8H0Z"/>
     <path transform="translate(76)" fill-rule="evenodd" d="M58 0H75V70H58V61Q50 72 34 72C15 72 0 56 0 35S15 -2 34 -2Q49 -2 58 9ZM18 35A20 20 0 1 0 58 35A20 20 0 1 0 18 35"/>
@@ -23,7 +23,8 @@
     <path transform="translate(295)" fill-rule="evenodd" d="M72 41H19Q22 56 39 56Q50 56 56 48L70 56Q60 72 38 72C16 72 0 57 0 35S16 -2 37 -2C61 -2 75 18 72 41ZM19 28H55Q52 13 37 13Q22 13 19 28Z"/>
     <use href="#s" x="377"/>
     <use href="#s" x="442"/>
-    <g fill="#72caff">
+    <path d="M510 28h40v15h-40z"/>
+    <g transform="translate(56)" fill="#72caff">
       <path transform="translate(506)" d="M71 17L55 26C46 7 18 14 18 35S46 63 55 44L71 53C54 85 0 76 0 35S54 -15 71 17Z"/>
       <use href="#p" x="587"/>
       <use href="#p" x="675"/>

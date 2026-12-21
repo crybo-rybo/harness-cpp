@@ -3,9 +3,9 @@ project(harnesscpp_package_consumer LANGUAGES CXX)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 if(TESTING_SUPPORT)
-  find_package(harnesscpp CONFIG REQUIRED COMPONENTS testing)
+  find_package(harness-cpp CONFIG REQUIRED COMPONENTS testing)
 else()
-  find_package(harnesscpp CONFIG REQUIRED)
+  find_package(harness-cpp CONFIG REQUIRED)
 endif()
 
 # Compile and run the public JSON helpers without the reflection target's flags.
@@ -18,13 +18,13 @@ set_target_properties(
 target_compile_options(json_consumer PRIVATE -Werror=c++26-extensions)
 
 add_executable(harnesscpp_package_consumer main.cpp)
-target_link_libraries(harnesscpp_package_consumer PRIVATE harnesscpp::harnesscpp)
+target_link_libraries(harnesscpp_package_consumer PRIVATE harness-cpp::harness-cpp)
 if(TESTING_SUPPORT)
-  target_link_libraries(harnesscpp_package_consumer PRIVATE harnesscpp::testing)
+  target_link_libraries(harnesscpp_package_consumer PRIVATE harness-cpp::testing)
   target_compile_definitions(harnesscpp_package_consumer PRIVATE TESTING_SUPPORT)
 endif()
 
-# Sanitizer flags are deliberately not part of harnesscpp's installed interface.
+# Sanitizer flags are deliberately not part of harness-cpp's installed interface.
 foreach(consumer_target IN ITEMS json_consumer harnesscpp_package_consumer)
   if(SANITIZER STREQUAL "address-undefined")
     target_compile_options("${consumer_target}" PRIVATE -fsanitize=address,undefined)

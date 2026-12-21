@@ -1,4 +1,4 @@
-# harnesscpp's test suites. ctest registers each Catch2 suite under a prefix: runtime.,
+# harness-cpp's test suites. ctest registers each Catch2 suite under a prefix: runtime.,
 # machine., protocol., provider., transport., integration., tools., and
 # testing. public-api-contract, readme-quickstart, package-smoke, the header
 # checks, the multi-TU links, and the tools.compile-fail.* diagnostics checks
@@ -18,7 +18,7 @@
 #   request, a hold, or a callback, never a sleep. A retry waits in real time, so
 #   a delay test checks a lower bound and an upper bound only to catch a hang.
 # - Each bug fix lands with a regression test, kept permanently.
-# - Test what harnesscpp does. A test that calls only schemacpp:: functions belongs in
+# - Test what harness-cpp does. A test that calls only schemacpp:: functions belongs in
 #   schemacpp's repository.
 #
 # The e2e/ smoke needs a live model and runs only through scripts/test-e2e.sh.
@@ -64,12 +64,12 @@ function(harnesscpp_add_header_checks TARGET LIBRARY PREFIX)
 endfunction()
 
 harnesscpp_add_header_checks(
-  harnesscpp_header_checks harnesscpp::harnesscpp ""
+  harnesscpp_header_checks harness-cpp::harness-cpp ""
   ${HARNESSCPP_CORE_PUBLIC_HEADERS} "${HARNESSCPP_GENERATED_VERSION_HEADER}"
 )
 if(HARNESSCPP_BUILD_TESTING_SUPPORT)
   harnesscpp_add_header_checks(
-    harnesscpp_testing_header_checks harnesscpp::testing "testing_"
+    harnesscpp_testing_header_checks harness-cpp::testing "testing_"
     ${HARNESSCPP_TESTING_PUBLIC_HEADERS}
   )
 endif()
@@ -77,7 +77,7 @@ endif()
 add_executable(harnesscpp_public_api_contract public_api_contract.cpp)
 target_link_libraries(
   harnesscpp_public_api_contract
-  PRIVATE harnesscpp::harnesscpp harnesscpp_project_options
+  PRIVATE harness-cpp::harness-cpp harnesscpp_project_options
 )
 add_test(NAME public-api-contract COMMAND harnesscpp_public_api_contract)
 
@@ -131,7 +131,7 @@ function(harnesscpp_add_catch_suite TARGET)
     )
   endif()
   if(NOT DEFINED ARG_LIBS)
-    set(ARG_LIBS harnesscpp::harnesscpp)
+    set(ARG_LIBS harness-cpp::harness-cpp)
   endif()
   add_executable("${TARGET}" ${ARG_SOURCES})
   if(ARG_CXX_STANDARD)
@@ -175,14 +175,14 @@ harnesscpp_add_catch_suite(
     runtime/tool_registry_tests.cpp
 )
 
-# These suites run against harnesscpp::testing's scripted server.
+# These suites run against harness-cpp::testing's scripted server.
 if(HARNESSCPP_BUILD_TESTING_SUPPORT)
-  # This suite is a consumer of harnesscpp::testing: it reaches the runtime only through
+  # This suite is a consumer of harness-cpp::testing: it reaches the runtime only through
   # the installed public surface, so it links no private include directory.
   harnesscpp_add_catch_suite(
     harnesscpp_testing_tests
     PREFIX "testing."
-    LIBS harnesscpp::testing
+    LIBS harness-cpp::testing
     INCLUDES "${PROJECT_SOURCE_DIR}/tests"
     TIMEOUT 15
     SOURCES
@@ -209,7 +209,7 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
   harnesscpp_add_catch_suite(
     harnesscpp_transport_tests
     PREFIX "transport."
-    LIBS harnesscpp::testing
+    LIBS harness-cpp::testing
     INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
     TIMEOUT 15
     SOURCES
@@ -217,12 +217,12 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
       transport/transport_policy_tests.cpp
   )
 
-  # The suite drives the public API against harnesscpp::testing's scripted server, so
+  # The suite drives the public API against harness-cpp::testing's scripted server, so
   # it has no private include directory.
   harnesscpp_add_catch_suite(
     harnesscpp_harness_integration_tests
     PREFIX "integration."
-    LIBS harnesscpp::testing
+    LIBS harness-cpp::testing
     INCLUDES "${PROJECT_SOURCE_DIR}/tests"
     TIMEOUT 15
     SOURCES
@@ -240,7 +240,7 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
   add_executable(harnesscpp_tls_probe integration/tls_probe.cpp)
   target_link_libraries(
     harnesscpp_tls_probe
-    PRIVATE harnesscpp::harnesscpp harnesscpp_project_options
+    PRIVATE harness-cpp::harness-cpp harnesscpp_project_options
   )
   # The self-signed key is a disposable test key that protects nothing.
   add_test(
@@ -283,7 +283,7 @@ set_target_properties(
 )
 target_link_libraries(
   harnesscpp_e2e_smoke
-  PRIVATE harnesscpp::harnesscpp harnesscpp_project_options
+  PRIVATE harness-cpp::harness-cpp harnesscpp_project_options
 )
 
 harnesscpp_add_catch_suite(
@@ -345,7 +345,7 @@ foreach(HARNESSCPP_LINK_ORDER IN ITEMS a_then_b b_then_a)
   )
   target_link_libraries(
     harnesscpp_multi_tu_${HARNESSCPP_LINK_ORDER}
-    PRIVATE harnesscpp::harnesscpp harnesscpp_project_options
+    PRIVATE harness-cpp::harness-cpp harnesscpp_project_options
   )
   add_test(
     NAME "tools.multi-tu-${HARNESSCPP_LINK_ORDER}"

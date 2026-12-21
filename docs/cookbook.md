@@ -1,4 +1,4 @@
-# harnesscpp cookbook
+# harness-cpp cookbook
 
 The [examples](../examples/) are standalone programs. From a checkout, configure
 once and build the ones you need. Set `CXX=g++` if that is your GCC 16.2+
@@ -36,7 +36,7 @@ call count and the second request body. Replace the scripted arguments with
 an out-of-range value to test validation. Assert that your handler did not run
 and that the next request contains an error.
 
-Link `harnesscpp::testing` to use the server in your own tests. With an installed
+Link `harness-cpp::testing` to use the server in your own tests. With an installed
 package, request the `testing` component as shown in the [guide](guide.md#test-without-a-model).
 
 ## Get typed answers or stream into a UI
@@ -63,18 +63,21 @@ cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" \
   -DHARNESSCPP_BUILD_TESTS=OFF -DHARNESSCPP_BUILD_EXAMPLES=OFF
 cmake --build build/release
-cmake --install build/release --prefix "$HOME/.local/harnesscpp"
+cmake --install build/release --prefix "$HOME/.local/harness-cpp"
 ```
 
 After creating the `app` target in your project, link it to the imported target.
 
 ```cmake
-find_package(harnesscpp 0.14 CONFIG REQUIRED)
-target_link_libraries(app PRIVATE harnesscpp::harnesscpp)
+find_package(harness-cpp 0.14 CONFIG REQUIRED)
+target_link_libraries(app PRIVATE harness-cpp::harness-cpp)
 ```
 
-Configure your project with `-DCMAKE_PREFIX_PATH="$HOME/.local/harnesscpp"`.
+Configure your project with `-DCMAKE_PREFIX_PATH="$HOME/.local/harness-cpp"`.
 If schemacpp was already installed elsewhere, include its prefix as well.
-Set `HARNESSCPP_FETCH_SCHEMACPP=OFF` when building harnesscpp to require
+Set `HARNESSCPP_FETCH_SCHEMACPP=OFF` when building harness-cpp to require
 an existing schemacpp package or parent targets. Set
 `HARNESSCPP_BUILD_TESTING_SUPPORT=OFF` to omit the scripted server.
+
+Existing projects can still use `find_package(harnesscpp CONFIG REQUIRED)`,
+`harnesscpp::harnesscpp` and `harnesscpp::testing`.

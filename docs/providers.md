@@ -1,7 +1,7 @@
 # Configure a model provider
 
 Choose a dialect by the HTTP endpoint your server exposes. The application
-supplies the model identifier and credentials. harnesscpp sends streaming
+supplies the model identifier and credentials. harness-cpp sends streaming
 requests and expects server-sent events.
 
 | Provider | Example `base_url` | Request path | Authentication |

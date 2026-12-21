@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.30)
 
 project(
-  harnesscpp
+  harness-cpp
   VERSION 0.14.0
   DESCRIPTION "C++26 LLM and agent runtime with tool calling, structured outputs and streaming"
   LANGUAGES CXX
@@ -31,7 +31,7 @@ configure_file(
   @ONLY
 )
 
-# harnesscpp uses no C++ modules. From CMake 3.28 the default is to scan every
+# harness-cpp uses no C++ modules. From CMake 3.28 the default is to scan every
 # C++20-and-later source for module dependencies, which adds -fmodules-ts to
 # each GCC compile; GCC's module mode then fails on libstdc++ headers against
 # the macOS SDK. Scanning is off everywhere this project compiles C++.
@@ -41,11 +41,11 @@ include(CMakePackageConfigHelpers)
 include(FetchContent)
 include(GNUInstallDirs)
 
-option(HARNESSCPP_BUILD_TESTS "Build harnesscpp's tests" ${PROJECT_IS_TOP_LEVEL})
-option(HARNESSCPP_BUILD_EXAMPLES "Compile harnesscpp's examples" ${PROJECT_IS_TOP_LEVEL})
+option(HARNESSCPP_BUILD_TESTS "Build harness-cpp's tests" ${PROJECT_IS_TOP_LEVEL})
+option(HARNESSCPP_BUILD_EXAMPLES "Compile harness-cpp's examples" ${PROJECT_IS_TOP_LEVEL})
 option(
   HARNESSCPP_BUILD_TESTING_SUPPORT
-  "Build and install harnesscpp::testing, the scripted-server package component"
+  "Build and install harness-cpp::testing, the scripted-server package component"
   ON
 )
 option(HARNESSCPP_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ${PROJECT_IS_TOP_LEVEL})
@@ -67,7 +67,7 @@ if(
   NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
   OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16.2
 )
-  message(FATAL_ERROR "harnesscpp requires GCC 16.2 or newer (C++26 reflection)")
+  message(FATAL_ERROR "harness-cpp requires GCC 16.2 or newer (C++26 reflection)")
 endif()
 
 # CTest is enabled before any subdirectory registers tests.
@@ -90,7 +90,7 @@ endif()
 find_package(CURL 7.84 REQUIRED)
 find_package(Threads REQUIRED)
 
-# Warning and sanitizer flags for harnesscpp's own targets; never exported.
+# Warning and sanitizer flags for harness-cpp's own targets; never exported.
 add_library(harnesscpp_project_options INTERFACE)
 target_compile_options(
   harnesscpp_project_options
@@ -114,7 +114,7 @@ if(HARNESSCPP_SANITIZER_FLAGS)
   target_link_options(harnesscpp_project_options INTERFACE ${HARNESSCPP_SANITIZER_FLAGS})
 endif()
 
-# The kernel is the reflection-free layer under the library: harnesscpp's JSON text
+# The kernel is the reflection-free layer under the library: harness-cpp's JSON text
 # helpers over schemacpp's JSON core, the SSE parser, retry delay arithmetic,
 # and the transport seam with its libcurl implementation, which is everything
 # that parses untrusted bytes apart from schemacpp's JSON core. It is compiled as
@@ -180,11 +180,12 @@ add_library(
 # The kernel's objects are archived into harnesscpp as sources rather than linked as a
 # target, so harnesscpp_kernel never becomes a dependency of the installed export set.
 target_sources(harnesscpp PRIVATE $<TARGET_OBJECTS:harnesscpp_kernel>)
+add_library(harness-cpp::harness-cpp ALIAS harnesscpp)
 add_library(harnesscpp::harnesscpp ALIAS harnesscpp)
 set_target_properties(
   harnesscpp
   PROPERTIES
-    EXPORT_NAME harnesscpp
+    EXPORT_NAME harness-cpp
     POSITION_INDEPENDENT_CODE ON
     CXX_EXTENSIONS OFF
 )
@@ -243,9 +244,10 @@ set(
   "${PROJECT_SOURCE_DIR}/include/harnesscpp/testing/streams.hpp"
 )
 if(HARNESSCPP_BUILD_TESTING_SUPPORT)
-  # harnesscpp::testing is a scripted HTTP server on loopback. A test drives the public
-  # Harness against it, so the library uses only the public headers of harnesscpp::harnesscpp.
+  # harness-cpp::testing is a scripted HTTP server on loopback. A test drives the public
+  # Harness against it, so the library uses only the public headers of harness-cpp::harness-cpp.
   add_library(harnesscpp_testing STATIC testing/src/scripted_server.cpp)
+  add_library(harness-cpp::testing ALIAS harnesscpp_testing)
   add_library(harnesscpp::testing ALIAS harnesscpp_testing)
   set_target_properties(
     harnesscpp_testing
@@ -255,7 +257,7 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
   )
   target_link_libraries(
     harnesscpp_testing
-    PUBLIC harnesscpp::harnesscpp
+    PUBLIC harness-cpp::harness-cpp
     PRIVATE
       Threads::Threads
       "$<BUILD_INTERFACE:harnesscpp_project_options>"
@@ -269,13 +271,13 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
       FILES ${HARNESSCPP_TESTING_PUBLIC_HEADERS}
   )
 
-  # The component ships in the same export set as harnesscpp::harnesscpp: the config file
+  # The component ships in the same export set as harness-cpp::harness-cpp: the config file
   # reports it as found when the installed targets file defines it, which is the
   # only way an install configured with HARNESSCPP_BUILD_TESTING_SUPPORT=OFF can be told
   # apart from one that carries it.
   install(
     TARGETS harnesscpp_testing
-    EXPORT harnesscppTargets
+    EXPORT harness-cppTargets
     FILE_SET harnesscpp_testing_headers
       DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
   )
@@ -290,7 +292,7 @@ if(HARNESSCPP_BUILD_EXAMPLES)
       add_executable(harnesscpp_${HARNESSCPP_EXAMPLE}_example examples/${HARNESSCPP_EXAMPLE}.cpp)
       target_link_libraries(
         harnesscpp_${HARNESSCPP_EXAMPLE}_example
-        PRIVATE harnesscpp::harnesscpp harnesscpp_project_options
+        PRIVATE harness-cpp::harness-cpp harnesscpp_project_options
       )
     endforeach()
 
@@ -301,7 +303,7 @@ if(HARNESSCPP_BUILD_EXAMPLES)
       foreach(HARNESSCPP_EXAMPLE IN ITEMS scripted_testing typed_payloads)
         target_link_libraries(
           harnesscpp_${HARNESSCPP_EXAMPLE}_example
-          PRIVATE harnesscpp::testing harnesscpp_project_options
+          PRIVATE harness-cpp::testing harnesscpp_project_options
         )
       endforeach()
     endif()
@@ -313,38 +315,46 @@ if(HARNESSCPP_BUILD_TESTS)
 endif()
 
 configure_package_config_file(
-  cmake/harnesscppConfig.cmake.in
-  "${PROJECT_BINARY_DIR}/harnesscppConfig.cmake"
-  INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/harnesscpp"
+  cmake/harness-cppConfig.cmake.in
+  "${PROJECT_BINARY_DIR}/harness-cppConfig.cmake"
+  INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/harness-cpp"
 )
 # Pre-1.0, minor releases may break API; SameMinorVersion keeps a consumer's
-# find_package(harnesscpp 0.1) from silently accepting an incompatible 0.2 install.
+# find_package(harness-cpp 0.1) from silently accepting an incompatible 0.2 install.
 write_basic_package_version_file(
-  "${PROJECT_BINARY_DIR}/harnesscppConfigVersion.cmake"
+  "${PROJECT_BINARY_DIR}/harness-cppConfigVersion.cmake"
   VERSION "${PROJECT_VERSION}"
   COMPATIBILITY SameMinorVersion
 )
 
 install(
   TARGETS harnesscpp
-  EXPORT harnesscppTargets
+  EXPORT harness-cppTargets
   FILE_SET harnesscpp_core_headers
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
   FILE_SET harnesscpp_generated_headers
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
 )
 install(
-  EXPORT harnesscppTargets
-  FILE harnesscppTargets.cmake
-  NAMESPACE harnesscpp::
-  DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/harnesscpp"
+  EXPORT harness-cppTargets
+  FILE harness-cppTargets.cmake
+  NAMESPACE harness-cpp::
+  DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/harness-cpp"
 )
 install(
   FILES
-    "${PROJECT_BINARY_DIR}/harnesscppConfig.cmake"
-    "${PROJECT_BINARY_DIR}/harnesscppConfigVersion.cmake"
-  DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/harnesscpp"
+    "${PROJECT_BINARY_DIR}/harness-cppConfig.cmake"
+    "${PROJECT_BINARY_DIR}/harness-cppConfigVersion.cmake"
+  DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/harness-cpp"
 )
+# Keep find_package(harnesscpp) working for pre-rename consumers.
+foreach(suffix IN ITEMS Config ConfigVersion)
+  install(
+    FILES "${PROJECT_BINARY_DIR}/harness-cpp${suffix}.cmake"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/harnesscpp"
+    RENAME "harnesscpp${suffix}.cmake"
+  )
+endforeach()
 install(
   FILES LICENSE
   DESTINATION "${CMAKE_INSTALL_DOCDIR}"

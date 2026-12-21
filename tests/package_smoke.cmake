@@ -1,4 +1,4 @@
-# Exercise the installed harnesscpp and schemacpp packages without any source includes.
+# Exercise the installed harness-cpp and schemacpp packages without any source includes.
 function(run)
   execute_process(
     COMMAND ${ARGV}
@@ -35,7 +35,7 @@ run(
 run("${CMAKE_COMMAND}" --build "${work_dir}/consumer")
 run("${CMAKE_CTEST_COMMAND}" --test-dir "${work_dir}/consumer" --output-on-failure)
 
-# The consumer above exercises find_dependency in harnesscppConfig. Also build
+# The consumer above exercises find_dependency in harness-cppConfig. Also build
 # the C++23 kernel against the installed JSON target with fetching disabled.
 run(
   "${CMAKE_COMMAND}" -S "${HARNESSCPP_SOURCE_DIR}" -B "${work_dir}/installed-dependency"

@@ -5,7 +5,7 @@
 # Passes when SOURCE_FILE fails to compile with a diagnostic containing
 # EXPECTED_SUBSTRING. -fsyntax-only still instantiates templates and
 # constant-evaluates, so the reflection diagnostics fire without an object file.
-# DEPENDENCY_INCLUDE_DIRS names the public headers of schemacpp, which harnesscpp's
+# DEPENDENCY_INCLUDE_DIRS names the public headers of schemacpp, which harness-cpp's
 # headers include.
 set(include_flags "-I${PROJECT_INCLUDE_DIR}")
 foreach(include_dir IN LISTS DEPENDENCY_INCLUDE_DIRS)
