@@ -3,6 +3,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cstddef>
 #include <expected>
+#include <harnesscpp/response_format.hpp>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -114,6 +115,21 @@ TEST_CASE("a rejected answer gives the model the validator's model_message") {
   CHECK(result->is_error);
   CHECK(result->result.text == R"({"error":"$.supported is a required member"})");
   CHECK(hooks.observations == 0);
+}
+
+TEST_CASE("the answer pump reports a wrong raw container without its contents") {
+  struct Answer {
+    schemacpp::JsonArray records;
+  };
+  PumpFixture fixture;
+  const auto route = fixture.add(
+      413, {.validate_answer = harnesscpp::response_format<Answer>().validate});
+  static_cast<void>(fixture.push_and_update(answer_event(
+      route->id(), ToolCallRole::answer, "bad", R"({"records":{"private":1}})")));
+  const auto result = pop_tool_result(fixture);
+  REQUIRE(result);
+  CHECK(result->is_error);
+  CHECK(result->result.text == R"({"error":"$.records must be an array"})");
 }
 
 TEST_CASE("a validator that publishes nothing or throws is answered like a handler") {

@@ -33,6 +33,12 @@ struct NestedResult {
   std::string label{};
 };
 
+struct Batch {
+  schemacpp::JsonObject metadata;
+  schemacpp::JsonArray records;
+  schemacpp::Json extra;
+};
+
 struct RatioResult {
   double ratio{};
 };
@@ -102,6 +108,69 @@ TEST_CASE("a reflected tool's decode failure keeps schemacpp's texts and issues"
   REQUIRE(missing.error().issues.size() == 1);
   CHECK(missing.error().issues[0].kind == schemacpp::IssueKind::missing_member);
   CHECK(schemacpp::json_path(missing.error().issues[0].path) == "$.nullable");
+}
+
+TEST_CASE("raw JSON fields have the same open shapes in tool and answer schemas") {
+  using schemacpp::SchemaMode::compact;
+  harnesscpp::ToolRegistry registry;
+  const auto echo = [](Batch batch) { return batch; };
+  REQUIRE(registry.add<Batch>({.name = "standard"}, echo));
+  REQUIRE(registry.add<Batch, compact>({.name = "compact"}, echo));
+  const auto manifest = registry.to_json();
+  REQUIRE(manifest);
+  const auto root = schemacpp::JsonView::parse(*manifest);
+  REQUIRE(root);
+  constexpr std::string_view schema =
+      R"({"additionalProperties":false,"properties":{"extra":{},"metadata":{"type":"object"},"records":{"type":"array"}},"required":["extra","metadata","records"],"type":"object"})";
+  for (const auto path : {"/tools/0/input_schema", "/tools/1/input_schema"}) {
+    const auto input = root->at_pointer(path);
+    REQUIRE(input);
+    CHECK(input->source() == schema);
+  }
+  CHECK(harnesscpp::response_format<Batch>().schema.text == schema);
+  CHECK(harnesscpp::response_format<Batch, compact>().schema.text == schema);
+}
+
+TEST_CASE(
+    "raw JSON members distinguish absent fields from wrong kinds before dispatch") {
+  using enum schemacpp::IssueKind;
+  const struct {
+    const char* json;
+    const char* path;
+    schemacpp::IssueKind kind;
+  } cases[]{
+      {R"({"records":[],"extra":null})", "$.metadata", missing_member},
+      {R"({"metadata":{},"extra":null})", "$.records", missing_member},
+      {R"({"metadata":{},"records":[]})", "$.extra", missing_member},
+      {R"({"metadata":[],"records":[],"extra":0})", "$.metadata", wrong_type},
+      {R"({"metadata":{},"records":{},"extra":0})", "$.records", wrong_type},
+      {R"({"metadata":"private","records":[],"extra":0})", "$.metadata", wrong_type},
+      {R"({"metadata":{},"records":42,"extra":0})", "$.records", wrong_type},
+      {R"({"metadata":null,"records":[],"extra":0})", "$.metadata", wrong_type},
+      {R"({"metadata":{},"records":null,"extra":0})", "$.records", wrong_type},
+  };
+  int calls = 0;
+  auto handler = make_tool_handler<Batch>([&](Batch) { ++calls; });
+  auto format = harnesscpp::response_format<Batch>();
+  for (const auto& item : cases) {
+    CAPTURE(item.json);
+    const schemacpp::Json input{.text = item.json};
+    auto tool = handler({}, input);
+    auto answer = format.validate(input);
+    REQUIRE_FALSE(tool);
+    REQUIRE_FALSE(answer);
+    CHECK(tool.error().category == harnesscpp::ErrorCategory::tool);
+    CHECK(tool.error().tool_stage == schemacpp::ErrorStage::arguments);
+    CHECK(answer.error().category == harnesscpp::ErrorCategory::invalid_argument);
+    for (const auto* error : {&tool.error(), &answer.error()}) {
+      REQUIRE(error->issues.size() == 1);
+      CHECK(error->issues.front().kind == item.kind);
+      CHECK(schemacpp::json_path(error->issues.front().path) == item.path);
+      CHECK(error->model_message.contains(item.path));
+      CHECK_FALSE(error->model_message.contains("private"));
+    }
+  }
+  CHECK(calls == 0);
 }
 
 TEST_CASE("a reflected handler's private decode failure stays with the host") {
