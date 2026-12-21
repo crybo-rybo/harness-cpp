@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.30)
 
 project(
   harnesscpp
-  VERSION 0.13.0
+  VERSION 0.14.0
   DESCRIPTION "C++26 LLM and agent runtime with tool calling, structured outputs and streaming"
   LANGUAGES CXX
 )

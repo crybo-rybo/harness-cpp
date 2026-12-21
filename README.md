@@ -163,7 +163,7 @@ The [architecture guide](docs/architecture.md) explains the threading model.
 | Approve or refuse a tool call | `on_tool_request` | [Tool controls](docs/guide.md#refuse-or-limit-tool-calls) |
 | Save and restore history | `Conversation::to_json()` and `from_json()` | [Persistence](docs/guide.md#save-a-conversation) |
 | Test without a model or API key | `testing::ScriptedServer` | [Scripted tool call](examples/testing_scripted.cpp) |
-| Pass JSON records and receive bytes (`main` checkout) | `JsonObject`, `JsonArray`, `std::vector<std::byte>` | [Offline typed reply](examples/typed_payloads.cpp) |
+| Pass JSON records and receive bytes | `JsonObject`, `JsonArray`, `std::vector<std::byte>` | [Offline typed reply](examples/typed_payloads.cpp) |
 
 ## Quickstart with Ollama
 
@@ -184,10 +184,9 @@ The test prints `passed` when the scripted server receives the tool result.
 ./build/quickstart/examples/harnesscpp_scripted_testing_example
 ```
 
-From a checkout of `main`, the
-[offline batch example](docs/guide.md#process-json-records-and-receive-bytes)
+The [offline batch example](docs/guide.md#process-json-records-and-receive-bytes)
 shows how the model can correct a rejected tool call and decode a typed reply
-with a two-byte receipt (requires schemacpp 0.11.0; not in `v0.13.0`).
+with a two-byte receipt.
 
 For a live reply, start Ollama locally, then run the following commands.
 The [complete example](examples/quickstart.cpp) uses a sample order.
@@ -201,20 +200,19 @@ ollama pull qwen2.5:7b
 ## Installation
 
 The public API requires GCC 16.2+ for reflection, CMake 3.30+ and libcurl 7.84+.
-The CMake target supplies the compiler flags and the schemacpp dependency.
-The current checkout uses
-[schemacpp 0.11.0](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.11.0).
-See [dependency setup](docs/schemacpp.md#dependency-setup) for installed packages.
+The CMake target supplies the compiler flags and the
+[schemacpp 0.11.0](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.11.0)
+dependency. See [dependency setup](docs/schemacpp.md#dependency-setup) for
+installed packages.
 
-To use the released harnesscpp v0.13.0 (which uses schemacpp 0.10), add this
-to your CMake project after defining the `app` target.
+Add this to your CMake project after defining the `app` target.
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
   harnesscpp
   GIT_REPOSITORY https://github.com/crybo-rybo/harnesscpp.git
-  GIT_TAG v0.13.0
+  GIT_TAG v0.14.0
 )
 FetchContent_MakeAvailable(harnesscpp)
 target_link_libraries(app PRIVATE harnesscpp::harnesscpp)
