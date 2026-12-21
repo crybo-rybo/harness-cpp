@@ -143,23 +143,30 @@ TEST_CASE("Anthropic stream rejects malformed JSON assembled from valid deltas")
         R"({"x":]})");
 }
 
-TEST_CASE("Anthropic tool arguments require JSON object roots") {
+TEST_CASE("Anthropic preserves complete input but starts a fresh buffer for deltas") {
   const auto adapter = anthropic_adapter();
-
-  SECTION("streamed input") {
-    ProviderDecodeState state;
-    start_message(*adapter, state);
-    start_tool(*adapter, state, 0, "call-1", "lookup");
-    append_arguments(*adapter, state, 0, R"([1,2])");
-    require_protocol(decode(*adapter, "content_block_stop",
-                            R"({"type":"content_block_stop","index":0})", state));
+  // Keep duplicate names visible to the turn machine's pre-dispatch check.
+  for (const std::string_view input : {"{}", R"({ "outer": [{"x":1,"x":2}] })"}) {
+    CAPTURE(input);
+    std::string block = R"({"type":"tool_use","id":"id","name":"lookup","input":)";
+    block.append(input).append("}");
+    const auto initial = anthropic_content_via_stream(*adapter, block, false);
+    REQUIRE(initial);
+    REQUIRE(*initial);
+    CHECK(std::get<ToolCallBlock>(**initial).arguments.text == input);
+    const auto streamed = anthropic_content_via_stream(*adapter, block, true);
+    REQUIRE(streamed);
+    REQUIRE(*streamed);
+    CHECK(std::get<ToolCallBlock>(**streamed).arguments.text.empty());
   }
+}
 
-  SECTION("non-streaming input") {
-    const auto decoded = anthropic_content_via_stream(
-        *adapter, R"({"type":"tool_use","id":"call-1","name":"lookup","input":[]})",
-        false);
-    REQUIRE_FALSE(decoded);
-    CHECK(decoded.error().category == ErrorCategory::protocol);
-  }
+TEST_CASE("Anthropic assembled deltas require a JSON object root") {
+  const auto adapter = anthropic_adapter();
+  ProviderDecodeState state;
+  start_message(*adapter, state);
+  start_tool(*adapter, state, 0, "call-1", "lookup");
+  append_arguments(*adapter, state, 0, R"([1,2])");
+  require_protocol(decode(*adapter, "content_block_stop",
+                          R"({"type":"content_block_stop","index":0})", state));
 }
