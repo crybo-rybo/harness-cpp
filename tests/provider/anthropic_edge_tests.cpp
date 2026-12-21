@@ -91,6 +91,8 @@ TEST_CASE("Anthropic requires an object at the tool input path in both start eve
       REQUIRE_FALSE(result);
       CHECK(result.error().category == ErrorCategory::protocol);
       CHECK(result.error().message.contains(path));
+      CHECK(result.error().message.contains(member.empty() ? "is a required member"
+                                                           : "must be an object"));
       CHECK_FALSE(result.error().message.contains("private-value"));
     }
   }
