@@ -1,6 +1,5 @@
 // Run a tool and get a typed reply using only a scripted server on loopback.
 #include <cstddef>
-#include <expected>
 #include <harnesscpp/harnesscpp.hpp>
 #include <harnesscpp/testing/scripted_server.hpp>
 #include <harnesscpp/testing/streams.hpp>
@@ -24,8 +23,8 @@ struct Summary {
 
 [[= tool{"Count records"}]] schemacpp::Result<Summary> summarize(Batch batch) {
   const auto records = schemacpp::JsonView::parse(batch.records.text);
-  if (!records) {
-    return std::unexpected(records.error());
+  if (!records || !records->is_array()) {
+    return schemacpp::fail("records must be a JSON array");
   }
   return Summary{.metadata = std::move(batch.metadata), .count = records->size()};
 }

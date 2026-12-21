@@ -163,7 +163,7 @@ The [architecture guide](docs/architecture.md) explains the threading model.
 | Approve or refuse a tool call | `on_tool_request` | [Tool controls](docs/guide.md#refuse-or-limit-tool-calls) |
 | Save and restore history | `Conversation::to_json()` and `from_json()` | [Persistence](docs/guide.md#save-a-conversation) |
 | Test without a model or API key | `testing::ScriptedServer` | [Scripted tool call](examples/testing_scripted.cpp) |
-| Pass JSON records and receive bytes | `JsonObject`, `JsonArray`, `std::vector<std::byte>` | [Offline typed reply](examples/typed_payloads.cpp) |
+| Pass JSON records and receive bytes (`main` checkout) | `JsonObject`, `JsonArray`, `std::vector<std::byte>` | [Offline typed reply](examples/typed_payloads.cpp) |
 
 ## Quickstart with Ollama
 
@@ -184,9 +184,10 @@ The test prints `passed` when the scripted server receives the tool result.
 ./build/quickstart/examples/harnesscpp_scripted_testing_example
 ```
 
-The [offline batch example](docs/guide.md#process-json-records-and-receive-bytes)
-shows how the model can correct a rejected tool call. It also decodes a typed
-reply with a two-byte receipt.
+From a checkout of `main`, the
+[offline batch example](docs/guide.md#process-json-records-and-receive-bytes)
+shows how the model can correct a rejected tool call and decode a typed reply
+with a two-byte receipt (requires schemacpp 0.11.0; not in `v0.13.0`).
 
 For a live reply, start Ollama locally, then run the following commands.
 The [complete example](examples/quickstart.cpp) uses a sample order.
