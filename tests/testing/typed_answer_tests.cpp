@@ -202,11 +202,19 @@ TEST_CASE("reflected tool calls and ask use canonical raw fields after a correct
   CHECK(requests[2].body.contains("$.metadata must be an object"));
 
   answer.value.metadata.text = "[]";
-  const auto invalid = schemacpp::encode_checked(answer.value);
-  REQUIRE_FALSE(invalid);
-  REQUIRE(invalid.error().issues.size() == 1);
-  CHECK(invalid.error().issues[0].kind == schemacpp::IssueKind::wrong_type);
-  CHECK(schemacpp::json_pointer(invalid.error().issues[0].path) == "/metadata");
+  const auto invalid_object = schemacpp::encode_checked(answer.value);
+  REQUIRE_FALSE(invalid_object);
+  REQUIRE(invalid_object.error().issues.size() == 1);
+  CHECK(invalid_object.error().issues[0].kind == schemacpp::IssueKind::wrong_type);
+  CHECK(schemacpp::json_pointer(invalid_object.error().issues[0].path) == "/metadata");
+
+  answer.value.metadata.text = canonical->metadata.text;
+  answer.value.records.text = "{}";
+  const auto invalid_array = schemacpp::encode_checked(answer.value);
+  REQUIRE_FALSE(invalid_array);
+  REQUIRE(invalid_array.error().issues.size() == 1);
+  CHECK(invalid_array.error().issues[0].kind == schemacpp::IssueKind::wrong_type);
+  CHECK(schemacpp::json_pointer(invalid_array.error().issues[0].path) == "/records");
 }
 
 TEST_CASE("send delivers empty raw containers and an unrestricted scalar") {
@@ -258,7 +266,7 @@ TEST_CASE("a duplicate inside an opaque answer is rejected before normalization"
   REQUIRE_FALSE(result);
   CHECK(result.error().category == harnesscpp::ErrorCategory::protocol);
   CHECK(result.error().message.contains("duplicate object key"));
-  CHECK_FALSE(result.error().message.contains("private"));
+  CHECK_FALSE(result.error().message.contains("rivate"));
   CHECK(conversation.message_count() == 0);
 }
 
