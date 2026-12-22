@@ -51,8 +51,10 @@ std::size_t event_payload_bytes(const WorkerEvent& event) noexcept {
           return saturating_payload_add(
               saturating_payload_add(
                   saturating_payload_add(
-                      saturating_payload_add(value.error.message.size(),
-                                             value.error.provider_detail.size()),
+                      saturating_payload_add(
+                          saturating_payload_add(value.error.message.size(),
+                                                 value.error.provider_detail.size()),
+                          value.error.provider_message.size()),
                       value.error.provider_request_id.size()),
                   value.error.model_message.size()),
               issue_payload_bytes(value.error));

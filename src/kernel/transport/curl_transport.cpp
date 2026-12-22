@@ -62,7 +62,7 @@ struct TransferContext {
   std::vector<std::string> retry_after_values{};
   std::optional<Error> callback_error{};
   // Bounded prefix of a non-2xx body, retained only long enough to extract the
-  // provider's sanitized error token. Never delivered to the sink.
+  // provider's error token and message. Never delivered to the sink.
   std::string error_body{};
   curl_error::AbortCause abort_cause{curl_error::AbortCause::none};
 };
@@ -117,6 +117,16 @@ error_token(const schemacpp::JsonView& document) noexcept {
     }
   }
   return {};
+}
+
+// The explanation in a retained error body. A server that is not a model API, which
+// a wrong base_url reaches, answers in plain text or with a web page; only the text
+// says anything in one line.
+[[nodiscard]] std::string body_message(const std::string_view body) {
+  if (const auto document = schemacpp::JsonView::parse(body)) {
+    return transport_policy::provider_message(*document);
+  }
+  return std::string{trim(body).starts_with('<') ? std::string_view{} : body};
 }
 
 // Header and body bytes count against the same budget.
@@ -560,6 +570,7 @@ Error http_error(const std::int32_t status, const std::string& request_id,
                  const std::string_view provider_namespace) {
   auto error = http_error(status, request_id);
   error.provider_detail = http_error_detail(body, provider_namespace);
+  error.provider_message = body_message(body);
   return error;
 }
 
@@ -578,6 +589,18 @@ std::string http_error_detail(const std::string_view body,
   }
   return sanitize_provider_detail(std::string{provider_namespace} + ":" +
                                   std::string{token});
+}
+
+std::string provider_message(const schemacpp::JsonView& payload) {
+  const auto error = payload.find("error");
+  for (const auto& candidate : {error ? error->find("message") : std::nullopt, error,
+                                payload.find("message"), payload.find("detail")}) {
+    if (const auto text = candidate ? candidate->string() : std::nullopt;
+        text && !text->empty()) {
+      return std::string{*text};
+    }
+  }
+  return {};
 }
 
 bool valid_provider_token(const std::string_view token) noexcept {

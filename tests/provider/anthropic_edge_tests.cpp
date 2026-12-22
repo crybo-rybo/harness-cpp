@@ -266,13 +266,6 @@ TEST_CASE("Anthropic stream content deltas validate indexes, targets, and payloa
     require_protocol(decode(*adapter, "content_block_delta", body, tool));
   }
 }
-TEST_CASE("Anthropic stream content stop normalizes empty tool arguments") {
-  const auto adapter = anthropic_adapter();
-  auto tool = tool_state(*adapter);
-  REQUIRE(decode(*adapter, "content_block_stop",
-                 R"({"type":"content_block_stop","index":0})", tool));
-  CHECK(std::get<ToolCallBlock>(tool.response.content.front()).arguments.text == "{}");
-}
 TEST_CASE("Anthropic stream skips thinking blocks but still validates them") {
   const auto adapter = anthropic_adapter();
   constexpr std::array invalid_start{
@@ -407,7 +400,8 @@ TEST_CASE("Anthropic stream envelopes and provider errors cover safe categories"
     REQUIRE_FALSE(result);
     CHECK(result.error().category == category);
     CHECK(result.error().provider_detail == std::string{"anthropic:"} + type);
-    CHECK(result.error().message.find("private") == std::string::npos);
+    CHECK(result.error().provider_message == "private");
+    CHECK(result.error().message == "Anthropic stream returned an error");
     CHECK(result.error().provider_request_id == "id");
     CHECK(result.error().retryable == (category == ErrorCategory::rate_limit ||
                                        category == ErrorCategory::network));

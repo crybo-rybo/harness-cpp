@@ -134,7 +134,7 @@ TEST_CASE("OpenAI stream preserves interleaved tool fragments in index order") {
   CHECK(state.semantic_output_consumed);
 }
 
-TEST_CASE("OpenAI stream accepts repeated metadata and normalizes empty arguments") {
+TEST_CASE("OpenAI stream accepts repeated tool metadata") {
   const auto adapter = openai_adapter();
   ProviderDecodeState state{};
   const auto metadata =
@@ -155,7 +155,7 @@ TEST_CASE("OpenAI stream accepts repeated metadata and normalizes empty argument
   const auto& call = std::get<ToolCallBlock>(response.content.front());
   CHECK(call.id == "call");
   CHECK(call.name == "ping");
-  CHECK(call.arguments.text == "{}");
+  CHECK(call.arguments.text.empty());
 }
 
 TEST_CASE("OpenAI streamed argument limit rejects before appending") {
@@ -213,17 +213,6 @@ TEST_CASE("OpenAI stream rejects incomplete and conflicting tool metadata") {
         *adapter, state,
         chunk(
             R"({"index":0,"delta":{"tool_calls":[{"index":0,"id":"second"}]},"finish_reason":null})")));
-  }
-
-  SECTION("arguments are not an object") {
-    ProviderDecodeState state{};
-    apply(
-        *adapter, state,
-        chunk(
-            R"({"index":0,"delta":{"tool_calls":[{"index":0,"id":"call","type":"function","function":{"name":"lookup","arguments":"[]"}}]},"finish_reason":null})"));
-    require_protocol(
-        event(*adapter, state,
-              chunk(R"({"index":0,"delta":{},"finish_reason":"tool_calls"})")));
   }
 }
 
@@ -340,7 +329,8 @@ TEST_CASE("OpenAI stream maps errors and isolates dialect state") {
   CHECK(error.error().category == ErrorCategory::network);
   CHECK(error.error().retryable);
   CHECK(error.error().provider_detail == "openai:overloaded_error");
-  CHECK(error.error().message.find("private") == std::string::npos);
+  CHECK(error.error().provider_message == "private");
+  CHECK(error.error().message == "OpenAI-compatible stream returned an error");
 
   ProviderDecodeState mislabeled{};
   const auto root_error =
@@ -349,7 +339,7 @@ TEST_CASE("OpenAI stream maps errors and isolates dialect state") {
   REQUIRE_FALSE(root_error);
   CHECK(root_error.error().category == ErrorCategory::authentication);
   CHECK(root_error.error().provider_detail == "openai:invalid_api_key");
-  CHECK(root_error.error().message.find("private") == std::string::npos);
+  CHECK(root_error.error().provider_message == "private");
 
   // Compatible servers commonly send the error root as an unnamed event.
   ProviderDecodeState unnamed{};

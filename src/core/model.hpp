@@ -7,6 +7,7 @@
 #include <harnesscpp/tool.hpp>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <schemacpp/json.hpp>
 #include <string>
 #include <variant>
@@ -47,9 +48,22 @@ struct ModelRequest {
   }
 };
 
+// What the provider said about a response it or the model declined to give. Either
+// text may be empty; `message` is raw provider text and `detail` a sanitized token.
+struct ModelRefusal {
+  std::string message{};
+  std::string detail{};
+};
+
 struct ModelResponse {
   std::vector<ContentBlock> content{};
   FinishReason finish_reason{FinishReason::unknown};
+  // Set beside FinishReason::length when the context window, and not the requested
+  // token limit, ended the response.
+  bool context_window_exceeded{};
+  // Engaged when the response is a refusal, whatever content came before it. The
+  // turn then fails, so no FinishReason stands for it.
+  std::optional<ModelRefusal> refusal{};
   Usage usage{};
   std::string provider_request_id{};
 };

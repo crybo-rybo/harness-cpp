@@ -172,7 +172,7 @@ struct SamplingRules {
   }
   if (config.limits.max_queued_event_bytes_per_turn <
       minimum_queued_event_bytes_per_turn) {
-    return invalid("per-turn queued-event limit must be at least 1024 bytes");
+    return invalid("per-turn queued-event limit must be at least 4096 bytes");
   }
   if (config.max_tool_rounds == 0) {
     return invalid("max_tool_rounds must be greater than 0");

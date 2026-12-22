@@ -21,7 +21,8 @@ namespace harnesscpp {
 enum class FinishReason : std::uint8_t {
   /// The model completed normally.
   completed,
-  /// The configured or provider limit truncated the response.
+  /// The token limit or the model's context window cut the text short. A response cut
+  /// before it was usable fails the turn with ErrorCategory::resource_limit instead.
   length,
   /// Internal to the loop. A Completion never carries this value; a response that
   /// requests tools starts a round, fails with max_tool_rounds, or, under
@@ -35,6 +36,11 @@ enum class FinishReason : std::uint8_t {
   /// tool calls into Completion::unexecuted_tool_calls.
   tool_round_limit,
 };
+
+/// Returns the enumerator's name, such as "length".
+/// @param reason Reason to name.
+/// @return A string with static lifetime; "unknown" for a value outside the enum.
+[[nodiscard]] std::string_view to_string(FinishReason reason) noexcept;
 
 /// Token usage reported by the provider for a completed turn.
 struct Usage {

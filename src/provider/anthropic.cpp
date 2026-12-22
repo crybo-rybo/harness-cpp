@@ -211,9 +211,19 @@ struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]]
   [[= schemacpp::default_on_error]] std::optional<std::string> request_id;
 };
 
+// Why a response was refused. The API documents both members as optional and the
+// object as informational, so it is read best-effort.
+struct[[
+  = schemacpp::ignore_unknown, = schemacpp::skip_null, = schemacpp::default_on_error
+]] AnthropicStopDetails {
+  std::optional<std::string> category;
+  std::optional<std::string> explanation;
+};
+
 struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]]
     AnthropicMessageDeltaBody {
   std::optional<std::string> stop_reason;
+  [[= schemacpp::default_on_error]] std::optional<AnthropicStopDetails> stop_details;
 };
 
 struct[[ = schemacpp::tag{"text_delta"}, = schemacpp::ignore_unknown ]]
@@ -270,8 +280,8 @@ struct[[ = schemacpp::tag{"message_delta"}, = schemacpp::ignore_unknown ]]
 struct[[ = schemacpp::tag{"message_stop"}, = schemacpp::ignore_unknown ]]
     AnthropicMessageStop {};
 
-// Only the error's identifiers are read, each best-effort; the provider's message
-// and the raw body are never surfaced.
+// Only the error's identifiers are read here, each best-effort. The provider's
+// message comes in several shapes, so transport_policy::provider_message reads it.
 struct[[
   = schemacpp::tag{"error"}, = schemacpp::ignore_unknown, = schemacpp::skip_null,
   = schemacpp::default_on_error
@@ -334,7 +344,7 @@ decode_anthropic_finish(const std::optional<std::string_view> reason) {
   if (*reason == "end_turn" || *reason == "stop_sequence") {
     return FinishReason::completed;
   }
-  if (*reason == "max_tokens") {
+  if (*reason == "max_tokens" || *reason == "model_context_window_exceeded") {
     return FinishReason::length;
   }
   if (*reason == "tool_use") {
@@ -363,6 +373,7 @@ struct EventContext {
   ProviderDecodeState& state;
   AnthropicProviderDecodeState& decode;
   std::vector<ProviderEvent>& out;
+  const schemacpp::JsonView& payload;
 };
 
 // Appends a decoded block to the response, publishing any text it starts with.
@@ -390,6 +401,20 @@ void apply_stop_reason(const std::optional<std::string>& reason,
                        EventContext& context) {
   context.state.response.finish_reason = decode_anthropic_finish(reason);
   context.decode.finish_observed = reason.has_value();
+  context.state.response.context_window_exceeded =
+      reason == "model_context_window_exceeded";
+  if (reason == "refusal") {
+    context.state.response.refusal.emplace();
+  }
+}
+
+// `stop_details` may accompany any stop reason; only a refusal's is read.
+void apply_refusal_details(AnthropicStopDetails& details, ModelRefusal& refusal) {
+  refusal.message = std::move(details.explanation).value_or("");
+  if (const auto category =
+          details.category ? sanitize_error_token(*details.category) : std::nullopt) {
+    refusal.detail = "anthropic:" + *category;
+  }
 }
 
 [[nodiscard]] Status handle(AnthropicMessageStart& event, EventContext& context) {
@@ -505,28 +530,22 @@ void apply_stop_reason(const std::optional<std::string>& reason,
 
 [[nodiscard]] Status handle(const AnthropicContentBlockStop& event,
                             EventContext& context) {
-  return indexed_block(event.index, context)
-      .and_then([&](ContentBlock* block) -> Status {
-        if (auto* tool = std::get_if<ToolCallBlock>(block)) {
-          if (auto status = finalize_tool_arguments(
-                  tool->arguments.text,
-                  "Anthropic streamed tool input must be a JSON object");
-              !status) {
-            return status;
-          }
-        }
-        context.decode.active_content_index.reset();
-        return {};
-      });
+  return indexed_block(event.index, context).transform([&](ContentBlock*) {
+    context.decode.active_content_index.reset();
+  });
 }
 
-[[nodiscard]] Status handle(const AnthropicMessageDelta& event, EventContext& context) {
+[[nodiscard]] Status handle(AnthropicMessageDelta& event, EventContext& context) {
   if (!context.decode.message_started || context.decode.active_content_index ||
       context.decode.finish_observed) {
     return err(ErrorCategory::protocol,
                "Anthropic message_delta violated the message lifecycle");
   }
   apply_stop_reason(event.delta.stop_reason, context);
+  if (auto& refusal = context.state.response.refusal;
+      refusal && event.delta.stop_details) {
+    apply_refusal_details(*event.delta.stop_details, *refusal);
+  }
   apply_anthropic_usage(event.usage, context.state.response.usage);
   return {};
 }
@@ -541,11 +560,11 @@ void apply_stop_reason(const std::optional<std::string>& reason,
   return {};
 }
 
-// Only the sanitized `error.type` token and the request identifier are surfaced.
-[[nodiscard]] Status handle(AnthropicErrorEvent& event, EventContext&) {
+[[nodiscard]] Status handle(AnthropicErrorEvent& event, EventContext& context) {
   const auto type = error_type(event.error).value_or("unknown_error");
-  Error error = provider_error(
-      error_category(type), "Anthropic stream returned an error", "anthropic:" + type);
+  Error error =
+      provider_error(error_category(type), "Anthropic stream returned an error",
+                     "anthropic:" + type, context.payload);
   error.provider_request_id = std::move(event.request_id).value_or("");
   return std::unexpected(std::move(error));
 }
@@ -610,7 +629,8 @@ public:
           }
           return decode_payload<AnthropicEvent>(*root, "Anthropic")
               .and_then([&](AnthropicEvent event) {
-                EventContext context{.state = state, .decode = *decode, .out = out};
+                EventContext context{
+                    .state = state, .decode = *decode, .out = out, .payload = *root};
                 return std::visit(
                     [&context](auto& payload) { return handle(payload, context); },
                     event);
