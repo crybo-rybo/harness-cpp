@@ -386,6 +386,13 @@ idle_timeout_seconds(const std::chrono::milliseconds value) noexcept {
     return std::unexpected(
         make_error(ErrorCategory::protocol, "libcurl request setup failed"));
   }
+#if CURL_AT_LEAST_VERSION(7, 87, 0)
+  // getaddrinfo cannot be interrupted and can take many seconds without a network.
+  // By default a cancelled transfer waits for it; with this option libcurl detaches
+  // the resolver thread, which frees its own state when it returns. Older versions
+  // still wait, so a refusal of the option is not an error.
+  static_cast<void>(curl_easy_setopt(easy, CURLOPT_QUICK_EXIT, 1L));
+#endif
   return {};
 }
 
@@ -703,7 +710,13 @@ Status curl_global_status() {
 }
 
 CurlTransport::CurlTransport()
-    : multi_(curl_global_status() ? curl_multi_init() : nullptr) {}
+    : multi_(curl_global_status() ? curl_multi_init() : nullptr) {
+#if CURL_AT_LEAST_VERSION(8, 20, 0)
+  // Resolver threads belong to the multi handle from this version on, so its cleanup
+  // needs the same permission not to wait for them that each transfer has.
+  static_cast<void>(curl_multi_setopt(multi_, CURLMOPT_QUICK_EXIT, 1L));
+#endif
+}
 
 CurlTransport::~CurlTransport() {
   if (multi_ != nullptr) {
