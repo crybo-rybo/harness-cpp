@@ -44,7 +44,7 @@ static_assert(default_config.tool_round_limit ==
               harnesscpp::ToolRoundLimitPolicy::fail);
 static_assert(!default_config.max_tool_calls_per_turn.has_value());
 static_assert(!default_config.sampling.temperature.has_value());
-static_assert(default_config.sampling.max_tokens == 1024);
+static_assert(default_config.sampling.max_tokens == 4096);
 static_assert(!default_config.sampling.seed.has_value());
 static_assert(default_config.reasoning_mode ==
               harnesscpp::ReasoningMode::provider_default);

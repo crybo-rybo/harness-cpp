@@ -302,8 +302,9 @@ TEST_CASE("OpenAI stream rejects malformed required chunk shapes") {
   const auto adapter = openai_adapter();
   constexpr std::string_view invalid[]{
       "{broken",
-      R"({"id":"id","object":"future","choices":[]})",
-      R"({"id":"","object":"chat.completion.chunk","choices":[]})",
+      R"({"id":"id","object":"future","choices":[{"index":0,"delta":{},"finish_reason":null}]})",
+      R"({"id":"","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":null}]})",
+      R"({"id":"id","object":"chat.completion.chunk"})",
       R"({"id":"id","object":"chat.completion.chunk","choices":{}})",
       R"({"id":"id","object":"chat.completion.chunk","choices":[{},{}]})",
       R"({"id":"id","object":"chat.completion.chunk","choices":[{"index":1,"delta":{},"finish_reason":null}]})",
@@ -311,7 +312,6 @@ TEST_CASE("OpenAI stream rejects malformed required chunk shapes") {
       R"({"id":"id","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"user"},"finish_reason":null}]})",
       R"({"id":"id","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":[]},"finish_reason":null}]})",
       R"({"id":"id","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"function_call":{}},"finish_reason":null}]})",
-      R"({"id":"id","object":"chat.completion.chunk","choices":[],"usage":null})",
   };
   for (const auto body : invalid) {
     INFO(body);

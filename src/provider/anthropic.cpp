@@ -36,8 +36,8 @@ struct[[= schemacpp::tag{"tool_use"}]] AnthropicToolUse {
   const schemacpp::Json& input;
 };
 
-// `content` is a JSON string holding the result document, not the document
-// itself, which is why it is a string_view and `input` above is a Json.
+// `content` is text, which tool_result_content() takes from the result document, and
+// `input` above is the document itself.
 struct[[= schemacpp::tag{"tool_result"}]] AnthropicToolResult {
   std::string_view tool_use_id;
   std::string_view content;
@@ -87,7 +87,8 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
   schemacpp::literal<true> stream{};
 };
 
-[[nodiscard]] Result<AnthropicBlock> encode_content(const ContentBlock& block) {
+[[nodiscard]] Result<AnthropicBlock> encode_content(const ContentBlock& block,
+                                                    OwnedText& owned) {
   if (const auto* text = std::get_if<TextBlock>(&block)) {
     return AnthropicText{.text = text->text};
   }
@@ -100,12 +101,11 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
         });
   }
   const auto& result = std::get<ToolResultBlock>(block);
-  return validate_json(result.result.text, ErrorCategory::invalid_config,
-                       "Tool result must be valid JSON")
-      .transform([&result] {
+  return tool_result_content(result.result, owned)
+      .transform([&result](const std::string_view content) {
         return AnthropicBlock{AnthropicToolResult{
             .tool_use_id = result.tool_call_id,
-            .content = result.result.text,
+            .content = content,
             .is_error = result.is_error,
         }};
       });
@@ -115,13 +115,13 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
 // messages are concatenated into a single content array rather than emitted as
 // separate entries.
 [[nodiscard]] Status append_message(std::vector<AnthropicMessage>& encoded,
-                                    const Message& message) {
+                                    OwnedText& owned, const Message& message) {
   if (encoded.empty() || encoded.back().role != message.role) {
     encoded.push_back(AnthropicMessage{.role = message.role, .content = {}});
   }
   auto& content = encoded.back().content;
   for (const auto& block : message.content) {
-    auto wire = encode_content(block);
+    auto wire = encode_content(block, owned);
     if (!wire) {
       return std::unexpected(std::move(wire.error()));
     }
@@ -145,12 +145,14 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
 }
 
 [[nodiscard]] Result<std::string> make_request_body(const ModelRequest& request) {
+  OwnedText owned{};
   std::vector<AnthropicMessage> messages{};
   messages.reserve(request.message_count());
-  if (auto status = for_each_request_message(request,
-                                             [&messages](const Message& message) {
-                                               return append_message(messages, message);
-                                             });
+  if (auto status =
+          for_each_request_message(request,
+                                   [&messages, &owned](const Message& message) {
+                                     return append_message(messages, owned, message);
+                                   });
       !status) {
     return std::unexpected(std::move(status.error()));
   }

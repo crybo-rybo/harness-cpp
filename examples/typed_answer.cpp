@@ -25,8 +25,7 @@ int main() {
 
   auto conversation = harnesscpp::Conversation::create();
 
-  const std::string question = "Is this claim supported? Explain why in one sentence. "
-                               "Claim: the moon is made of cheese.";
+  const std::string question = "Is the moon made of cheese?";
   const auto answer = harness->ask<Verdict>(conversation, question);
   if (!answer) {
     std::cerr << harnesscpp::describe(answer.error()) << '\n';

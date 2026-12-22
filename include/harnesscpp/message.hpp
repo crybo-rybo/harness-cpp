@@ -29,7 +29,8 @@ struct[[= schemacpp::tag{"tool_call"}]] ToolCallBlock {
   std::string id{};
   /// Tool name requested by the model.
   std::string name{};
-  /// Canonical JSON object passed to the tool handler.
+  /// Canonical JSON object passed to the tool handler, or `{}` in place of arguments
+  /// that were not one.
   schemacpp::Json arguments{};
 };
 
@@ -38,7 +39,8 @@ struct[[= schemacpp::tag{"tool_call"}]] ToolCallBlock {
 struct[[= schemacpp::tag{"tool_result"}]] ToolResultBlock {
   /// Identifier of the ToolCallBlock this result answers.
   std::string tool_call_id{};
-  /// Canonical JSON result sent back to the model.
+  /// Canonical JSON result. A request sends a string as the text it holds, and any
+  /// other value as this JSON.
   schemacpp::Json result{};
   /// Whether the result reports a tool failure rather than a value.
   bool is_error{false};

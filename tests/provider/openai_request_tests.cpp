@@ -115,6 +115,33 @@ TEST_CASE("OpenAI request omits max_tokens when the sampling value is unset") {
   CHECK(encoded->body.find(R"("temperature":1.5)") != std::string::npos);
 }
 
+TEST_CASE("OpenAI's own service gets the token limit it knows and no schema in the "
+          "prompt") {
+  const auto adapter = openai_adapter();
+  auto model_request = request();
+  model_request.answer_format = std::make_shared<const AnswerFormat>(AnswerFormat{
+      .name = "answer",
+      .schema = {.text = R"({"type":"object","description":"shown"})"},
+      .wire_schema = {.text = R"({"type":"object"})"},
+  });
+  constexpr std::array cases{
+      std::pair{"https://api.openai.com/v1", true},
+      std::pair{"https://API.OpenAI.com:443", true},
+      std::pair{"https://unit.openai.azure.com/openai/v1", true},
+      std::pair{"http://localhost:11434/v1", false},
+      std::pair{"https://api.openai.com.example.test", false},
+      std::pair{"https://gateway.test/api.openai.com/v1", false},
+  };
+  for (const auto& [base, is_openai] : cases) {
+    INFO(base);
+    const auto encoded = adapter->make_request(openai_config(base), model_request);
+    REQUIRE(encoded);
+    CHECK(encoded->body.contains(R"("max_completion_tokens":64)") == is_openai);
+    CHECK(encoded->body.contains(R"("max_tokens":64)") != is_openai);
+    CHECK(encoded->body.contains("shown") != is_openai);
+  }
+}
+
 TEST_CASE("OpenAI request sends a configured seed and omits an unset one") {
   const auto adapter = openai_adapter();
   auto model_request = request();

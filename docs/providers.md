@@ -30,7 +30,8 @@ harnesscpp::Config anthropic(std::string key, std::string model) {
 ```
 
 `ProviderDialect::anthropic` is the default. Set a positive
-`sampling.max_tokens` value (default 1024).
+`sampling.max_tokens` value (default 4096). Leave `sampling.temperature` and
+`sampling.top_p` unset: current Claude models reject both.
 
 ## OpenAI-compatible Chat Completions
 
@@ -63,6 +64,7 @@ without tool definitions. Leave this off when your server supports both together
 | Tools | `tools` | `tools`, with streamed calls |
 | Typed answers | `output_config.format`, from Claude Opus 4.5, Haiku 4.5 and Sonnet 4.6 on | `response_format` of type `json_schema` |
 | Typed answers with tools | Both in every request | Together by default, or separately with `defer_answer_format` |
+| `sampling.max_tokens` | `max_tokens` | `max_completion_tokens` at `api.openai.com` and `*.openai.azure.com`, `max_tokens` elsewhere |
 | `max_tool_calls_per_turn` | `tool_choice` of type `none` | `tool_choice` set to `none` |
 
 1. Try `send_and_wait()` with an empty registry to check streaming text.
