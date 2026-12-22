@@ -208,8 +208,6 @@ TEST_CASE("a pause after a chunk lets the host cancel after a text delta arrived
   CHECK(finished->error().category == harnesscpp::ErrorCategory::cancelled);
   CHECK(conversation.message_count() == 0);
 
-  // The paused response ended with the closed connection, so the server is
-  // free for the next turn.
   const auto completion = harness->send_and_wait(conversation, "Again");
   REQUIRE(completion);
   CHECK(completion->text == "next turn");
@@ -476,4 +474,42 @@ TEST_CASE("an idle keep_alive connection lets a second harness use the server") 
   CHECK(reply->text == "second");
   CHECK(server.accepted_connections() == 2);
   CHECK(server.remaining() == 0);
+}
+
+TEST_CASE("match gives responses and releases to the request that contains it") {
+  auto server = start_server();
+  auto beta = answer(harnesscpp::testing::anthropic_text_stream("for beta"));
+  beta.match = "beta";
+  beta.hold = true;
+  auto any = answer(harnesscpp::testing::anthropic_text_stream("for anyone"));
+  any.hold = true;
+  server.enqueue(beta);
+  server.enqueue(any);
+  // Kept for the hold that it names, even though the other request gets to its first.
+  server.release("beta");
+  auto first = harnesscpp::Harness::create(server_config(server));
+  auto second = harnesscpp::Harness::create(server_config(server));
+  REQUIRE(first);
+  REQUIRE(second);
+  auto first_conversation = harnesscpp::Conversation::create();
+  auto second_conversation = harnesscpp::Conversation::create();
+
+  std::string alpha_text;
+  REQUIRE(first->send(
+      first_conversation, "alpha",
+      {.on_finished = [&alpha_text](harnesscpp::Result<harnesscpp::Completion> result) {
+        alpha_text = result ? result->text : result.error().message;
+      }}));
+  REQUIRE(server.wait_for_request(1));
+  CHECK(server.remaining() == 1);
+
+  const auto beta_reply = second->send_and_wait(second_conversation, "beta");
+  REQUIRE(beta_reply);
+  CHECK(beta_reply->text == "for beta");
+  static_cast<void>(first->update());
+  CHECK(alpha_text.empty());
+
+  server.release("alpha");
+  REQUIRE(pump_until(*first, [&alpha_text] { return !alpha_text.empty(); }));
+  CHECK(alpha_text == "for anyone");
 }
