@@ -190,31 +190,46 @@ TEST_CASE("tool-round cap fails before publishing any call from excess round") {
   CHECK(machine.phase() == MachinePhase::terminal);
 }
 
-TEST_CASE("model completion validates finish and content consistency") {
-  using harnesscpp::ErrorCategory;
+TEST_CASE("the calls in a response decide the round, whatever its finish reason") {
+  using harnesscpp::FinishReason;
 
-  SECTION("tool-use finish requires at least one call") {
-    check_rejected_response(tool_response({TextBlock{.text = "none"}}),
-                            ErrorCategory::protocol);
+  SECTION("calls without a tool-use finish start a round") {
+    for (const auto reason : {FinishReason::completed, FinishReason::unknown}) {
+      auto machine = make_machine();
+      begin(machine);
+      auto response = tool_response();
+      response.finish_reason = reason;
+      const auto action = machine.on_model_completed(std::move(response), at(0ms));
+      CHECK(only_tool_call(action).round == 1);
+    }
   }
 
-  SECTION("calls require a tool-use finish") {
-    auto response = tool_response();
-    response.finish_reason = harnesscpp::FinishReason::completed;
-    check_rejected_response(std::move(response), ErrorCategory::protocol);
+  SECTION("text with a tool-use finish and no call completes the turn") {
+    auto machine = make_machine();
+    begin(machine);
+    const auto action =
+        machine.on_model_completed(tool_response({TextBlock{.text = "none"}}), at(0ms));
+    const auto& completion = expect_action<CompletionEvent>(action);
+    CHECK(completion.finish_reason == FinishReason::completed);
+    CHECK(completion.tool_round_count == 0);
   }
 
-  SECTION("assistant responses cannot contain tool results") {
-    auto response = final_response();
-    response.content = {ToolResultBlock{
-        .tool_call_id = "call-1",
-        .result = schemacpp::Json{.text = "{}"},
-    }};
-    check_rejected_response(std::move(response), ErrorCategory::protocol);
+  SECTION("neither text nor a call is a protocol failure") {
+    check_rejected_response(tool_response({TextBlock{}}),
+                            harnesscpp::ErrorCategory::protocol);
   }
 }
 
-TEST_CASE("model completion validates tool call identities and arguments") {
+TEST_CASE("assistant responses cannot contain tool results") {
+  auto response = final_response();
+  response.content = {ToolResultBlock{
+      .tool_call_id = "call-1",
+      .result = schemacpp::Json{.text = "{}"},
+  }};
+  check_rejected_response(std::move(response), harnesscpp::ErrorCategory::protocol);
+}
+
+TEST_CASE("model completion validates tool call identities") {
   using harnesscpp::ErrorCategory;
 
   SECTION("call ID must be non-empty") {
@@ -234,40 +249,16 @@ TEST_CASE("model completion validates tool call identities and arguments") {
                             }),
                             ErrorCategory::protocol);
   }
+}
 
-  SECTION("arguments must be valid JSON") {
-    check_rejected_response(tool_response({tool_call("call-1", "lookup", "{")}),
-                            ErrorCategory::protocol);
-  }
-
-  SECTION("duplicate names are rejected before canonicalization without quoting them") {
-    auto machine = make_machine();
-    begin(machine);
-    const auto action = machine.on_model_completed(
-        tool_response({
-            tool_call("call-1", "lookup",
-                      R"({"nested":[{"secret":1,"secr\u0065t":2}]})"),
-        }),
-        at(0ms));
-    const auto& error = expect_action<ErrorEvent>(action).error;
-    CHECK(error.category == ErrorCategory::protocol);
-    CHECK(error.message.find("duplicate object key") != std::string::npos);
-    CHECK(error.message.find("secret") == std::string::npos);
-    CHECK(error.json_location.has_value());
-  }
-
-  SECTION("arguments must have an object root") {
-    check_rejected_response(tool_response({tool_call("call-1", "lookup", "[]")}),
-                            ErrorCategory::protocol);
-  }
-
-  SECTION("a call that streamed no arguments has an empty object") {
-    auto machine = make_machine();
-    begin(machine);
-    const auto action = machine.on_model_completed(
-        tool_response({tool_call("call-1", "ping", "")}), at(0ms));
-    CHECK(only_tool_call(action).call.arguments.text == "{}");
-  }
+TEST_CASE("a call that streamed no arguments has an empty object") {
+  auto machine = make_machine();
+  begin(machine);
+  const auto action = machine.on_model_completed(
+      tool_response({tool_call("call-1", "ping", "")}), at(0ms));
+  const auto& event = only_tool_call(action);
+  CHECK(event.call.arguments.text == "{}");
+  CHECK_FALSE(event.argument_error);
 }
 
 TEST_CASE("tool argument byte limit is exact and checked before dispatch") {
@@ -334,22 +325,22 @@ TEST_CASE("tool argument byte limit counts the canonical text") {
 }
 
 TEST_CASE("tool arguments nest no deeper than a request body can carry them") {
-  SECTION("the deepest arguments are accepted") {
+  const auto dispatched = [](const std::size_t depth) {
     auto machine = make_machine();
     begin(machine);
     const auto action = machine.on_model_completed(
-        tool_response({tool_call("call-1", "tool", nested_arguments(251))}), at(0ms));
-    static_cast<void>(only_tool_call(action));
-  }
+        tool_response({tool_call("call-1", "tool", nested_arguments(depth))}), at(0ms));
+    return only_tool_call(action);
+  };
+  const auto deepest = dispatched(251);
+  CHECK(deepest.call.arguments.text == nested_arguments(251));
+  CHECK_FALSE(deepest.argument_error);
 
-  SECTION("one level deeper is a protocol failure") {
-    auto machine = make_machine();
-    begin(machine);
-    const auto action = machine.on_model_completed(
-        tool_response({tool_call("call-1", "tool", nested_arguments(252))}), at(0ms));
-    CHECK(expect_action<ErrorEvent>(action).error.category ==
-          harnesscpp::ErrorCategory::protocol);
-  }
+  const auto deeper = dispatched(252);
+  CHECK(deeper.call.arguments.text == "{}");
+  REQUIRE(deeper.argument_error);
+  CHECK(deeper.argument_error->model_message ==
+        "the arguments nest arrays and objects too deeply");
 }
 
 TEST_CASE("tool-call IDs remain unique across the full turn") {

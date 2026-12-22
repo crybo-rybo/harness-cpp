@@ -192,15 +192,17 @@ void TurnRoute::invoke(WorkerEvent& event) {
 // admission hook. An engaged value is the refusal the model is given in place of
 // a result. Every call that reaches the route counts against the limit,
 // including one naming a tool nobody registered: the model spent the turn's
-// budget by asking. An unknown tool is refused by dispatch_tool with its own
-// text and the hook is not consulted, because there is no handler to admit.
+// budget by asking. An unknown tool is refused by dispatch_tool with its own text,
+// and unusable arguments by produce(). The hook is not consulted for either, because
+// no handler could run.
 std::optional<Result<ToolResultBlock>> TurnRoute::admit(const ToolCallEvent& event) {
   ++dispatched_count_;
   if (max_tool_calls_ && dispatched_count_ > *max_tool_calls_) {
     ++rejected_count_;
     return error_result(event.call, call_limit_message, max_tool_result_bytes_);
   }
-  if (callbacks_.on_tool_request && find_tool(*tools_, event.call.name) != nullptr) {
+  if (callbacks_.on_tool_request && !event.argument_error &&
+      find_tool(*tools_, event.call.name) != nullptr) {
     const auto rejection =
         consult_admission(callbacks_.on_tool_request,
                           ToolRequest{.context = call_context(turn_id_, event),
@@ -227,6 +229,11 @@ TurnRoute::produce(const ToolCallEvent& event, std::optional<Error>& handler_err
   }
   if (refusal) {
     return refusal;
+  }
+  if (event.argument_error) {
+    handler_error = event.argument_error;
+    return error_result(event.call, event.argument_error->model_message,
+                        max_tool_result_bytes_);
   }
   return dispatch_tool(*tools_, event.call, call_context(turn_id_, event),
                        max_tool_result_bytes_, &handler_error);

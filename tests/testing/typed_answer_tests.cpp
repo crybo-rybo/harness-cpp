@@ -404,7 +404,7 @@ TEST_CASE("a repeated key is sent back for correction without its name") {
 
   CHECK(text_at(body(fixture, 1), "/messages/2/content")
             .starts_with("That answer was rejected: the reply is not one JSON object: "
-                         "duplicate object key\n"));
+                         "duplicate object key at line 1, column 19\n"));
 }
 
 TEST_CASE("typed answers share repeated types on request") {

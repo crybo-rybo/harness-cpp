@@ -145,8 +145,10 @@ private:
                                             MachineTimePoint observed_at);
   [[nodiscard]] MachineAction fail_without_answer(std::string provider_request_id);
   // Commits the response as the round's assistant message and publishes one
-  // dispatch per tool call it carries.
-  [[nodiscard]] MachineAction begin_tool_round(ModelResponse response);
+  // dispatch per tool call it carries, with that call's argument error.
+  [[nodiscard]] MachineAction
+  begin_tool_round(ModelResponse response,
+                   std::vector<std::optional<Error>> argument_errors);
   // Closes a round once every result is in and resends the transcript.
   [[nodiscard]] MachineAction finish_tool_round(AwaitingToolState& awaiting,
                                                 MachineTimePoint observed_at);
@@ -161,9 +163,11 @@ private:
                                             std::string provider_request_id);
   // Validates the model response and rewrites each tool call in place with its
   // canonical arguments, so the committed assistant message and the dispatched
-  // call carry the same bytes. Returns how many tool calls the response carries;
-  // the blocks stay in the response rather than being copied out.
-  [[nodiscard]] Result<std::size_t> validate_response(ModelResponse& response) const;
+  // call carry the same bytes. Returns one element per tool call, engaged where the
+  // model has to correct its arguments; the blocks stay in the response rather than
+  // being copied out.
+  [[nodiscard]] Result<std::vector<std::optional<Error>>>
+  validate_response(ModelResponse& response) const;
   [[nodiscard]] ModelRequest& mutable_request();
   // Counts one more round, unless the turn has none left.
   [[nodiscard]] bool spend_round() noexcept;

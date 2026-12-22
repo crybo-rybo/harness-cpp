@@ -64,6 +64,12 @@ parse_json_object(const std::string_view text, const ErrorCategory category,
         view.error().json_error == schemacpp::JsonErrorKind::duplicate_key;
     error.message.append(": ").append(duplicate ? "duplicate object key"
                                                 : view.error().message);
+    if (duplicate && error.json_location) {
+      error.message.append(" at line ")
+          .append(std::to_string(error.json_location->line))
+          .append(", column ")
+          .append(std::to_string(error.json_location->column));
+    }
     return std::unexpected(std::move(error));
   }
   if (!view->is_object()) {

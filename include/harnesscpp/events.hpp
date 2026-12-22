@@ -64,20 +64,23 @@ struct ToolCall {
   std::string id{};
   /// Registered tool name.
   std::string name{};
-  /// Canonical JSON object passed to the tool handler.
+  /// Canonical JSON object passed to the tool handler, or `{}` when the model sent
+  /// arguments no handler can be given; `error` then says why.
   schemacpp::Json arguments{};
-  /// Canonical JSON result returned to the model for this call.
+  /// Canonical JSON result for this call. The model reads a string result as the text
+  /// it holds, and any other result as this JSON.
   schemacpp::Json result{};
   /// True when the result is a tool error: the handler returned an error, threw,
-  /// returned invalid JSON, the model requested an unknown tool, or the call was
-  /// refused before its handler ran.
+  /// returned invalid JSON, the model requested an unknown tool or sent arguments that
+  /// are not one JSON object, or the call was refused before its handler ran.
   bool is_error{false};
   /// The error the handler returned, when it returned one. Its `message` is the
   /// host-side diagnostic the model never sees. For a reflected tool whose
   /// arguments failed to decode, or failed a constraint or validator, its
-  /// `issues` list each problem as data. Empty for a successful call, a refusal,
-  /// an unknown tool, a handler that threw, and a handler result that was not
-  /// JSON.
+  /// `issues` list each problem as data. Also holds the problem with arguments that are
+  /// not one JSON object, repeat a key, or nest too deeply, for which no handler or
+  /// on_tool_request ran. Empty for a successful call, a refusal, an unknown tool, a
+  /// handler that threw, and a handler result that was not JSON.
   std::optional<Error> error{};
   /// One-based tool round within the turn that issued this call.
   std::uint32_t round{};
@@ -262,7 +265,7 @@ struct TurnCallbacks {
   TextDeltaCallback on_text_delta{};
   /// Consulted once before each tool handler runs, after
   /// Config::max_tool_calls_per_turn has admitted the call and only when the requested
-  /// tool is registered.
+  /// tool is registered and its arguments are a usable JSON object.
   ///
   /// An empty callback admits everything. A returned ToolRejection skips the handler
   /// and gives the model {"error": model_message} with is_error, which reaches

@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <expected>
 #include <harnesscpp/config.hpp>
 #include <memory>
@@ -60,6 +61,27 @@ template <class Encode>
     }
   }
   return {};
+}
+
+// Text an encoder builds instead of borrowing, owned for the length of one encode. A
+// deque never moves an element it already holds, so each view into it stays valid.
+using OwnedText = std::deque<std::string>;
+
+// What the model reads as a tool's result: the text itself when the result is a JSON
+// string, whose quotes and escapes would only be noise, and the JSON otherwise. Stored
+// results are canonical, so a string starts with its quote.
+[[nodiscard]] inline Result<std::string_view>
+tool_result_content(const schemacpp::Json& result, OwnedText& owned) {
+  if (auto status = validate_json(result.text, ErrorCategory::invalid_config,
+                                  "tool result must be valid JSON");
+      !status) {
+    return std::unexpected(std::move(status.error()));
+  }
+  if (!result.text.starts_with('"')) {
+    return result.text;
+  }
+  const auto value = schemacpp::JsonView::parse(result);
+  return owned.emplace_back(value ? value->string().value_or("") : "");
 }
 
 // The request's tools as the dialect's wire tools. `append` checks one tool and

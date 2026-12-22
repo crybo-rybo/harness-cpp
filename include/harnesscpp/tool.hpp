@@ -56,10 +56,10 @@ struct ToolCallContext {
 /// registered input_schema, because harness-cpp does not perform general JSON Schema
 /// validation; the handler owns that check, and returning harnesscpp::tool_error()
 /// tells the model what was wrong so it can correct the call. A successful return must
-/// contain valid JSON. Reflected tools, registered through ToolRegistry::add(), instead
-/// get a generated decoder that enforces the schema it generates, unless a
-/// schemacpp::DecodeOptions given at registration lets it accept more than the schema
-/// states.
+/// contain valid JSON; the model reads a JSON string as the text it holds. Reflected
+/// tools, registered through ToolRegistry::add(), instead get a generated decoder that
+/// enforces the schema it generates, unless a schemacpp::DecodeOptions given at
+/// registration lets it accept more than the schema states.
 using ToolHandler = std::move_only_function<Result<schemacpp::Json>(schemacpp::Json)>;
 
 /// Move-only type-erased dynamic tool handler that also receives its call identity.

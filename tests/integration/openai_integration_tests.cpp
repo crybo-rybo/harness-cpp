@@ -111,6 +111,31 @@ TEST_CASE("a handler refusal reaches the model in the OpenAI tool message") {
   CHECK(resend.find("secret") == std::string::npos);
 }
 
+// Azure opens a stream with content filter results and no choices, and some compatible
+// servers finish a tool call with `stop`.
+TEST_CASE("a tool round survives an empty first chunk and a stop finish") {
+  auto stream = openai_tool_stream(
+      {{.id = "call-a", .name = "lookup", .arguments = R"({"city":"Boston"})"}});
+  constexpr std::string_view finish = R"("finish_reason":"tool_calls")";
+  stream.replace(stream.find(finish), finish.size(), R"("finish_reason":"stop")");
+  stream.insert(
+      0,
+      R"(data: {"choices":[],"created":0,"id":"","model":"","object":"","prompt_filter_results":[{"prompt_index":0,"content_filter_results":{}}]})"
+      "\n\n");
+  auto fixture =
+      make_harness_fixture(openai_config(), {scripted_response(stream),
+                                             scripted_response(openai_final_stream)});
+  REQUIRE(fixture.harness.tools().add_dynamic(lookup_tool(),
+                                              static_handler(R"({"high":21})")));
+
+  const auto completion =
+      unwrap(fixture.harness.send_and_wait(fixture.conversation, "Weather in Boston?"));
+
+  CHECK(completion.text == "sunny");
+  CHECK(completion.tool_round_count == 1);
+  CHECK(completion.usage.input_tokens == 13);
+}
+
 TEST_CASE("OpenAI-compatible config drives a fragmented transactional tool round") {
   auto server = start_server();
   server.enqueue(
