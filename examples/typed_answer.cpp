@@ -17,20 +17,20 @@ int main() {
   };
   auto harness = harnesscpp::Harness::create(config);
   if (!harness) {
-    std::cerr << harness.error().message << '\n';
+    std::cerr << harnesscpp::describe(harness.error()) << '\n';
     return 1;
   }
 
   auto conversation = harnesscpp::Conversation::create();
   if (!conversation) {
-    std::cerr << conversation.error().message << '\n';
+    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
     return 1;
   }
 
   const std::string question = "Is the moon made of cheese?";
   const auto answer = harness->ask<Verdict>(*conversation, question);
   if (!answer) {
-    std::cerr << answer.error().message << '\n';
+    std::cerr << harnesscpp::describe(answer.error()) << '\n';
     return 1;
   }
 

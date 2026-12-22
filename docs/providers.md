@@ -61,9 +61,14 @@ The library adds the authorization header. Keep credentials out of source code.
 4. If you cap calls with `max_tool_calls_per_turn`, an untyped follow-up
    can send `tool_choice` set to `none`. Confirm your endpoint accepts it.
 
-For slow local models, check `timeouts.idle`. For a truncated reply, inspect
-`FinishReason::length` and the token limit. See [Config](../include/harnesscpp/config.hpp)
-and the [error guide](guide.md#handle-errors).
+If the server rejects a request, print `harnesscpp::describe(error)`. It includes the
+server's own explanation, such as an unknown model name. `404 page not found` usually
+means that `base_url` is wrong.
+
+For slow local models, check `timeouts.idle`. If a reply is truncated, or a turn fails
+because of the token limit, raise `sampling.max_tokens`. See
+[Config](../include/harnesscpp/config.hpp) and the
+[error guide](guide.md#handle-errors).
 
 The optional [live smoke test](../scripts/test-e2e.sh) exercises typed answers,
 streamed tool use and restored history. It makes real model requests.

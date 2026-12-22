@@ -67,7 +67,7 @@ std::string weather(std::string city);
 harnesscpp::ToolRegistry tools;
 const auto added = tools.add<^^weather>();
 if (!added) {
-  std::cerr << added.error().message << '\n';
+  std::cerr << harnesscpp::describe(added.error()) << '\n';
   return 1;
 }
 ```
@@ -249,7 +249,7 @@ struct Verdict {
 const std::string question = "Is the moon made of cheese?";
 const auto answer = harness.ask<Verdict>(conversation, question);
 if (!answer) {
-  std::cerr << answer.error().message << '\n';
+  std::cerr << harnesscpp::describe(answer.error()) << '\n';
   return 1;
 }
 
@@ -290,14 +290,14 @@ callbacks.on_text_delta = [](std::string_view text) {
 };
 callbacks.on_finished = [](harnesscpp::Result<harnesscpp::Completion> done) {
   if (!done) {
-    std::cerr << done.error().message << '\n';
+    std::cerr << harnesscpp::describe(done.error()) << '\n';
   }
 };
 
 const std::string question = "How is the player doing?";
 auto turn = harness.send(conversation, question, std::move(callbacks));
 if (!turn) {
-  std::cerr << turn.error().message << '\n';
+  std::cerr << harnesscpp::describe(turn.error()) << '\n';
   return 1;
 }
 
@@ -330,15 +330,29 @@ reports through `on_finished`.
 ```cpp
 if (!reply) {
   const auto& error = reply.error();
-  std::cerr << error.message << '\n';
+  std::cerr << harnesscpp::describe(error) << '\n';
   if (error.category == harnesscpp::ErrorCategory::rate_limit) {
     // Let the user know when to retry.
   }
 }
 ```
 
+`describe()` puts what is known in one line for your log:
+
+```text
+protocol: provider rejected the request (HTTP 404, openai:not_found_error, request req_1): model "x" not found
+```
+
+The text after the parentheses is `error.provider_message`, the provider's own
+explanation. It can quote parts of your request, so keep it out of your users' view and
+out of prompts. harness-cpp replaces your API key in it with `[redacted]`.
+
 harness-cpp already retries network failures, rate limits, and server errors, until the
 first output arrives. [error.hpp](../include/harnesscpp/error.hpp) lists the categories.
+
+A model or its provider can refuse a request. The turn then fails with `refused`, and
+the conversation stays as it was before the turn, even if `on_text_delta` already
+delivered some text. Sending the same request again is unlikely to help.
 
 In `on_tool_call`, inspect `call.error->tool_stage` when `call.error` is present.
 For a reflected tool, `schemacpp::ErrorStage::arguments` identifies bad arguments.
@@ -349,21 +363,24 @@ to identify an initializer. `issues_truncated` signals additional problems.
 Parser errors can include `json_location` with a zero-based byte offset and
 one-based line and column.
 
-A successful reply can still be cut short by the token limit. Check for
-`finish_reason == harnesscpp::FinishReason::length`.
+A reply can be cut short by `sampling.max_tokens`. If it is plain text, the turn
+succeeds with `finish_reason == harnesscpp::FinishReason::length`. If the cut leaves
+nothing to use, such as half a tool call, the turn fails with `resource_limit`. The
+limit includes the model's reasoning, so a reasoning model can reach it before it
+writes anything. Raise `sampling.max_tokens` in that case.
 
 ## Save a conversation
 
 ```cpp
 const auto saved = conversation.to_json();
 if (!saved) {
-  std::cerr << saved.error().message << '\n';
+  std::cerr << harnesscpp::describe(saved.error()) << '\n';
   return 1;
 }
 
 auto restored = harnesscpp::Conversation::from_json(*saved);
 if (!restored) {
-  std::cerr << restored.error().message << '\n';
+  std::cerr << harnesscpp::describe(restored.error()) << '\n';
   return 1;
 }
 ```
@@ -387,7 +404,7 @@ target_link_libraries(app_tests PRIVATE harness-cpp::harness-cpp harness-cpp::te
 
 auto server = harnesscpp::testing::ScriptedServer::create();
 if (!server) {
-  std::cerr << server.error().message << '\n';
+  std::cerr << harnesscpp::describe(server.error()) << '\n';
   return 1;
 }
 

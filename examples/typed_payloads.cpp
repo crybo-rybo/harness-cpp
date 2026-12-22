@@ -47,12 +47,12 @@ int main() {
   harnesscpp::ToolRegistry tools;
   const auto added = tools.add<^^batches::summarize>();
   if (!added) {
-    std::cerr << added.error().message << '\n';
+    std::cerr << harnesscpp::describe(added.error()) << '\n';
     return 1;
   }
   const auto manifest = tools.to_json();
   if (!manifest) {
-    std::cerr << manifest.error().message << '\n';
+    std::cerr << harnesscpp::describe(manifest.error()) << '\n';
     return 1;
   }
   std::cout << manifest->text << '\n';
@@ -60,7 +60,7 @@ int main() {
   // 2. Script a wrong container, the corrected call and the final answer.
   auto server = harnesscpp::testing::ScriptedServer::create();
   if (!server) {
-    std::cerr << server.error().message << '\n';
+    std::cerr << harnesscpp::describe(server.error()) << '\n';
     return 1;
   }
   const auto call = [&](std::string_view id, std::string_view name,
@@ -79,18 +79,18 @@ int main() {
       {.base_url = server->url(), .api_key = "test-key", .model = "test-model"},
       std::move(tools));
   if (!harness) {
-    std::cerr << harness.error().message << '\n';
+    std::cerr << harnesscpp::describe(harness.error()) << '\n';
     return 1;
   }
   auto conversation = harnesscpp::Conversation::create();
   if (!conversation) {
-    std::cerr << conversation.error().message << '\n';
+    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
     return 1;
   }
   const auto reply =
       harness->ask<batches::Receipt>(*conversation, "Summarize batch A7");
   if (!reply) {
-    std::cerr << reply.error().message << '\n';
+    std::cerr << harnesscpp::describe(reply.error()) << '\n';
     return 1;
   }
 
