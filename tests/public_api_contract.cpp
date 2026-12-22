@@ -32,6 +32,7 @@ constexpr std::size_t kibibyte = 1024;
 constexpr harnesscpp::Config default_config{};
 static_assert(default_config.dialect == harnesscpp::ProviderDialect::anthropic);
 static_assert(default_config.limits.max_pending_turns == 64);
+static_assert(default_config.limits.max_concurrent_requests == 4);
 static_assert(default_config.limits.max_sse_event_bytes == 256 * kibibyte);
 static_assert(default_config.limits.max_response_bytes == 8 * kibibyte * kibibyte);
 static_assert(default_config.limits.max_tool_arguments_bytes == kibibyte * kibibyte);

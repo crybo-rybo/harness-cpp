@@ -61,11 +61,13 @@ template <typename Predicate>
 
 TEST_CASE("cancelling a silent request is prompt and leaves the Conversation usable") {
   auto server = start_server();
-  auto harness = unwrap(harnesscpp::Harness::create(default_config(server)));
+  auto config = default_config(server);
+  // Nothing releases the held answers, so the cancel alone has to end each transfer.
+  // With one slot, the next request arrives only if it did.
+  config.limits.max_concurrent_requests = 1;
+  auto harness = unwrap(harnesscpp::Harness::create(config));
   auto conversation = harnesscpp::Conversation::create();
 
-  // Nothing releases the held answers: the cancel alone has to end each transfer, and
-  // the server has to notice, or the next request would not arrive.
   Clock::duration total{};
   for (std::size_t count = 1; count <= interruptions; ++count) {
     server.enqueue(held_answer());

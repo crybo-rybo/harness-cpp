@@ -46,8 +46,8 @@ public:
   /// Requests cooperative cancellation.
   ///
   /// This returns at once and the outcome arrives through a later Harness::update().
-  /// A request in flight is abandoned without waiting for the server, and a retry
-  /// back-off is cut short.
+  /// The turn ends at once, whether it waits for a free request slot, the server, a
+  /// retry or a tool result. A request in flight is abandoned.
   ///
   /// Cancellation leaves callbacks attached. When it takes effect, the terminal
   /// outcome is an Error whose category is ErrorCategory::cancelled. An outcome

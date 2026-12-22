@@ -403,6 +403,27 @@ TEST_CASE("elapsed retry cap rejects waits beyond the deadline") {
   }
 }
 
+TEST_CASE("the retry window opens when the first attempt goes out") {
+  auto policy = retry_policy();
+  policy.initial_backoff = 200ms;
+  policy.max_elapsed = 1s;
+  auto machine = make_machine(policy);
+  begin(machine);
+  // The request waited five seconds for a free slot, which costs it no retry.
+  machine.on_attempt_started(at(5s));
+  const auto first =
+      machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network), at(5100ms));
+  static_cast<void>(expect_action<ScheduleRetryWake>(first));
+  static_cast<void>(
+      expect_action<IssueModelRequest>(machine.on_retry_wake(at(5300ms))));
+
+  // A later attempt does not open the window again.
+  machine.on_attempt_started(at(5900ms));
+  const auto second =
+      machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network), at(5900ms));
+  static_cast<void>(expect_action<ErrorEvent>(second));
+}
+
 TEST_CASE("semantic output prevents automatic retry") {
   auto machine = make_machine();
   begin(machine);

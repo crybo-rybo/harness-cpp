@@ -3,7 +3,6 @@
 #include "runtime/pump.hpp"
 #include "runtime/tool_dispatch.hpp"
 
-#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -152,8 +151,7 @@ struct PumpFixture {
   [[nodiscard]] std::shared_ptr<harnesscpp::detail::TurnRoute>
   add(const std::uint64_t id, RouteOptions options = {}) {
     auto added = std::make_shared<harnesscpp::detail::TurnRoute>(
-        harnesscpp::TurnId{.value = id}, std::make_shared<std::atomic<bool>>(false),
-        commands, conversation,
+        harnesscpp::TurnId{.value = id}, commands, conversation,
         harnesscpp::detail::TurnRouteOptions{
             .tools = std::move(options.tools),
             .max_tool_result_bytes = options.max_tool_result_bytes,

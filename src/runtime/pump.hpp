@@ -4,7 +4,6 @@
 #include "runtime/state.hpp"
 #include "runtime/tool_registry_impl.hpp"
 
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -45,8 +44,7 @@ struct TurnRouteOptions {
 
 class TurnRoute final {
 public:
-  TurnRoute(TurnId turn_id, std::shared_ptr<std::atomic<bool>> cancelled,
-            std::weak_ptr<CommandQueue> commands,
+  TurnRoute(TurnId turn_id, std::weak_ptr<CommandQueue> commands,
             std::shared_ptr<ConversationState> conversation, TurnRouteOptions options);
 
   [[nodiscard]] TurnId id() const noexcept;
@@ -88,7 +86,6 @@ private:
               std::optional<Error> handler_error) const;
 
   TurnId turn_id_{};
-  std::shared_ptr<std::atomic<bool>> cancelled_{};
   std::weak_ptr<CommandQueue> commands_{};
   std::shared_ptr<ConversationState> conversation_{};
   FrozenToolEntries tools_{};
@@ -103,6 +100,7 @@ private:
   std::uint32_t dispatched_count_{};
   std::uint32_t rejected_count_{};
   bool attached_{true};
+  bool cancelled_{false};
   bool disconnected_{false};
   bool invoking_{false};
   bool terminal_{false};
