@@ -139,7 +139,13 @@ public:
       return std::unexpected(detail::make_error(ErrorCategory::invalid_argument,
                                                 "user message must not be empty"));
     }
-    auto response = prepare_response(std::move(format), tools_);
+    auto& settings = conversation->config;
+    if (auto status = detail::validate_conversation(settings, config_.dialect);
+        !status) {
+      return std::unexpected(std::move(status.error()));
+    }
+    auto& registry = settings.tools ? *settings.tools : tools_;
+    auto response = prepare_response(std::move(format), registry);
     if (!response) {
       return std::unexpected(std::move(response.error()));
     }
@@ -151,9 +157,9 @@ public:
       return std::unexpected(detail::make_error(
           ErrorCategory::resource_limit, "Harness has reached the pending-turn limit"));
     }
-    if (conversation->payload_bytes > config_.limits.max_conversation_bytes ||
-        text.size() >
-            config_.limits.max_conversation_bytes - conversation->payload_bytes) {
+    const auto payload_bytes = conversation->payload_bytes();
+    if (payload_bytes > config_.limits.max_conversation_bytes ||
+        text.size() > config_.limits.max_conversation_bytes - payload_bytes) {
       return std::unexpected(
           detail::make_error(ErrorCategory::resource_limit,
                              "user message exceeds the Conversation byte limit"));
@@ -169,9 +175,9 @@ public:
     }
 
     const auto turn_id = TurnId{.value = ++next_turn_id_};
-    const auto max_exchange_bytes = config_.limits.max_conversation_bytes -
-                                    conversation->payload_bytes - text.size();
-    auto tools = detail::ToolRegistryAccess::snapshot(tools_);
+    const auto max_exchange_bytes =
+        config_.limits.max_conversation_bytes - payload_bytes - text.size();
+    auto tools = detail::ToolRegistryAccess::snapshot(registry);
     auto cancelled = std::make_shared<std::atomic<bool>>(false);
     auto messages = std::vector<Message>{};
     messages.push_back(Message{
@@ -190,12 +196,13 @@ public:
             .response_tool_name = response->tool ? response->tool->name : std::string{},
         });
     auto request = detail::ModelRequest{
-        .system_prompt = conversation->config.system_prompt,
+        .system_prompt = settings.system_prompt,
         .history = conversation->messages,
         .messages = std::move(messages),
         .tools = std::move(tools.schemas),
         .response_tool = std::move(response->tool),
-        .sampling = config_.sampling,
+        .model = settings.model.value_or(config_.model),
+        .sampling = settings.sampling.value_or(config_.sampling),
     };
 
     conversation->busy = true;

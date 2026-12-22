@@ -134,8 +134,8 @@ endpoint_url(std::string configured, const std::string_view full_path,
   return configured;
 }
 
-// Config is immutable per Harness and validated once at Harness::create, so the
-// adapters build the request without re-checking endpoint, auth, or sampling
+// Config is validated at Harness::create, and what a Conversation replaces at send(),
+// so the adapters build the request without re-checking endpoint, auth, or sampling
 // bounds. The host's verbatim extra headers follow the dialect's own; validation
 // has already rejected any name that collides with a harness-cpp-managed header, so the
 // order is presentation only.

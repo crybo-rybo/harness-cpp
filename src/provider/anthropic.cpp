@@ -132,8 +132,7 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
       });
 }
 
-[[nodiscard]] Result<std::string> make_request_body(const Config& config,
-                                                    const ModelRequest& request) {
+[[nodiscard]] Result<std::string> make_request_body(const ModelRequest& request) {
   std::vector<AnthropicMessage> messages{};
   messages.reserve(request.message_count());
   if (auto status = for_each_request_message(request,
@@ -149,7 +148,7 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
         const auto has_tools = tools.has_value() && !tools->empty();
         const auto& sampling = request.sampling;
         const AnthropicBody body{
-            .model = config.model,
+            .model = request.model,
             .max_tokens = sampling.max_tokens,
             .system = request.system_prompt.empty()
                           ? std::nullopt
@@ -575,7 +574,7 @@ class AnthropicAdapter final : public ProviderAdapter {
 public:
   [[nodiscard]] Result<TransportRequest>
   make_request(const Config& config, const ModelRequest& request) const override {
-    return make_request_body(config, request).transform([&](std::string body) {
+    return make_request_body(request).transform([&](std::string body) {
       return transport_request(
           config, endpoint_url(config.base_url, "/v1/messages"),
           {

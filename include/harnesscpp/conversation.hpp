@@ -1,19 +1,45 @@
 #pragma once
 
 #include <cstddef>
+#include <harnesscpp/config.hpp>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/message.hpp>
+#include <harnesscpp/tool_registry.hpp>
 #include <memory>
+#include <optional>
 #include <schemacpp/json.hpp>
 #include <string>
 #include <vector>
 
 namespace harnesscpp {
 
-/// Initial state for a Conversation.
+/// What the host configures for one Conversation.
+///
+/// `model`, `sampling` and `tools` each replace the Harness's own for this
+/// conversation, and one left unset falls back to it, so characters with different
+/// models and tools share one Harness. Harness::send() checks them for its dialect.
+///
+/// Move-only, because a ToolRegistry is.
 struct ConversationConfig {
-  /// Optional instruction prepended to the conversation history.
+  /// Optional instruction sent ahead of the conversation history. It is the only
+  /// member that Conversation::to_json() stores.
   std::string system_prompt{};
+  /// Model identifier used instead of Config::model.
+  std::optional<std::string> model{};
+  /// Sampling parameters used instead of Config::sampling. They replace it as a
+  /// whole: a member left at its default here does not take the Harness's value.
+  std::optional<SamplingConfig> sampling{};
+  /// Tools offered instead of Harness::tools(). An empty registry offers none.
+  ///
+  /// A tool outside this registry is neither offered nor callable. Names have to be
+  /// unique only within one registry, so two characters can each have a `trade` tool
+  /// that acts for its own owner. A provider can refuse history that holds calls to a
+  /// tool the request no longer offers.
+  ///
+  /// The registry shares ownership of a toolbox. An object that owns this Conversation
+  /// must therefore not be a toolbox in it, or neither is ever destroyed; keep the two
+  /// side by side.
+  std::optional<ToolRegistry> tools{};
 };
 
 /// Move-only owner of committed model conversation history.
@@ -28,11 +54,14 @@ public:
   ///
   /// Harness::send() checks the system prompt against
   /// ResourceLimits::max_conversation_bytes together with the rest of the history.
-  /// @param config Initial conversation configuration.
-  /// @return A conversation with the supplied system prompt and empty history.
+  /// @param config Configuration, which config() can change later.
+  /// @return A conversation with that configuration and empty history.
   [[nodiscard]] static Conversation create(ConversationConfig config = {});
 
   /// Restores committed history from a canonical document produced by to_json().
+  ///
+  /// The document holds the system prompt and the messages. The model, sampling and
+  /// tools are host configuration and come back unset; set them through config().
   ///
   /// This operation has no Harness resource configuration and does not impose its
   /// byte limits. The host controls input size before parsing.
@@ -76,9 +105,20 @@ public:
   /// @return Committed messages in commit order.
   [[nodiscard]] const std::vector<Message>& messages() const noexcept;
 
-  /// Returns the system prompt supplied at creation or restored by from_json().
-  /// @return The system prompt, empty when none was supplied.
-  [[nodiscard]] const std::string& system_prompt() const noexcept;
+  /// Returns this conversation's configuration, to read or to change.
+  ///
+  /// Harness::send() takes a snapshot, so a change applies from the next send() on
+  /// and never to a turn already accepted.
+  ///
+  /// Must not be called on a moved-from Conversation.
+  /// @return Mutable configuration for future turns.
+  [[nodiscard]] ConversationConfig& config() noexcept;
+
+  /// Returns this conversation's configuration.
+  ///
+  /// Must not be called on a moved-from Conversation.
+  /// @return Read-only configuration.
+  [[nodiscard]] const ConversationConfig& config() const noexcept;
 
   /// Reports whether a turn is queued or in flight on this Conversation.
   ///
@@ -89,7 +129,8 @@ public:
 
   /// Serializes the last committed boundary as a canonical, versioned JSON document.
   ///
-  /// Busy state and an active turn's uncommitted exchange are deliberately excluded.
+  /// Busy state, an active turn's uncommitted exchange, and every ConversationConfig
+  /// member except the system prompt are deliberately excluded.
   /// @return The serialized document, or an error if the current state cannot be
   /// encoded.
   [[nodiscard]] Result<schemacpp::Json> to_json() const;

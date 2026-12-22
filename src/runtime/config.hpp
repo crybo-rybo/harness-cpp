@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <functional>
 #include <harnesscpp/config.hpp>
+#include <harnesscpp/conversation.hpp>
 #include <harnesscpp/error.hpp>
 #include <system_error>
 #include <utility>
@@ -25,6 +26,11 @@ static_assert(minimum_queued_event_bytes_per_turn > terminal_event_reserve,
               "the per-turn queued-event minimum must exceed the terminal reserve");
 
 [[nodiscard]] Status validate_config(const Config& config);
+
+// Checks what a Conversation replaces under the rules its Harness's Config passed.
+// A failure is ErrorCategory::invalid_argument, because send() reports it.
+[[nodiscard]] Status validate_conversation(const ConversationConfig& conversation,
+                                           ProviderDialect dialect);
 
 template <typename Value, typename Operation>
 [[nodiscard]] Result<Value> translate_worker_start_failure(Operation&& operation) {
