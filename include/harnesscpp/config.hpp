@@ -89,7 +89,7 @@ struct RetryPolicy {
   double jitter_ratio{0.2};
 };
 
-/// Time bounds for harnesscpp-owned network and shutdown operations.
+/// Time bounds for network operations.
 struct TransportTimeouts {
   /// Maximum time allowed to establish a connection, including name resolution.
   std::chrono::milliseconds connect{10'000};
@@ -106,9 +106,6 @@ struct TransportTimeouts {
   /// bounded only by `idle`, `connect`, and the configured byte limits, which is the
   /// right default for streaming responses of unknown length.
   std::optional<std::chrono::milliseconds> transfer{};
-  /// Maximum duration of one curl poll wait before checking shutdown again.
-  /// This is not a hard deadline for the Harness destructor's worker join.
-  std::chrono::milliseconds shutdown{2'000};
 };
 
 /// Memory and admission limits applied by a Harness.
@@ -165,7 +162,7 @@ struct Config {
   ReasoningMode reasoning_mode{ReasoningMode::provider_default};
   /// Retry behavior for transient pre-output failures.
   RetryPolicy retry{};
-  /// Network and shutdown time bounds.
+  /// Network time bounds.
   TransportTimeouts timeouts{};
   /// Admission and memory limits.
   ResourceLimits limits{};

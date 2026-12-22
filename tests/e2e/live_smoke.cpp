@@ -91,7 +91,6 @@ struct LookupResult {
           {
               .connect = std::chrono::seconds{5},
               .transfer = std::chrono::seconds{120},
-              .shutdown = std::chrono::seconds{2},
           },
       .max_tool_rounds = 2,
   };

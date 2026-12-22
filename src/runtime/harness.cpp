@@ -100,9 +100,10 @@ prepare_response(std::optional<ResponseFormat> format, const ToolRegistry& tools
 class Harness::Impl final {
 public:
   Impl(Config config, std::unique_ptr<detail::ProviderAdapter> provider,
-       std::unique_ptr<detail::Transport> transport, ToolRegistry tools,
+       std::shared_ptr<detail::Transport> transport, ToolRegistry tools,
        const std::uint64_t retry_jitter_seed)
-      : config_(std::move(config)), commands_(std::make_shared<detail::CommandQueue>()),
+      : config_(std::move(config)),
+        commands_(std::make_shared<detail::CommandQueue>(transport)),
         events_(std::make_shared<detail::EventQueue>()), pump_(events_),
         tools_(std::move(tools)),
         worker_([config = config_, provider = std::move(provider),
@@ -339,7 +340,7 @@ Result<Completion> Harness::wait_for_turn(Conversation& conversation,
     while (!outcome) {
       static_cast<void>(update());
       if (!outcome) {
-        static_cast<void>(impl_->events_->wait_for_data(std::chrono::milliseconds{10}));
+        impl_->events_->wait_for_data();
       }
     }
   } catch (...) {

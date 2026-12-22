@@ -68,7 +68,6 @@ TEST_CASE("transport timeout validation requires positive bounds") {
            harnesscpp::TransportTimeouts{.idle = 0ms},
            harnesscpp::TransportTimeouts{.transfer = 0ms},
            harnesscpp::TransportTimeouts{.transfer = -1ms},
-           harnesscpp::TransportTimeouts{.shutdown = 0ms},
        }) {
     const auto result = validate_timeouts(timeouts);
     REQUIRE_FALSE(result);

@@ -264,8 +264,6 @@ TEST_CASE("configuration rejects each invalid field with its own message") {
        bad_timeouts},
       {"zero idle timeout", with([](Config& c) { c.timeouts.idle = {}; }),
        bad_timeouts},
-      {"zero shutdown timeout", with([](Config& c) { c.timeouts.shutdown = {}; }),
-       bad_timeouts},
       {"zero transfer timeout", with([](Config& c) { c.timeouts.transfer = 0ms; }),
        bad_timeouts},
       {"negative transfer timeout", with([](Config& c) { c.timeouts.transfer = -1ms; }),

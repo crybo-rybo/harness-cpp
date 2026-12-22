@@ -218,11 +218,3 @@ TEST_CASE("blocking queue exposes timeout and size behavior") {
   CHECK(std::get<harnesscpp::detail::CancelTurnCommand>(*command).turn_id.value == 210);
   CHECK(queue.size() == 0);
 }
-
-TEST_CASE("event queue wait reports timeout and ready data") {
-  harnesscpp::detail::EventQueue queue;
-  CHECK_FALSE(queue.wait_for_data(0ms));
-  REQUIRE(
-      queue.push(harnesscpp::detail::CancelledEvent{.turn_id = {.value = 211}}, 16));
-  CHECK(queue.wait_for_data(0ms));
-}

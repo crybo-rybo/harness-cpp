@@ -20,7 +20,7 @@ namespace harnesscpp::detail {
 class WorkerActor final {
 public:
   WorkerActor(Config config, std::unique_ptr<ProviderAdapter> provider,
-              std::unique_ptr<Transport> transport,
+              std::shared_ptr<Transport> transport,
               std::shared_ptr<CommandQueue> commands,
               std::shared_ptr<EventQueue> events, std::uint64_t retry_jitter_seed);
 
@@ -57,7 +57,7 @@ private:
 
   Config config_{};
   std::unique_ptr<ProviderAdapter> provider_{};
-  std::unique_ptr<Transport> transport_{};
+  std::shared_ptr<Transport> transport_{};
   std::shared_ptr<CommandQueue> commands_{};
   std::shared_ptr<EventQueue> events_{};
   std::uint64_t retry_jitter_seed_{};

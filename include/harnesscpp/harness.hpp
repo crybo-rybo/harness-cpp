@@ -50,7 +50,8 @@ public:
 
   /// Cancels outstanding work, stops harness-cpp-owned I/O, and joins the worker.
   ///
-  /// Undelivered callbacks are discarded once destruction begins.
+  /// A request in flight is abandoned without waiting for the server. Undelivered
+  /// callbacks are discarded once destruction begins.
   ~Harness();
 
   /// Moves ownership of the worker and all Harness state.
