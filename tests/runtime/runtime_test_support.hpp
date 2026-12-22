@@ -87,21 +87,10 @@ tool_event(const harnesscpp::TurnId turn_id, std::string name = "forecast",
   };
 }
 
-// A call to a typed turn's response tool, as the machine publishes it.
-[[nodiscard]] inline harnesscpp::detail::ToolCallEvent
+[[nodiscard]] inline harnesscpp::detail::AnswerEvent
 answer_event(const harnesscpp::TurnId turn_id,
-             const harnesscpp::detail::ToolCallRole role =
-                 harnesscpp::detail::ToolCallRole::answer,
-             std::string id = "answer-1",
-             std::string arguments = R"({"supported":true})") {
-  return {
-      .turn_id = turn_id,
-      .call = {.id = std::move(id),
-               .name = "respond",
-               .arguments = {.text = std::move(arguments)}},
-      .round = 1,
-      .role = role,
-  };
+             std::string answer = R"({"supported":true})") {
+  return {.turn_id = turn_id, .answer = {.text = std::move(answer)}};
 }
 
 // The parts of a completion that suites vary: the assistant text and the retry

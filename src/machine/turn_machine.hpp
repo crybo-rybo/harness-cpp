@@ -12,6 +12,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -25,6 +26,7 @@ enum class MachinePhase : std::uint8_t {
   streaming,
   retry_wait,
   awaiting_tool,
+  awaiting_answer,
   terminal,
 };
 
@@ -45,8 +47,13 @@ struct PublishToolBatch {
   std::vector<ToolCallEvent> calls{};
 };
 
-using MachineAction =
-    std::variant<IssueModelRequest, ScheduleRetryWake, PublishToolBatch, WorkerEvent>;
+// Asks the host for its verdict on a candidate answer.
+struct PublishAnswer {
+  AnswerEvent candidate{};
+};
+
+using MachineAction = std::variant<IssueModelRequest, ScheduleRetryWake,
+                                   PublishToolBatch, PublishAnswer, WorkerEvent>;
 
 // The worker sets every field for each turn: max_exchange_bytes from what the
 // Conversation byte limit leaves after the user message, the rest from Config.
@@ -64,9 +71,12 @@ public:
               ToolLoopPolicy tool_policy);
 
   [[nodiscard]] std::optional<MachineAction> begin(MachineTimePoint observed_at);
+  // Nothing for a typed turn, whose text is a candidate answer or a reply that will be
+  // thrown away.
   [[nodiscard]] std::optional<TextDeltaEvent> on_text_delta(std::string text);
   void on_semantic_output() noexcept;
-  [[nodiscard]] std::optional<MachineAction> on_model_completed(ModelResponse response);
+  [[nodiscard]] std::optional<MachineAction>
+  on_model_completed(ModelResponse response, MachineTimePoint observed_at);
   [[nodiscard]] std::optional<MachineAction>
   on_attempt_failed(Error error, MachineTimePoint observed_at,
                     std::optional<std::chrono::milliseconds> retry_after = std::nullopt,
@@ -75,9 +85,12 @@ public:
   on_retry_wake(MachineTimePoint observed_at);
   [[nodiscard]] std::optional<MachineAction>
   on_tool_result(ToolResultBlock result, MachineTimePoint observed_at);
-  [[nodiscard]] std::optional<MachineAction> on_tool_failure(Error error);
+  // The host's verdict on the published answer: what is wrong with it, or nothing.
   [[nodiscard]] std::optional<MachineAction>
-  on_answer_accepted(std::string_view call_id);
+  on_answer_verdict(std::optional<std::string> rejection, MachineTimePoint observed_at);
+  // The host could not take the published batch or answer, or could not produce a
+  // result.
+  [[nodiscard]] std::optional<MachineAction> on_host_failure(Error error);
   [[nodiscard]] std::optional<MachineAction> cancel();
 
   [[nodiscard]] MachinePhase phase() const noexcept;
@@ -102,41 +115,44 @@ private:
     std::vector<PendingToolCall> calls{};
     std::size_t results_received{};
     std::string provider_request_id{};
-    // The round's only call is a candidate answer. Its acceptance ends the turn;
-    // its rejection makes the round an ordinary one, counted only then.
-    bool answer_candidate{false};
   };
 
-  using StateData = std::variant<std::monostate, RetryWaitState, AwaitingToolState>;
+  struct AwaitingAnswerState {
+    ModelResponse response{};
+    schemacpp::Json answer{};
+  };
+
+  using StateData = std::variant<std::monostate, RetryWaitState, AwaitingToolState,
+                                 AwaitingAnswerState>;
 
   [[nodiscard]] MachineAction start_request(MachineTimePoint observed_at);
   [[nodiscard]] MachineAction issue_attempt();
-  // A typed turn's response: it must call a tool, and only a lone response-tool
-  // call can end the turn, so every other shape at the round limit fails it.
-  [[nodiscard]] MachineAction typed_response(ModelResponse response,
-                                             std::size_t call_count);
+  // Whether the answer format is held back because this dialect cannot send it beside
+  // the tools.
+  [[nodiscard]] bool answer_deferred() const noexcept;
+  // Trades the tools for the answer format held back so far.
+  void offer_answer_format();
+  // Asks again after a reply that cannot be sent back, which costs a round.
+  [[nodiscard]] MachineAction repeat_request(std::string provider_request_id,
+                                             MachineTimePoint observed_at);
+  // Publishes the response's text for the host's verdict, or rejects it here when it is
+  // not a JSON object.
+  [[nodiscard]] MachineAction begin_answer(ModelResponse response,
+                                           MachineTimePoint observed_at);
+  // Sends a rejected answer back to the model, which costs a round.
+  [[nodiscard]] MachineAction reject_answer(ModelResponse response,
+                                            std::string_view reason,
+                                            MachineTimePoint observed_at);
+  [[nodiscard]] MachineAction fail_without_answer(std::string provider_request_id);
   // Commits the response as the round's assistant message and publishes one
-  // dispatch per tool call it carries. A candidate answer's round is counted only
-  // once the answer is rejected.
-  [[nodiscard]] MachineAction begin_tool_round(ModelResponse response,
-                                               bool answer_candidate = false);
+  // dispatch per tool call it carries.
+  [[nodiscard]] MachineAction begin_tool_round(ModelResponse response);
   // Closes a round once every result is in and resends the transcript.
   [[nodiscard]] MachineAction finish_tool_round(AwaitingToolState& awaiting,
                                                 MachineTimePoint observed_at);
-  [[nodiscard]] MachineAction complete_turn(ModelResponse response,
-                                            std::vector<ToolCallBlock> unexecuted = {});
-  // Ends the turn on an accepted answer: the response-tool call becomes a text
-  // block holding its arguments, so no call is committed without a result, and
-  // rejected attempts leave the transcript, so no committed block names the
-  // response tool.
-  [[nodiscard]] MachineAction complete_with_answer(AwaitingToolState& awaiting);
-  // Appends the final assistant message, already reserved, and publishes the
-  // commit.
-  [[nodiscard]] MachineAction commit_transcript(Message assistant,
-                                                FinishReason finish_reason,
-                                                std::string provider_request_id,
-                                                std::vector<ToolCallBlock> unexecuted,
-                                                bool answered);
+  [[nodiscard]] MachineAction
+  complete_turn(ModelResponse response, std::vector<ToolCallBlock> unexecuted = {},
+                std::optional<schemacpp::Json> answer = std::nullopt);
   // Ends the turn at the round limit instead of failing it: the response's text
   // is committed and its calls are handed back undispatched.
   [[nodiscard]] MachineAction complete_at_round_limit(ModelResponse response);
@@ -149,6 +165,8 @@ private:
   // the blocks stay in the response rather than being copied out.
   [[nodiscard]] Result<std::size_t> validate_response(ModelResponse& response) const;
   [[nodiscard]] ModelRequest& mutable_request();
+  // Counts one more round, unless the turn has none left.
+  [[nodiscard]] bool spend_round() noexcept;
   [[nodiscard]] bool add_usage(const Usage& usage) noexcept;
   [[nodiscard]] bool reserve_exchange_bytes(std::size_t bytes) noexcept;
   [[nodiscard]] Error correlate(Error error) const;
@@ -168,16 +186,17 @@ private:
   std::uint32_t attempt_count_{};
   std::uint32_t request_attempt_count_{};
   std::uint32_t tool_round_count_{};
-  // Host tool calls, and response-tool calls, published across the turn.
   std::uint32_t tool_call_count_{};
   std::uint32_t answer_attempt_count_{};
   std::size_t exchange_payload_bytes_{};
   Usage usage_{};
-  // Every call ID published this turn, response-tool calls included, so no ID is
-  // answered twice.
+  // Every call ID published this turn, so no ID is answered twice.
   std::vector<std::string> dispatched_tool_ids_{};
-  // Name of the response tool of a typed turn; empty for an untyped one.
-  std::string answer_tool_{};
+  // Set for a typed turn, also while its requests do not carry the format yet.
+  std::shared_ptr<const AnswerFormat> answer_format_{};
+  // Where each rejected answer stands in the request's messages. Its correction
+  // follows it, and neither is committed.
+  std::vector<std::size_t> rejected_answers_{};
 };
 
 } // namespace harnesscpp::detail

@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -47,14 +48,18 @@ inline constexpr TurnId turn_id{42};
   };
 }
 
-// A turn sent with a response format: its request carries the response tool the
-// model answers through.
-[[nodiscard]] inline ModelRequest typed_request(std::string answer_tool = "respond") {
+inline constexpr std::string_view answer_schema = R"({"type":"object"})";
+
+// A turn sent with a response format and one tool. `beside_tools` is what the dialect
+// says about carrying both in one request.
+[[nodiscard]] inline ModelRequest typed_request(const bool beside_tools) {
   auto typed = request();
-  typed.response_tool = std::make_shared<const ToolDefinition>(ToolDefinition{
-      .name = std::move(answer_tool),
-      .description = "answer",
-      .input_schema = schemacpp::Json{.text = R"({"type":"object"})"},
+  typed.tools = std::make_shared<const std::vector<ToolDefinition>>(
+      std::vector{ToolDefinition{.name = "lookup"}});
+  typed.answer_format = std::make_shared<const AnswerFormat>(AnswerFormat{
+      .name = "answer",
+      .schema = schemacpp::Json{.text = std::string{answer_schema}},
+      .beside_tools = beside_tools,
   });
   return typed;
 }
@@ -145,6 +150,7 @@ const Target& expect_action(const std::optional<MachineAction>& action) {
   if constexpr (std::is_same_v<Target, IssueModelRequest> ||
                 std::is_same_v<Target, ScheduleRetryWake> ||
                 std::is_same_v<Target, PublishToolBatch> ||
+                std::is_same_v<Target, PublishAnswer> ||
                 std::is_same_v<Target, WorkerEvent>) {
     REQUIRE(std::holds_alternative<Target>(*action));
     return std::get<Target>(*action);
@@ -188,7 +194,16 @@ inline void enter_retry_wait(TurnMachine& machine) {
 
 inline void enter_awaiting_tool(TurnMachine& machine) {
   begin(machine);
-  static_cast<void>(only_tool_call(machine.on_model_completed(tool_response())));
+  static_cast<void>(
+      only_tool_call(machine.on_model_completed(tool_response(), at(0ms))));
+}
+
+// Replaces the machine, since only a typed turn waits for a verdict.
+inline void enter_awaiting_answer(TurnMachine& machine) {
+  machine = {turn_id, typed_request(true), retry_policy(), tool_policy()};
+  begin(machine);
+  static_cast<void>(expect_action<PublishAnswer>(
+      machine.on_model_completed(text_response("{}"), at(0ms))));
 }
 
 [[nodiscard]] inline bool

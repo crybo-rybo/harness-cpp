@@ -2,6 +2,7 @@
 #include "core/provider.hpp"
 #include "kernel/error.hpp"
 #include "kernel/json_text.hpp"
+#include "provider/answer_schema.hpp"
 #include "provider/shared.hpp"
 
 #include <algorithm>
@@ -57,11 +58,19 @@ struct AnthropicTool {
   const schemacpp::Json& input_schema;
 };
 
-// `{"type":"any"}` requires the model to call one of the offered tools on a
-// typed turn; `{"type":"none"}` disables further calls once an untyped turn
-// spends its call budget.
+// `{"type":"none"}` disables further calls once a turn spends its call budget.
 struct AnthropicToolChoice {
-  std::string_view type;
+  schemacpp::literal<"none"> type{};
+};
+
+struct AnthropicOutputFormat {
+  schemacpp::literal<"json_schema"> type{};
+  const schemacpp::Json& schema;
+};
+
+// Constrains the text of a reply, not its tool calls.
+struct AnthropicOutputConfig {
+  AnthropicOutputFormat format;
 };
 
 struct[[= schemacpp::skip_null]] AnthropicBody {
@@ -71,6 +80,7 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
   std::vector<AnthropicMessage> messages;
   std::optional<std::vector<AnthropicTool>> tools;
   std::optional<AnthropicToolChoice> tool_choice;
+  std::optional<AnthropicOutputConfig> output_config;
   std::optional<double> temperature;
   std::optional<double> top_p;
   schemacpp::literal<true> stream{};
@@ -145,7 +155,7 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
 
   return encode_tools<AnthropicTool>(request, append_tool)
       .and_then([&](std::optional<std::vector<AnthropicTool>> tools) {
-        const auto has_tools = tools.has_value() && !tools->empty();
+        const auto disable_tools = tools.has_value() && request.disable_tools;
         const auto& sampling = request.sampling;
         const AnthropicBody body{
             .model = request.model,
@@ -155,8 +165,13 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
                           : std::optional<std::string_view>{request.system_prompt},
             .messages = std::move(messages),
             .tools = std::move(tools),
-            .tool_choice = resolve_tool_choice<AnthropicToolChoice>(has_tools, request,
-                                                                    "any", "none"),
+            .tool_choice =
+                disable_tools ? std::optional{AnthropicToolChoice{}} : std::nullopt,
+            .output_config =
+                request.answer_format
+                    ? std::optional{AnthropicOutputConfig{
+                          .format = {.schema = request.answer_format->wire_schema}}}
+                    : std::nullopt,
             .temperature = sampling.temperature,
             .top_p = sampling.top_p,
         };
@@ -405,6 +420,8 @@ void apply_stop_reason(const std::optional<std::string>& reason,
   if (reason == "refusal") {
     context.state.response.refusal.emplace();
   }
+  context.state.response.schema_enforcement_failed =
+      reason == "schema_enforcement_failed";
 }
 
 // `stop_details` may accompany any stop reason; only a refusal's is read.
@@ -572,6 +589,17 @@ void apply_refusal_details(AnthropicStopDetails& details, ModelRefusal& refusal)
 
 class AnthropicAdapter final : public ProviderAdapter {
 public:
+  [[nodiscard]] Result<AnswerFormat>
+  answer_format(const schemacpp::JsonView& schema) const override {
+    return claude_answer_schema(schema).transform([&schema](schemacpp::Json reduced) {
+      return AnswerFormat{
+          .schema = schema.to_json(),
+          .wire_schema = std::move(reduced),
+          .beside_tools = true,
+      };
+    });
+  }
+
   [[nodiscard]] Result<TransportRequest>
   make_request(const Config& config, const ModelRequest& request) const override {
     return make_request_body(request).transform([&](std::string body) {

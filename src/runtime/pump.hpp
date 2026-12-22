@@ -41,9 +41,6 @@ struct TurnRouteOptions {
   // A typed turn's answer check. It is not a callback: disconnecting leaves it in
   // place, as it leaves tool handlers, so the turn can still complete.
   AnswerValidator validate_answer{};
-  // A typed turn's response tool, which the per-turn call limit's refusal names;
-  // empty for a plain turn.
-  std::string response_tool_name{};
 };
 
 class TurnRoute final {
@@ -77,12 +74,10 @@ private:
   [[nodiscard]] std::optional<Result<ToolResultBlock>>
   produce(const ToolCallEvent& event, std::optional<Error>& handler_error);
   void dispatch(ToolCallEvent& event);
-  // Answers a call to a typed turn's response tool: accepts or rejects a lone
-  // candidate answer, and refuses one made beside other calls.
-  void settle_answer(ToolCallEvent& event);
+  // Runs the validator on a candidate answer and posts its verdict.
+  void settle_answer(const AnswerEvent& event);
   // Empty when the answer is accepted; otherwise what the model is told.
-  [[nodiscard]] std::optional<Result<ToolResultBlock>>
-  check_answer(const ToolCallBlock& call);
+  [[nodiscard]] std::optional<std::string> check_answer(const schemacpp::Json& answer);
   // Charges a result against the exchange budget; a failure marks dispatch failed.
   void charge_result(Result<ToolResultBlock>& result);
   void post(WorkerCommand command);
@@ -113,7 +108,6 @@ private:
   bool tool_dispatch_failed_{false};
   TurnCallbacks callbacks_{};
   AnswerValidator validate_answer_{};
-  std::string response_tool_name_{};
 };
 
 using PumpClock = std::move_only_function<std::chrono::steady_clock::time_point()>;

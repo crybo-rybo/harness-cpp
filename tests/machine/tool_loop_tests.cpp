@@ -35,7 +35,7 @@ void check_rejected_response(ModelResponse response,
   const auto provider_request_id = response.provider_request_id;
   auto machine = make_machine();
   begin(machine);
-  const auto action = machine.on_model_completed(std::move(response));
+  const auto action = machine.on_model_completed(std::move(response), at(0ms));
   const auto& error = expect_action<ErrorEvent>(action).error;
   CHECK(error.category == category);
   CHECK(error.turn_id == turn_id);
@@ -49,9 +49,10 @@ TEST_CASE("out-of-order tool results produce one ordered result message") {
   auto machine = make_machine();
   begin(machine);
   const auto published = machine.on_model_completed(tool_response({
-      tool_call("call-a", "first"),
-      tool_call("call-b", "second"),
-  }));
+                                                        tool_call("call-a", "first"),
+                                                        tool_call("call-b", "second"),
+                                                    }),
+                                                    at(0ms));
   REQUIRE(expect_action<PublishToolBatch>(published).calls.size() == 2);
 
   const auto second =
@@ -82,19 +83,20 @@ TEST_CASE("multi-round completion carries the transactional transcript and total
   auto machine = make_machine();
   begin(machine);
 
-  auto round_one = machine.on_model_completed(tool_response());
+  auto round_one = machine.on_model_completed(tool_response(), at(0ms));
   static_cast<void>(only_tool_call(round_one));
   auto next = machine.on_tool_result(tool_result("call-1", R"({"one":1})"), at(10ms));
   static_cast<void>(expect_action<IssueModelRequest>(next));
 
   auto second_response = tool_response({tool_call("call-2", "second")});
   second_response.usage = {.input_tokens = 5, .output_tokens = 7};
-  auto round_two = machine.on_model_completed(std::move(second_response));
+  auto round_two = machine.on_model_completed(std::move(second_response), at(0ms));
   static_cast<void>(only_tool_call(round_two));
   next = machine.on_tool_result(tool_result("call-2", R"({"two":2})"), at(20ms));
   static_cast<void>(expect_action<IssueModelRequest>(next));
 
-  const auto completed = machine.on_model_completed(final_response("finished", 11, 13));
+  const auto completed =
+      machine.on_model_completed(final_response("finished", 11, 13), at(0ms));
   const auto& commit = expect_action<CompletionEvent>(completed);
 
   CHECK(commit.attempt_count == 3);
@@ -120,12 +122,14 @@ TEST_CASE("published calls carry their round and batch position") {
   begin(machine);
 
   // Text between the calls neither dispatches nor takes a batch position.
-  const auto round_one = machine.on_model_completed(tool_response({
-      TextBlock{.text = "I will look twice."},
-      tool_call("call-a", "first"),
-      TextBlock{.text = "Then compare."},
-      tool_call("call-b", "second"),
-  }));
+  const auto round_one =
+      machine.on_model_completed(tool_response({
+                                     TextBlock{.text = "I will look twice."},
+                                     tool_call("call-a", "first"),
+                                     TextBlock{.text = "Then compare."},
+                                     tool_call("call-b", "second"),
+                                 }),
+                                 at(0ms));
   const auto& batch = expect_action<PublishToolBatch>(round_one);
   REQUIRE(batch.calls.size() == 2);
   const auto& first = batch.calls[0];
@@ -145,15 +149,15 @@ TEST_CASE("published calls carry their round and batch position") {
   const auto issued = machine.on_tool_result(tool_result("call-b", "{}"), at(2ms));
   static_cast<void>(expect_action<IssueModelRequest>(issued));
 
-  const auto round_two =
-      machine.on_model_completed(tool_response({tool_call("call-c", "third")}));
+  const auto round_two = machine.on_model_completed(
+      tool_response({tool_call("call-c", "third")}), at(0ms));
   const auto& third = only_tool_call(round_two);
   CHECK(third.round == 2);
   CHECK(third.index == 0);
 
   const auto next = machine.on_tool_result(tool_result("call-c", "{}"), at(3ms));
   static_cast<void>(expect_action<IssueModelRequest>(next));
-  const auto completed = machine.on_model_completed(final_response());
+  const auto completed = machine.on_model_completed(final_response(), at(0ms));
   const auto& commit = expect_action<CompletionEvent>(completed);
   CHECK(commit.tool_round_count == 2);
   CHECK(commit.tool_call_count == 3);
@@ -166,17 +170,18 @@ TEST_CASE("tool-round cap fails before publishing any call from excess round") {
   begin(machine);
 
   auto first = machine.on_model_completed(tool_response({
-      tool_call("call-1", "first"),
-      tool_call("call-1b", "second"),
-  }));
+                                              tool_call("call-1", "first"),
+                                              tool_call("call-1b", "second"),
+                                          }),
+                                          at(0ms));
   REQUIRE(expect_action<PublishToolBatch>(first).calls.size() == 2);
   auto partial = machine.on_tool_result(tool_result("call-1", "{}"), at(1ms));
   CHECK_FALSE(partial);
   auto issue = machine.on_tool_result(tool_result("call-1b", "{}"), at(2ms));
   static_cast<void>(expect_action<IssueModelRequest>(issue));
 
-  const auto excess =
-      machine.on_model_completed(tool_response({tool_call("call-2", "again")}));
+  const auto excess = machine.on_model_completed(
+      tool_response({tool_call("call-2", "again")}), at(0ms));
   const auto& error = expect_action<ErrorEvent>(excess).error;
   CHECK(error.category == harnesscpp::ErrorCategory::max_tool_rounds);
   CHECK(error.turn_id == turn_id);
@@ -238,9 +243,12 @@ TEST_CASE("model completion validates tool call identities and arguments") {
   SECTION("duplicate names are rejected before canonicalization without quoting them") {
     auto machine = make_machine();
     begin(machine);
-    const auto action = machine.on_model_completed(tool_response({
-        tool_call("call-1", "lookup", R"({"nested":[{"secret":1,"secr\u0065t":2}]})"),
-    }));
+    const auto action = machine.on_model_completed(
+        tool_response({
+            tool_call("call-1", "lookup",
+                      R"({"nested":[{"secret":1,"secr\u0065t":2}]})"),
+        }),
+        at(0ms));
     const auto& error = expect_action<ErrorEvent>(action).error;
     CHECK(error.category == ErrorCategory::protocol);
     CHECK(error.message.find("duplicate object key") != std::string::npos);
@@ -256,8 +264,8 @@ TEST_CASE("model completion validates tool call identities and arguments") {
   SECTION("a call that streamed no arguments has an empty object") {
     auto machine = make_machine();
     begin(machine);
-    const auto action =
-        machine.on_model_completed(tool_response({tool_call("call-1", "ping", "")}));
+    const auto action = machine.on_model_completed(
+        tool_response({tool_call("call-1", "ping", "")}), at(0ms));
     CHECK(only_tool_call(action).call.arguments.text == "{}");
   }
 }
@@ -271,8 +279,8 @@ TEST_CASE("tool argument byte limit is exact and checked before dispatch") {
   SECTION("exact boundary is accepted") {
     auto machine = make_machine(retry_policy(), tools);
     begin(machine);
-    const auto action =
-        machine.on_model_completed(tool_response({tool_call("call-1", "tool", json)}));
+    const auto action = machine.on_model_completed(
+        tool_response({tool_call("call-1", "tool", json)}), at(0ms));
     CHECK(only_tool_call(action).call.arguments.text == json);
   }
 
@@ -280,8 +288,8 @@ TEST_CASE("tool argument byte limit is exact and checked before dispatch") {
     --tools.max_argument_bytes;
     auto machine = make_machine(retry_policy(), tools);
     begin(machine);
-    const auto action =
-        machine.on_model_completed(tool_response({tool_call("call-1", "tool", json)}));
+    const auto action = machine.on_model_completed(
+        tool_response({tool_call("call-1", "tool", json)}), at(0ms));
     CHECK(expect_action<ErrorEvent>(action).error.category ==
           harnesscpp::ErrorCategory::resource_limit);
   }
@@ -296,7 +304,7 @@ TEST_CASE("tool argument byte limit counts the canonical text") {
     auto machine = make_machine(retry_policy(), tools);
     begin(machine);
     const auto action = machine.on_model_completed(
-        tool_response({tool_call("call-1", "tool", R"({"v":1e15})")}));
+        tool_response({tool_call("call-1", "tool", R"({"v":1e15})")}), at(0ms));
     CHECK(expect_action<ErrorEvent>(action).error.category ==
           harnesscpp::ErrorCategory::resource_limit);
   }
@@ -306,7 +314,7 @@ TEST_CASE("tool argument byte limit counts the canonical text") {
     auto machine = make_machine(retry_policy(), tools);
     begin(machine);
     const auto action = machine.on_model_completed(
-        tool_response({tool_call("call-1", "tool", R"({"v":1e15})")}));
+        tool_response({tool_call("call-1", "tool", R"({"v":1e15})")}), at(0ms));
     CHECK(only_tool_call(action).call.arguments.text == R"({"v":1000000000000000})");
   }
 
@@ -315,7 +323,7 @@ TEST_CASE("tool argument byte limit counts the canonical text") {
     auto machine = make_machine(retry_policy(), tools);
     begin(machine);
     const auto action = machine.on_model_completed(
-        tool_response({tool_call("call-1", "tool", "{ \"a\" : 1 }")}));
+        tool_response({tool_call("call-1", "tool", "{ \"a\" : 1 }")}), at(0ms));
     CHECK(only_tool_call(action).call.arguments.text == R"({"a":1})");
   }
 }
@@ -330,7 +338,7 @@ TEST_CASE("tool arguments nest no deeper than a request body can carry them") {
     auto machine = make_machine();
     begin(machine);
     const auto action = machine.on_model_completed(
-        tool_response({tool_call("call-1", "tool", nested_arguments(251))}));
+        tool_response({tool_call("call-1", "tool", nested_arguments(251))}), at(0ms));
     static_cast<void>(only_tool_call(action));
   }
 
@@ -338,7 +346,7 @@ TEST_CASE("tool arguments nest no deeper than a request body can carry them") {
     auto machine = make_machine();
     begin(machine);
     const auto action = machine.on_model_completed(
-        tool_response({tool_call("call-1", "tool", nested_arguments(252))}));
+        tool_response({tool_call("call-1", "tool", nested_arguments(252))}), at(0ms));
     CHECK(expect_action<ErrorEvent>(action).error.category ==
           harnesscpp::ErrorCategory::protocol);
   }
@@ -347,12 +355,12 @@ TEST_CASE("tool arguments nest no deeper than a request body can carry them") {
 TEST_CASE("tool-call IDs remain unique across the full turn") {
   auto machine = make_machine();
   begin(machine);
-  auto published = machine.on_model_completed(tool_response());
+  auto published = machine.on_model_completed(tool_response(), at(0ms));
   static_cast<void>(only_tool_call(published));
   auto issue = machine.on_tool_result(tool_result("call-1", "{}"), at(1ms));
   static_cast<void>(expect_action<IssueModelRequest>(issue));
 
-  const auto duplicate = machine.on_model_completed(tool_response());
+  const auto duplicate = machine.on_model_completed(tool_response(), at(0ms));
   CHECK(expect_action<ErrorEvent>(duplicate).error.category ==
         harnesscpp::ErrorCategory::protocol);
 }
@@ -364,7 +372,7 @@ TEST_CASE("framework tool execution failure terminates from awaiting tool") {
   auto framework_error =
       error(harnesscpp::ErrorCategory::resource_limit, "result too large");
   framework_error.provider_request_id.clear();
-  const auto failed = machine.on_tool_failure(std::move(framework_error));
+  const auto failed = machine.on_host_failure(std::move(framework_error));
   const auto& published = expect_action<ErrorEvent>(failed).error;
   CHECK(published.category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(published.message == "result too large");
@@ -387,7 +395,7 @@ TEST_CASE("retry caps and elapsed windows reset for each model request") {
   static_cast<void>(expect_action<IssueModelRequest>(wake));
   CHECK(machine.attempt_count() == 2);
 
-  auto published = machine.on_model_completed(tool_response());
+  auto published = machine.on_model_completed(tool_response(), at(0ms));
   static_cast<void>(only_tool_call(published));
   auto next = machine.on_tool_result(tool_result("call-1", "{}"), at(10s));
   static_cast<void>(expect_action<IssueModelRequest>(next));
@@ -425,7 +433,7 @@ TEST_CASE("an issued request snapshot never observes later tool-round messages")
   const auto snapshot = expect_action<IssueModelRequest>(first).request;
   REQUIRE(snapshot->messages.size() == 1);
 
-  const auto published = machine.on_model_completed(tool_response());
+  const auto published = machine.on_model_completed(tool_response(), at(0ms));
   static_cast<void>(only_tool_call(published));
   const auto issued =
       machine.on_tool_result(tool_result("call-1", R"({"ok":true})"), at(1ms));
@@ -443,11 +451,13 @@ TEST_CASE("dispatched tool calls and the committed transcript carry the same byt
   auto machine = make_machine();
   begin(machine);
 
-  const auto published = machine.on_model_completed(tool_response({
-      TextBlock{.text = "Looking twice."},
-      tool_call("call-a", "first", R"({ "b" : 2, "a" : 1 })"),
-      tool_call("call-b", "second", R"({"outer":{ "k" : [1, 2] }})"),
-  }));
+  const auto published = machine.on_model_completed(
+      tool_response({
+          TextBlock{.text = "Looking twice."},
+          tool_call("call-a", "first", R"({ "b" : 2, "a" : 1 })"),
+          tool_call("call-b", "second", R"({"outer":{ "k" : [1, 2] }})"),
+      }),
+      at(0ms));
   const auto& batch = expect_action<PublishToolBatch>(published);
   REQUIRE(batch.calls.size() == 2);
   std::vector<ToolCallBlock> dispatched;
@@ -463,7 +473,7 @@ TEST_CASE("dispatched tool calls and the committed transcript carry the same byt
   const auto issued =
       machine.on_tool_result(tool_result("call-b", R"({"ok":2})"), at(2ms));
   static_cast<void>(expect_action<IssueModelRequest>(issued));
-  const auto completed = machine.on_model_completed(final_response());
+  const auto completed = machine.on_model_completed(final_response(), at(0ms));
   const auto& commit = expect_action<CompletionEvent>(completed);
 
   const auto& assistant = message_at(commit.transcript, 1, Role::assistant);
@@ -482,10 +492,12 @@ TEST_CASE("dispatched tool calls and the committed transcript carry the same byt
 TEST_CASE("tool results are matched by call ID alone") {
   auto machine = make_machine();
   begin(machine);
-  const auto published = machine.on_model_completed(tool_response({
-      tool_call("call-a", "lookup", R"({"x":1})"),
-      tool_call("call-b", "lookup", R"({"x":1})"),
-  }));
+  const auto published =
+      machine.on_model_completed(tool_response({
+                                     tool_call("call-a", "lookup", R"({"x":1})"),
+                                     tool_call("call-b", "lookup", R"({"x":1})"),
+                                 }),
+                                 at(0ms));
   REQUIRE(expect_action<PublishToolBatch>(published).calls.size() == 2);
 
   const auto unknown = machine.on_tool_result(tool_result("call-c", "{}"), at(1ms));
@@ -506,8 +518,8 @@ TEST_CASE("tool results are matched by call ID alone") {
   CHECK(std::get<ToolResultBlock>(results.content[0]).result.text == R"({"got":"a"})");
   CHECK(std::get<ToolResultBlock>(results.content[1]).result.text == R"({"got":"b"})");
 
-  const auto round_two =
-      machine.on_model_completed(tool_response({tool_call("call-d", "lookup")}));
+  const auto round_two = machine.on_model_completed(
+      tool_response({tool_call("call-d", "lookup")}), at(0ms));
   static_cast<void>(only_tool_call(round_two));
   const auto stale = machine.on_tool_result(tool_result("call-a", "{}"), at(3ms));
   CHECK_FALSE(stale);

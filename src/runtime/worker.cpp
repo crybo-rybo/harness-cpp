@@ -135,7 +135,7 @@ void redact_error(Error& error, const std::string_view key) {
 
 } // namespace
 
-WorkerActor::WorkerActor(Config config, std::unique_ptr<ProviderAdapter> provider,
+WorkerActor::WorkerActor(Config config, std::shared_ptr<const ProviderAdapter> provider,
                          std::shared_ptr<Transport> transport,
                          std::shared_ptr<CommandQueue> commands,
                          std::shared_ptr<EventQueue> events,
@@ -194,7 +194,7 @@ void WorkerActor::accept_command(WorkerCommand command) {
     return;
   }
   if (std::holds_alternative<ToolResultCommand>(command) ||
-      std::holds_alternative<AnswerAcceptedCommand>(command)) {
+      std::holds_alternative<AnswerVerdictCommand>(command)) {
     // A tool result or answer verdict is meaningful only while its turn owns
     // the serialized worker slot. One arriving after terminal cancellation is
     // stale.
@@ -228,8 +228,9 @@ void WorkerActor::process_turn(SendTurnCommand&& command,
 
   while (!stopped.stop_requested()) {
     if (!action) {
-      if (machine.phase() == MachinePhase::awaiting_tool) {
-        action = wait_for_tool(machine, command, stopped);
+      if (machine.phase() == MachinePhase::awaiting_tool ||
+          machine.phase() == MachinePhase::awaiting_answer) {
+        action = wait_for_host(machine, command, stopped);
         continue;
       }
       assert(machine.phase() == MachinePhase::terminal);
@@ -249,9 +250,17 @@ void WorkerActor::process_turn(SendTurnCommand&& command,
       if (events_->push_batch(std::move(batch->calls), streamed_event_limit())) {
         action.reset();
       } else {
-        action = machine.on_tool_failure(worker_error(
+        action = machine.on_host_failure(worker_error(
             ErrorCategory::resource_limit,
             "tool-call batch exceeds the configured queue limit", command.turn_id));
+      }
+    } else if (auto* answer = std::get_if<PublishAnswer>(&*action)) {
+      if (events_->push(std::move(answer->candidate), streamed_event_limit())) {
+        action.reset();
+      } else {
+        action = machine.on_host_failure(worker_error(
+            ErrorCategory::resource_limit,
+            "the answer exceeds the configured queue limit", command.turn_id));
       }
     } else {
       publish_terminal_event(std::move(std::get<WorkerEvent>(*action)));
@@ -312,7 +321,8 @@ WorkerActor::perform_attempt(TurnMachine& machine, IssueModelRequest issue,
   if (response->provider_request_id.empty()) {
     response->provider_request_id = result->provider_request_id;
   }
-  return machine.on_model_completed(std::move(*response));
+  return machine.on_model_completed(std::move(*response),
+                                    std::chrono::steady_clock::now());
 }
 
 Status WorkerActor::consume_sse_events(TurnMachine& machine, AttemptState& state) {
@@ -370,7 +380,7 @@ WorkerActor::wait_for_retry(TurnMachine& machine, const ScheduleRetryWake& wake,
 }
 
 std::optional<MachineAction>
-WorkerActor::wait_for_tool(TurnMachine& machine, const SendTurnCommand& turn,
+WorkerActor::wait_for_host(TurnMachine& machine, const SendTurnCommand& turn,
                            const std::stop_token& stopped) {
   while (!stopped.stop_requested()) {
     if (turn.cancelled->load(std::memory_order_acquire)) {
@@ -385,11 +395,12 @@ WorkerActor::wait_for_tool(TurnMachine& machine, const SendTurnCommand& turn,
       return result->result
                  ? machine.on_tool_result(std::move(*result->result),
                                           std::chrono::steady_clock::now())
-                 : machine.on_tool_failure(std::move(result->result.error()));
+                 : machine.on_host_failure(std::move(result->result.error()));
     }
-    if (auto* accepted = std::get_if<AnswerAcceptedCommand>(&*command);
-        accepted != nullptr && accepted->turn_id == turn.turn_id) {
-      return machine.on_answer_accepted(accepted->call_id);
+    if (auto* verdict = std::get_if<AnswerVerdictCommand>(&*command);
+        verdict != nullptr && verdict->turn_id == turn.turn_id) {
+      return machine.on_answer_verdict(std::move(verdict->rejection),
+                                       std::chrono::steady_clock::now());
     }
     if (const auto* cancel = std::get_if<CancelTurnCommand>(&*command);
         cancel != nullptr && cancel->turn_id == turn.turn_id) {

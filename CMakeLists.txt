@@ -164,6 +164,7 @@ add_library(
   STATIC
     src/core/describe.cpp
     src/machine/turn_machine.cpp
+    src/provider/answer_schema.cpp
     src/provider/anthropic.cpp
     src/provider/openai.cpp
     src/runtime/config.cpp

@@ -34,11 +34,11 @@ constexpr std::string_view lookup_code = "KESTREL-7319";
   return 1;
 }
 
-// The answer the typed scenario asks for. Every member is required, so the
-// server has to honor the forced tool choice and fill the whole schema.
+// The answer the typed scenario asks for. No member has an initializer, so both are
+// required and the server has to hold the model to the whole schema.
 struct SmokeAnswer {
-  [[= schemacpp::description{"Copy this exactly: E2E_SMOKE_OK"}]] std::string token{};
-  [[= schemacpp::description{"The sum of 2 and 3"}]] std::int32_t sum{};
+  [[= schemacpp::description{"Copy this exactly: E2E_SMOKE_OK"}]] std::string token;
+  [[= schemacpp::description{"The sum of 2 and 3"}]] std::int32_t sum;
 };
 
 struct LookupArguments {
@@ -96,12 +96,10 @@ struct LookupResult {
   };
 }
 
-// A typed turn: the request forces a tool call, the model answers through the
-// response tool, and ask<T>() decodes the answer.
+// A typed turn: the request carries the answer's schema and ask<T>() decodes the reply.
 [[nodiscard]] int run_typed_answer(harnesscpp::Harness& harness) {
   auto conversation = harnesscpp::Conversation::create({
-      .system_prompt = "You are a deterministic protocol conformance agent. Answer "
-                       "by calling the respond tool with the requested fields.",
+      .system_prompt = "You are a deterministic protocol conformance agent.",
   });
   auto answered = harness.ask<SmokeAnswer>(
       conversation, "Set token to E2E_SMOKE_OK and sum to the sum of 2 and 3.");
@@ -209,8 +207,8 @@ struct LookupResult {
   }
   auto harness = std::move(*created);
 
-  // The typed turn runs first, while the registry is empty, so the only tool the
-  // model sees is the response tool.
+  // The typed turn runs first, while the registry is empty, so its first request asks
+  // for the answer in either dialect.
   if (const int status = run_typed_answer(harness); status != 0) {
     return status;
   }

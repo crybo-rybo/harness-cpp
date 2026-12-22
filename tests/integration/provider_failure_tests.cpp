@@ -100,6 +100,10 @@ struct Outcome {
                                    finish_reason, 4, 2);
 }
 
+// Text and the start of a tool call in one delta.
+constexpr std::string_view saving_call =
+    R"({"content":"Saving.","tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"save","arguments":"{\"text\":\"ab"}}]})";
+
 } // namespace
 
 TEST_CASE("a rejected request reports the provider's own explanation") {
@@ -267,10 +271,7 @@ TEST_CASE("a response cut by the token limit names the limit") {
   }
   SECTION("OpenAI stops inside a tool call") {
     const auto error = failed_turn(
-        openai, scripted_response(harnesscpp::testing::openai_text_tool_stream(
-                    "Saving.",
-                    {{.id = "call-1", .name = "save", .arguments = R"({"text":"ab)"}},
-                    "chatcmpl-cut", "length")));
+        openai, scripted_response(openai_delta(saving_call) + openai_end("length")));
     CHECK(error.category == ErrorCategory::resource_limit);
     CHECK(error.message == cut_call);
   }
@@ -380,10 +381,9 @@ TEST_CASE("a refusal ends the turn as refused and commits nothing") {
     }
   }
   SECTION("an OpenAI content filter stops a tool call, which never runs") {
-    const auto error = failed_turn(
-        openai, scripted_response(harnesscpp::testing::openai_text_tool_stream(
-                    "Saving.", {{.id = "call-1", .name = "save", .arguments = "{}"}},
-                    "chatcmpl-filter", "content_filter")));
+    const auto error =
+        failed_turn(openai, scripted_response(openai_delta(saving_call) +
+                                              openai_end("content_filter")));
     CHECK(error.category == ErrorCategory::refused);
     CHECK(error.provider_detail == "openai:content_filter");
   }

@@ -2,12 +2,11 @@
 #include "core/provider.hpp"
 #include "fixture_support.hpp"
 
-#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
-#include <harnesscpp/response_format.hpp>
 #include <memory>
 #include <optional>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -186,33 +185,8 @@ TEST_CASE("request encoders serialize temperature canonically when set and omit 
   }
 }
 
-// A typed turn's request, which the goldens above do not carry.
-TEST_CASE("request encoders offer a response tool last and require a tool call") {
-  auto request = tool_history_request();
-  request.response_tool = std::make_shared<const ToolDefinition>(ToolDefinition{
-      .name = "respond",
-      .description = "Give the \"final\" answer",
-      .input_schema = schemacpp::Json{.text = R"({"type":"object"})"},
-  });
-
-  const auto anthropic = json_view(encoded_body(anthropic_config(), request));
-  CHECK(anthropic.find("tool_choice")->to_json().text == R"({"type":"any"})");
-  REQUIRE(anthropic.find("tools")->size() == 3);
-  CHECK(
-      anthropic.find("tools")->at(2)->to_json().text ==
-      R"({"description":"Give the \"final\" answer","input_schema":{"type":"object"},"name":"respond"})");
-
-  const auto openai = json_view(encoded_body(openai_config(), request));
-  CHECK(openai.find("tool_choice")->to_json().text == R"("required")");
-  REQUIRE(openai.find("tools")->size() == 3);
-  CHECK(
-      openai.find("tools")->at(2)->to_json().text ==
-      R"({"function":{"description":"Give the \"final\" answer","name":"respond","parameters":{"type":"object"}},"type":"function"})");
-}
-
-TEST_CASE("request encoders emit tool_choice none only when tools are offered on an "
-          "untyped turn") {
-  SECTION("untyped request with tools disables further calls while keeping tools") {
+TEST_CASE("request encoders emit tool_choice none only when tools are offered") {
+  SECTION("a request with tools disables further calls while keeping tools") {
     auto request = tool_history_request();
     request.disable_tools = true;
 
@@ -248,24 +222,6 @@ TEST_CASE("request encoders emit tool_choice none only when tools are offered on
       CHECK_FALSE(openai.find("tools"));
       CHECK_FALSE(openai.find("tool_choice"));
     }
-  }
-
-  SECTION("typed request keeps required tool choice even when disable_tools is set") {
-    auto request = tool_history_request();
-    request.disable_tools = true;
-    request.response_tool = std::make_shared<const ToolDefinition>(ToolDefinition{
-        .name = "respond",
-        .description = "Give the answer",
-        .input_schema = schemacpp::Json{.text = R"({"type":"object"})"},
-    });
-
-    const auto anthropic = json_view(encoded_body(anthropic_config(), request));
-    REQUIRE(anthropic.find("tool_choice"));
-    CHECK(anthropic.find("tool_choice")->to_json().text == R"({"type":"any"})");
-
-    const auto openai = json_view(encoded_body(openai_config(), request));
-    REQUIRE(openai.find("tool_choice"));
-    CHECK(openai.find("tool_choice")->to_json().text == R"("required")");
   }
 }
 
@@ -367,11 +323,6 @@ TEST_CASE("request encoders validate embedded JSON before splicing it") {
       INFO(config.model << ": " << item.name);
       CHECK(encodes(config, request_embedding(Embedded::schema, item.text)) ==
             item.object_accepted);
-      auto response = request_embedding(Embedded::schema, item.text);
-      response.response_tool =
-          std::make_shared<const ToolDefinition>(response.tools->front());
-      response.tools.reset();
-      CHECK(encodes(config, response) == item.object_accepted);
       CHECK(encodes(config, request_embedding(Embedded::arguments, item.text)) ==
             item.object_accepted);
       CHECK(encodes(config, request_embedding(Embedded::result, item.text)) ==
@@ -392,37 +343,30 @@ namespace {
 
 } // namespace
 
-TEST_CASE(
-    "both providers retain Base64 schema keywords on registered and response tools") {
+TEST_CASE("both providers retain Base64 schema keywords on registered tools") {
   struct Attachment {
     [[= schemacpp::keyword_string{"contentMediaType",
                                   "image/png"}]] std::vector<std::byte>
         data;
   };
-  const auto schema = response_format<Attachment>().schema;
   auto request = text_request("Get the image");
   request.tools =
       std::make_shared<const std::vector<ToolDefinition>>(std::vector<ToolDefinition>{
-          ToolDefinition{.name = "upload", .input_schema = schema},
+          ToolDefinition{
+              .name = "upload",
+              .input_schema = {.text =
+                                   std::string{schemacpp::input_schema_v<Attachment>}}},
       });
-  request.response_tool = std::make_shared<const ToolDefinition>(
-      ToolDefinition{.name = "respond", .input_schema = schema});
-  for (const auto& config : {anthropic_config(), openai_config()}) {
+  for (const auto& [config, pointer] :
+       {std::pair{anthropic_config(), "/tools/0/input_schema/properties/data"},
+        std::pair{openai_config(), "/tools/0/function/parameters/properties/data"}}) {
+    CAPTURE(config.model);
     const auto body = json_view(encoded_body(config, request));
-    const auto pointers =
-        config.dialect == ProviderDialect::anthropic
-            ? std::array{"/tools/0/input_schema/properties/data",
-                         "/tools/1/input_schema/properties/data"}
-            : std::array{"/tools/0/function/parameters/properties/data",
-                         "/tools/1/function/parameters/properties/data"};
-    for (const auto pointer : pointers) {
-      CAPTURE(config.model, pointer);
-      const auto property = body.at_pointer(pointer);
-      REQUIRE(property);
-      CHECK(
-          property->to_json().text ==
-          R"({"contentEncoding":"base64","contentMediaType":"image/png","type":"string"})");
-    }
+    const auto property = body.at_pointer(pointer);
+    REQUIRE(property);
+    CHECK(
+        property->to_json().text ==
+        R"({"contentEncoding":"base64","contentMediaType":"image/png","type":"string"})");
   }
 }
 

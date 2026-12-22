@@ -30,9 +30,8 @@ namespace detail {
 /// Builds the response format a typed turn asks for: the model answers with an
 /// `Answer`.
 ///
-/// The response tool is named `respond` and carries harness-cpp's default description,
-/// its input schema is schemacpp::input_schema_v<Answer, Mode>, and its validator
-/// decodes each candidate answer with schemacpp::decode<Answer>() under
+/// Its schema is schemacpp::input_schema_v<Answer, Mode>, and its validator decodes
+/// each candidate answer with schemacpp::decode<Answer>() under
 /// `options` (strict by default; `options` never changes the generated schema). A
 /// rejected answer is an ErrorCategory::invalid_argument error whose
 /// model_message names each JSON path at fault and what the schema, a constraint,
@@ -40,7 +39,7 @@ namespace detail {
 /// exactly as a reflected tool-argument failure does, so the model can correct
 /// itself. Its `issues` list
 /// the same problems as data. Harness::send<Answer>() and Harness::ask<Answer>() use
-/// this; call it directly to rename the response tool or reword its description before
+/// this; call it directly to set the format's name or description before
 /// passing it to Harness::send_structured(). Completion::structured is the answer as
 /// the model sent it, so a host that decodes it itself under coercing options must
 /// decode with the same options.
@@ -49,8 +48,7 @@ namespace detail {
 /// naming the offending member and the reason; schemacpp::ToolArguments is the
 /// SFINAE-friendly form of the same check.
 /// @tparam Answer Complete reflected answer aggregate satisfying
-/// schemacpp::ToolArguments, since a provider's tool input is always a JSON
-/// object.
+/// schemacpp::ToolArguments, since an answer is always a JSON object.
 /// @tparam Mode Use compact to share repeated object schemas in local $defs.
 /// @param options What answer decoding accepts beyond strict rules; strict by
 /// default. Does not change the generated schema.

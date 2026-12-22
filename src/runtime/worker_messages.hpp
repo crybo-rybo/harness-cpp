@@ -8,6 +8,7 @@
 #include <harnesscpp/turn_id.hpp>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -29,14 +30,14 @@ struct ToolResultCommand {
   Result<ToolResultBlock> result{};
 };
 
-// The host accepted a typed turn's answer. A rejected one is posted as an
-// ordinary ToolResultCommand carrying the error the model is given.
-struct AnswerAcceptedCommand {
+// The host's verdict on a typed turn's candidate answer: empty when it was accepted,
+// otherwise what the model is told.
+struct AnswerVerdictCommand {
   TurnId turn_id{};
-  std::string call_id{};
+  std::optional<std::string> rejection{};
 };
 
 using WorkerCommand = std::variant<SendTurnCommand, CancelTurnCommand,
-                                   ToolResultCommand, AnswerAcceptedCommand>;
+                                   ToolResultCommand, AnswerVerdictCommand>;
 
 } // namespace harnesscpp::detail

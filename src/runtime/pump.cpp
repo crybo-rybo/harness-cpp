@@ -7,35 +7,19 @@
 namespace harnesscpp::detail {
 namespace {
 
-// An answered turn's final message ends with the answer's text block, which is
-// the structured result rather than prose, so the text leaves it out.
+// The final assistant text. A typed turn's is its answer, which the completion
+// already carries apart.
 [[nodiscard]] std::string completion_text(const CompletionEvent& event) {
-  if (event.transcript.empty()) {
-    return {};
-  }
-  const auto& content = event.transcript.back().content;
-  const auto prose = content.size() - (event.answered ? 1U : 0U);
   std::string text;
-  for (const auto& block : content | std::views::take(prose)) {
+  if (event.transcript.empty() || event.structured) {
+    return text;
+  }
+  for (const auto& block : event.transcript.back().content) {
     if (const auto* value = std::get_if<TextBlock>(&block)) {
       text += value->text;
     }
   }
   return text;
-}
-
-[[nodiscard]] std::optional<schemacpp::Json>
-completion_answer(const CompletionEvent& event) {
-  if (!event.answered || event.transcript.empty()) {
-    return std::nullopt;
-  }
-  const auto& content = event.transcript.back().content;
-  const auto* answer =
-      content.empty() ? nullptr : std::get_if<TextBlock>(&content.back());
-  if (answer == nullptr) {
-    return std::nullopt;
-  }
-  return schemacpp::Json{.text = answer->text};
 }
 
 // Appends the turn's whole transcript - its user message, every tool round, and
@@ -233,11 +217,10 @@ bool PumpState::coalesce_pending_delta(const TextDeltaEvent& event,
 
 void PumpState::apply_terminal(TurnRoute& route, WorkerEvent& event) {
   if (auto* completion = std::get_if<CompletionEvent>(&event)) {
-    // The callback needs only the final assistant text and answer, so capture
-    // them before the transcript moves into the Conversation rather than
-    // retaining a second copy of it.
+    // The callback needs only the final assistant text, so capture it before the
+    // transcript moves into the Conversation rather than retaining a second copy of
+    // it.
     completion->text = completion_text(*completion);
-    completion->structured = completion_answer(*completion);
     append_history(*route.conversation_, std::move(completion->transcript));
     // The machine already reserved the entire transcript against this limit.
     assert(route.conversation_->history_bytes <= route.max_conversation_bytes_);
@@ -293,8 +276,8 @@ void PumpState::release_entry(TurnRoute* const route, const PendingCallback& ent
 
 void PumpState::release_discarded() {
   // Every pending event was retained because its route could consume it. Two
-  // things revoke that claim afterwards: a tool call whose route reached a
-  // terminal state or failed a dispatch, and a text or terminal event on a route
+  // things revoke that claim afterwards: a tool call or answer whose route reached
+  // a terminal state or failed a dispatch, and a text or terminal event on a route
   // the host disconnected.
   std::erase_if(pending_callbacks_, [this](const auto& entry) {
     auto* const route = find_route(event_turn_id(entry.event));

@@ -65,8 +65,8 @@ saturating_deadline(const MachineTimePoint started,
               .message = "tool-call IDs must be unique within a turn"});
   }
   // A call may stream no argument text at all, which means no arguments.
-  // Canonicalization collapses repeated names. Reject ambiguity before a tool, answer
-  // validator or approval callback can see the surviving value.
+  // Canonicalization collapses repeated names. Reject ambiguity before a tool or
+  // approval callback can see the surviving value.
   auto arguments = parse_json_object(
       call.arguments.text.empty() ? std::string_view{"{}"} : call.arguments.text,
       ErrorCategory::protocol, "tool-call arguments must be a JSON object",
@@ -98,14 +98,14 @@ saturating_deadline(const MachineTimePoint started,
 // not: only plain text that answers an untyped turn survives the cut. The arguments
 // of a call are not looked at, since text cut at the limit can still be valid JSON.
 [[nodiscard]] std::optional<std::string>
-token_limit_message(const ModelResponse& response, const std::string_view answer_tool,
+token_limit_message(const ModelResponse& response, const bool typed,
                     const std::optional<std::uint32_t> max_tokens) {
   const auto cut_call =
       std::ranges::any_of(response.content, [](const ContentBlock& block) {
         return std::holds_alternative<ToolCallBlock>(block);
       });
   if (response.finish_reason != FinishReason::length ||
-      (!cut_call && answer_tool.empty() && !response.content.empty())) {
+      (!cut_call && !typed && !response.content.empty())) {
     return std::nullopt;
   }
   std::string message{"model output filled the model's context window"};
@@ -118,10 +118,8 @@ token_limit_message(const ModelResponse& response, const std::string_view answer
   message.append(" before ");
   if (cut_call) {
     message.append("finishing a tool call");
-  } else if (answer_tool.empty()) {
-    message.append("producing any text or tool call");
   } else {
-    message.append("calling the response tool \"").append(answer_tool).append("\"");
+    message.append(typed ? "finishing the answer" : "producing any text or tool call");
   }
   if (response.content.empty() && !response.context_window_exceeded) {
     message.append("; reasoning tokens count toward the limit");
@@ -141,44 +139,29 @@ void drop_empty_text_blocks(std::vector<ContentBlock>& content) {
   content.erase(removed.begin(), removed.end());
 }
 
-// Removes a message's blocks that belong to a response-tool call: the call
-// itself in an assistant message, its result in a user message.
-void erase_answer_blocks(Message& message, const std::string_view answer_tool,
-                         const std::vector<std::string>& answer_ids) {
-  std::erase_if(message.content, [&](const ContentBlock& block) {
-    if (const auto* call = std::get_if<ToolCallBlock>(&block)) {
-      return call->name == answer_tool;
+// The text of a typed turn's reply that holds its answer: the last block, since Claude
+// may write another before it.
+[[nodiscard]] std::string_view answer_text(const ModelResponse& response) {
+  const TextBlock* last = nullptr;
+  for (const auto& block : response.content) {
+    if (const auto* text = std::get_if<TextBlock>(&block)) {
+      last = text;
     }
-    const auto* result = std::get_if<ToolResultBlock>(&block);
-    return result != nullptr && std::ranges::contains(answer_ids, result->tool_call_id);
-  });
+  }
+  return last == nullptr ? std::string_view{} : last->text;
 }
 
-// Takes every rejected answer attempt out of an answered turn's transcript: the
-// response-tool calls, their error results, and any message left empty. The
-// response tool is offered only to typed turns, so committed history that named
-// it would reach a later request that does not define it, and a provider may
-// refuse tool blocks for a tool the request does not declare. Real tool calls and
-// their results stay, so every committed call still has its result.
-void strip_answer_attempts(std::vector<Message>& transcript,
-                           const std::string_view answer_tool) {
-  std::vector<std::string> answer_ids;
-  for (const auto& message : transcript) {
-    for (const auto& block : message.content) {
-      const auto* call = std::get_if<ToolCallBlock>(&block);
-      if (call != nullptr && call->name == answer_tool) {
-        answer_ids.push_back(call->id);
-      }
-    }
-  }
-  if (answer_ids.empty()) {
-    return;
-  }
-  for (auto& message : transcript) {
-    erase_answer_blocks(message, answer_tool, answer_ids);
-  }
-  std::erase_if(transcript,
-                [](const Message& message) { return message.content.empty(); });
+// The schema goes along because the model may never have seen it. Ollama, for one,
+// enforces an answer format without showing it to the model.
+[[nodiscard]] std::string correction(const std::string_view reason,
+                                     const schemacpp::Json& schema) {
+  std::string text{"That answer was rejected: "};
+  text.append(reason);
+  text.append(
+      "\n\nReply with only the corrected JSON object, without any other text or a "
+      "code fence. It must match this JSON Schema:\n");
+  text.append(schema.text);
+  return text;
 }
 
 } // namespace
@@ -187,8 +170,10 @@ TurnMachine::TurnMachine(TurnId turn_id, ModelRequest request, RetryPolicy retry
                          ToolLoopPolicy tool_policy)
     : turn_id_(turn_id), request_(std::make_shared<ModelRequest>(std::move(request))),
       retry_policy_(retry_policy), tool_policy_(tool_policy) {
-  if (request_->response_tool) {
-    answer_tool_ = request_->response_tool->name;
+  answer_format_ = request_->answer_format;
+  if (answer_format_ && !answer_format_->beside_tools && request_->tools &&
+      !request_->tools->empty()) {
+    request_->answer_format.reset();
   }
 }
 
@@ -208,6 +193,9 @@ std::optional<TextDeltaEvent> TurnMachine::on_text_delta(std::string text) {
     return std::nullopt;
   }
   phase_ = MachinePhase::streaming;
+  if (answer_format_) {
+    return std::nullopt;
+  }
   return TextDeltaEvent{.turn_id = turn_id_, .text = std::move(text)};
 }
 
@@ -217,7 +205,9 @@ void TurnMachine::on_semantic_output() noexcept {
   }
 }
 
-std::optional<MachineAction> TurnMachine::on_model_completed(ModelResponse response) {
+std::optional<MachineAction>
+TurnMachine::on_model_completed(ModelResponse response,
+                                const MachineTimePoint observed_at) {
   if (phase_ != MachinePhase::awaiting_model && phase_ != MachinePhase::streaming) {
     return std::nullopt;
   }
@@ -231,11 +221,26 @@ std::optional<MachineAction> TurnMachine::on_model_completed(ModelResponse respo
         .provider_request_id = std::move(response.provider_request_id),
     }));
   }
+  if (!add_usage(response.usage)) {
+    return fail_response(ErrorCategory::protocol,
+                         "model usage counters overflow the turn total",
+                         std::move(response.provider_request_id));
+  }
+  if (response.schema_enforcement_failed) {
+    if (!answer_format_) {
+      return fail_response(ErrorCategory::protocol,
+                           "the provider reported a schema enforcement failure in a "
+                           "turn without an answer format",
+                           std::move(response.provider_request_id));
+    }
+    // Nothing the response holds can be sent back.
+    return repeat_request(std::move(response.provider_request_id), observed_at);
+  }
   drop_empty_text_blocks(response.content);
   // Checked before anything is parsed: a call cut short is rarely valid JSON, and
   // the parse error would hide the cause.
-  if (auto cut =
-          token_limit_message(response, answer_tool_, request_->sampling.max_tokens)) {
+  if (auto cut = token_limit_message(response, answer_format_ != nullptr,
+                                     request_->sampling.max_tokens)) {
     return fail_response(ErrorCategory::resource_limit, std::move(*cut),
                          std::move(response.provider_request_id));
   }
@@ -245,29 +250,30 @@ std::optional<MachineAction> TurnMachine::on_model_completed(ModelResponse respo
     error.provider_request_id = std::move(response.provider_request_id);
     return finish_error(correlate(std::move(error)));
   }
-  if (!answer_tool_.empty()) {
-    return typed_response(std::move(response), *call_count);
-  }
-  const auto at_round_limit =
-      *call_count > 0 && tool_round_count_ >= tool_policy_.max_rounds;
-  if (at_round_limit && tool_policy_.limit_policy == ToolRoundLimitPolicy::fail) {
-    return fail_response(ErrorCategory::max_tool_rounds,
-                         "model exceeded the configured tool-round limit",
-                         std::move(response.provider_request_id));
-  }
-  if (!add_usage(response.usage)) {
-    return fail_response(ErrorCategory::protocol,
-                         "model usage counters overflow the turn total",
-                         std::move(response.provider_request_id));
-  }
-
-  if (at_round_limit) {
+  if (*call_count > 0) {
+    if (spend_round()) {
+      return begin_tool_round(std::move(response));
+    }
+    if (answer_format_) {
+      return fail_without_answer(std::move(response.provider_request_id));
+    }
+    if (tool_policy_.limit_policy == ToolRoundLimitPolicy::fail) {
+      return fail_response(ErrorCategory::max_tool_rounds,
+                           "model exceeded the configured tool-round limit",
+                           std::move(response.provider_request_id));
+    }
     return complete_at_round_limit(std::move(response));
   }
-  if (*call_count > 0) {
-    return begin_tool_round(std::move(response));
+  if (!answer_format_) {
+    return complete_turn(std::move(response));
   }
-  return complete_turn(std::move(response));
+  if (answer_deferred()) {
+    // The model has what it needs from its tools. Its reply is dropped, because a wrong
+    // sentence in it would be copied into the answer.
+    offer_answer_format();
+    return start_request(observed_at);
+  }
+  return begin_answer(std::move(response), observed_at);
 }
 
 std::optional<MachineAction> TurnMachine::on_attempt_failed(
@@ -346,18 +352,6 @@ TurnMachine::on_tool_result(ToolResultBlock result,
 
 MachineAction TurnMachine::finish_tool_round(AwaitingToolState& awaiting,
                                              const MachineTimePoint observed_at) {
-  // A rejected answer turns its round into an ordinary one. At the round limit
-  // there is no round left to spend on another attempt, and the caller asked for
-  // an answer, so the turn fails whatever the limit policy says.
-  if (awaiting.answer_candidate) {
-    if (tool_round_count_ >= tool_policy_.max_rounds) {
-      return fail_response(ErrorCategory::max_tool_rounds,
-                           "model exceeded the configured tool-round limit without a "
-                           "valid answer",
-                           std::move(awaiting.provider_request_id));
-    }
-    ++tool_round_count_;
-  }
   Message results{.role = Role::user};
   results.content.reserve(awaiting.calls.size());
   for (auto& call : awaiting.calls) {
@@ -368,42 +362,50 @@ MachineAction TurnMachine::finish_tool_round(AwaitingToolState& awaiting,
   auto& request = mutable_request();
   request.messages.push_back(std::move(awaiting.assistant));
   request.messages.push_back(std::move(results));
-  if (answer_tool_.empty() && tool_policy_.max_tool_calls &&
-      tool_call_count_ >= *tool_policy_.max_tool_calls) {
-    request.disable_tools = true;
+  if (tool_policy_.max_tool_calls && tool_call_count_ >= *tool_policy_.max_tool_calls) {
+    if (answer_deferred()) {
+      offer_answer_format();
+    } else {
+      request.disable_tools = true;
+    }
   }
   return start_request(observed_at);
 }
 
-std::optional<MachineAction> TurnMachine::on_tool_failure(Error error) {
-  if (phase_ != MachinePhase::awaiting_tool) {
-    return std::nullopt;
-  }
-  const auto* awaiting = std::get_if<AwaitingToolState>(&state_data_);
+std::optional<MachineAction>
+TurnMachine::on_answer_verdict(std::optional<std::string> rejection,
+                               const MachineTimePoint observed_at) {
+  auto* awaiting = std::get_if<AwaitingAnswerState>(&state_data_);
   if (awaiting == nullptr) {
     return std::nullopt;
   }
-  if (error.provider_request_id.empty()) {
-    error.provider_request_id = awaiting->provider_request_id;
+  auto response = std::move(awaiting->response);
+  if (rejection) {
+    return reject_answer(std::move(response), *rejection, observed_at);
   }
-  return finish_error(correlate(std::move(error)));
+  auto& messages = mutable_request().messages;
+  for (const auto index : rejected_answers_ | std::views::reverse) {
+    const auto rejected = messages.begin() + static_cast<std::ptrdiff_t>(index);
+    messages.erase(rejected, rejected + 2);
+  }
+  response.content = {TextBlock{.text = awaiting->answer.text}};
+  response.finish_reason = FinishReason::completed;
+  return complete_turn(std::move(response), {}, std::move(awaiting->answer));
 }
 
-std::optional<MachineAction>
-TurnMachine::on_answer_accepted(const std::string_view call_id) {
-  if (phase_ != MachinePhase::awaiting_tool) {
+std::optional<MachineAction> TurnMachine::on_host_failure(Error error) {
+  const std::string* provider_request_id = nullptr;
+  if (const auto* tools = std::get_if<AwaitingToolState>(&state_data_)) {
+    provider_request_id = &tools->provider_request_id;
+  } else if (const auto* answer = std::get_if<AwaitingAnswerState>(&state_data_)) {
+    provider_request_id = &answer->response.provider_request_id;
+  } else {
     return std::nullopt;
   }
-  auto* awaiting = std::get_if<AwaitingToolState>(&state_data_);
-  if (awaiting == nullptr || !awaiting->answer_candidate) {
-    return std::nullopt;
+  if (error.provider_request_id.empty()) {
+    error.provider_request_id = *provider_request_id;
   }
-  // A candidate round holds exactly one call.
-  const auto& candidate = awaiting->calls.front();
-  if (candidate.id != call_id || candidate.result) {
-    return std::nullopt;
-  }
-  return complete_with_answer(*awaiting);
+  return finish_error(correlate(std::move(error)));
 }
 
 std::optional<MachineAction> TurnMachine::cancel() {
@@ -442,39 +444,77 @@ ModelRequest& TurnMachine::mutable_request() {
   return *request_;
 }
 
-MachineAction TurnMachine::typed_response(ModelResponse response,
-                                          const std::size_t call_count) {
-  if (call_count == 0) {
-    return fail_response(ErrorCategory::protocol,
-                         "model response did not call the response tool \"" +
-                             answer_tool_ +
-                             "\"; the server may not honor the required tool choice",
-                         std::move(response.provider_request_id));
-  }
-  const auto answers =
-      std::ranges::count_if(response.content, [this](const ContentBlock& block) {
-        const auto* call = std::get_if<ToolCallBlock>(&block);
-        return call != nullptr && call->name == answer_tool_;
-      });
-  const auto answer_candidate = answers == 1 && call_count == 1;
-  // Only a lone answer can end the turn, so it is validated even at the round
-  // limit; any other response there would need a round the turn cannot spend.
-  if (!answer_candidate && tool_round_count_ >= tool_policy_.max_rounds) {
-    return fail_response(ErrorCategory::max_tool_rounds,
-                         "model exceeded the configured tool-round limit without a "
-                         "valid answer",
-                         std::move(response.provider_request_id));
-  }
-  if (!add_usage(response.usage)) {
-    return fail_response(ErrorCategory::protocol,
-                         "model usage counters overflow the turn total",
-                         std::move(response.provider_request_id));
-  }
-  return begin_tool_round(std::move(response), answer_candidate);
+bool TurnMachine::answer_deferred() const noexcept {
+  return answer_format_ && !request_->answer_format;
 }
 
-MachineAction TurnMachine::begin_tool_round(ModelResponse response,
-                                            const bool answer_candidate) {
+void TurnMachine::offer_answer_format() {
+  auto& request = mutable_request();
+  request.answer_format = answer_format_;
+  request.tools.reset();
+}
+
+MachineAction TurnMachine::repeat_request(std::string provider_request_id,
+                                          const MachineTimePoint observed_at) {
+  ++answer_attempt_count_;
+  return spend_round() ? start_request(observed_at)
+                       : fail_without_answer(std::move(provider_request_id));
+}
+
+MachineAction TurnMachine::begin_answer(ModelResponse response,
+                                        const MachineTimePoint observed_at) {
+  if (response.content.empty()) {
+    // Providers refuse a message without content, so it cannot be corrected.
+    return repeat_request(std::move(response.provider_request_id), observed_at);
+  }
+  ++answer_attempt_count_;
+  auto parsed = parse_json_object(answer_text(response), ErrorCategory::protocol,
+                                  "the reply is not one JSON object",
+                                  {.reject_duplicate_keys = true});
+  if (!parsed) {
+    return reject_answer(std::move(response), parsed.error().message, observed_at);
+  }
+  auto answer = parsed->to_json();
+  phase_ = MachinePhase::awaiting_answer;
+  state_data_.emplace<AwaitingAnswerState>(std::move(response), answer);
+  return PublishAnswer{{.turn_id = turn_id_, .answer = std::move(answer)}};
+}
+
+MachineAction TurnMachine::reject_answer(ModelResponse response,
+                                         const std::string_view reason,
+                                         const MachineTimePoint observed_at) {
+  if (!spend_round()) {
+    return fail_without_answer(std::move(response.provider_request_id));
+  }
+  Message answer{.role = Role::assistant, .content = std::move(response.content)};
+  Message request{
+      .role = Role::user,
+      .content = {TextBlock{.text = correction(reason, answer_format_->schema)}},
+  };
+  if (!reserve_exchange_bytes(saturating_payload_add(message_payload_bytes(answer),
+                                                     message_payload_bytes(request)))) {
+    return fail_response(
+        ErrorCategory::resource_limit,
+        "rejected answer exceeds the remaining Conversation byte limit",
+        std::move(response.provider_request_id));
+  }
+  auto& messages = mutable_request().messages;
+  rejected_answers_.push_back(messages.size());
+  messages.push_back(std::move(answer));
+  messages.push_back(std::move(request));
+  return start_request(observed_at);
+}
+
+// ToolRoundLimitPolicy::complete does not apply: the caller asked for an answer, and
+// there is none.
+MachineAction TurnMachine::fail_without_answer(std::string provider_request_id) {
+  return fail_response(ErrorCategory::max_tool_rounds,
+                       "model exceeded the configured tool-round limit without a "
+                       "valid answer",
+                       std::move(provider_request_id));
+}
+
+MachineAction TurnMachine::begin_tool_round(ModelResponse response) {
   Message assistant{
       .role = Role::assistant,
       .content = std::move(response.content),
@@ -484,14 +524,9 @@ MachineAction TurnMachine::begin_tool_round(ModelResponse response,
                          "tool response exceeds the remaining Conversation byte limit",
                          std::move(response.provider_request_id));
   }
-  if (!answer_candidate) {
-    ++tool_round_count_;
-  }
-  const auto round = answer_candidate ? tool_round_count_ + 1 : tool_round_count_;
 
   AwaitingToolState awaiting{
       .provider_request_id = std::move(response.provider_request_id),
-      .answer_candidate = answer_candidate,
   };
   PublishToolBatch batch{};
   const auto remaining = tool_policy_.max_exchange_bytes - exchange_payload_bytes_;
@@ -501,20 +536,15 @@ MachineAction TurnMachine::begin_tool_round(ModelResponse response,
     if (call == nullptr) {
       continue;
     }
-    const auto role = (answer_tool_.empty() || call->name != answer_tool_)
-                          ? ToolCallRole::tool
-                          : (answer_candidate ? ToolCallRole::answer
-                                              : ToolCallRole::misplaced_answer);
-    ++(role == ToolCallRole::tool ? tool_call_count_ : answer_attempt_count_);
+    ++tool_call_count_;
     dispatched_tool_ids_.push_back(call->id);
     awaiting.calls.push_back(PendingToolCall{.id = call->id});
     batch.calls.push_back(ToolCallEvent{
         .turn_id = turn_id_,
         .call = *call,
         .remaining_exchange_bytes = remaining,
-        .round = round,
+        .round = tool_round_count_,
         .index = index,
-        .role = role,
     });
     ++index;
   }
@@ -554,7 +584,8 @@ MachineAction TurnMachine::complete_at_round_limit(ModelResponse response) {
 }
 
 MachineAction TurnMachine::complete_turn(ModelResponse response,
-                                         std::vector<ToolCallBlock> unexecuted) {
+                                         std::vector<ToolCallBlock> unexecuted,
+                                         std::optional<schemacpp::Json> answer) {
   Message assistant{
       .role = Role::assistant,
       .content = std::move(response.content),
@@ -564,37 +595,6 @@ MachineAction TurnMachine::complete_turn(ModelResponse response,
                          "completion exceeds the remaining Conversation byte limit",
                          std::move(response.provider_request_id));
   }
-  return commit_transcript(std::move(assistant), response.finish_reason,
-                           std::move(response.provider_request_id),
-                           std::move(unexecuted), false);
-}
-
-// The committed message keeps the response's text and ends with the answer as a
-// text block. A tool call committed without its result would make the history
-// invalid on the next request of either dialect, and a result for it would leave
-// the transcript ending on a user message. The text block is never larger than
-// the call it replaces, which the round already reserved. Earlier rejected
-// attempts are taken out of the transcript, so committed history never names the
-// response tool.
-MachineAction TurnMachine::complete_with_answer(AwaitingToolState& awaiting) {
-  auto assistant = std::move(awaiting.assistant);
-  auto& content = assistant.content;
-  const auto call = std::ranges::find_if(content, [](const ContentBlock& block) {
-    return std::holds_alternative<ToolCallBlock>(block);
-  });
-  auto answer = std::move(std::get<ToolCallBlock>(*call).arguments.text);
-  content.erase(call);
-  content.emplace_back(TextBlock{.text = std::move(answer)});
-  strip_answer_attempts(mutable_request().messages, answer_tool_);
-  return commit_transcript(std::move(assistant), FinishReason::completed,
-                           std::move(awaiting.provider_request_id), {}, true);
-}
-
-MachineAction TurnMachine::commit_transcript(Message assistant,
-                                             const FinishReason finish_reason,
-                                             std::string provider_request_id,
-                                             std::vector<ToolCallBlock> unexecuted,
-                                             const bool answered) {
   auto& request = mutable_request();
   // Every committed message carries at least one block. A calls-only response at
   // the round limit leaves nothing to commit once its calls are dropped, so the
@@ -609,15 +609,15 @@ MachineAction TurnMachine::commit_transcript(Message assistant,
   return WorkerEvent{CompletionEvent{
       .turn_id = turn_id_,
       .transcript = std::move(transcript),
-      .finish_reason = finish_reason,
+      .finish_reason = response.finish_reason,
       .usage = usage_,
       .attempt_count = attempt_count_,
-      .provider_request_id = std::move(provider_request_id),
+      .provider_request_id = std::move(response.provider_request_id),
       .tool_round_count = tool_round_count_,
       .tool_call_count = tool_call_count_,
       .unexecuted_tool_calls = std::move(unexecuted),
-      .answered = answered,
       .answer_attempt_count = answer_attempt_count_,
+      .structured = std::move(answer),
   }};
 }
 
@@ -661,26 +661,29 @@ Result<std::size_t> TurnMachine::validate_response(ModelResponse& response) cons
     ++call_count;
   }
 
-  if (response.content.empty()) {
+  // A typed turn asks again instead.
+  if (response.content.empty() && !answer_format_) {
     return std::unexpected(Error{
         .category = ErrorCategory::protocol,
         .message = "model response contained no content",
     });
   }
 
-  // A server forcing a tool call may report a plain stop beside the call it
-  // forced, so a typed turn takes calls with a normal finish as a tool response.
-  const auto forced_tool_stop = !answer_tool_.empty() && call_count > 0 &&
-                                response.finish_reason == FinishReason::completed;
-  const auto declares_tools =
-      response.finish_reason == FinishReason::tool_use || forced_tool_stop;
-  if (declares_tools != (call_count > 0)) {
+  if ((response.finish_reason == FinishReason::tool_use) != (call_count > 0)) {
     return std::unexpected(Error{
         .category = ErrorCategory::protocol,
         .message = "tool-use finish reason and tool-call content are inconsistent",
     });
   }
   return call_count;
+}
+
+bool TurnMachine::spend_round() noexcept {
+  if (tool_round_count_ >= tool_policy_.max_rounds) {
+    return false;
+  }
+  ++tool_round_count_;
+  return true;
 }
 
 bool TurnMachine::add_usage(const Usage& usage) noexcept {
