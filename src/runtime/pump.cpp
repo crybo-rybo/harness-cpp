@@ -51,7 +51,7 @@ void append_history(ConversationState& conversation,
   auto& messages = *conversation.messages;
   messages.reserve(messages.size() + transcript.size());
   for (auto& message : transcript) {
-    conversation.payload_bytes += message_payload_bytes(message);
+    conversation.history_bytes += message_payload_bytes(message);
     messages.push_back(std::move(message));
   }
 }
@@ -240,7 +240,7 @@ void PumpState::apply_terminal(TurnRoute& route, WorkerEvent& event) {
     completion->structured = completion_answer(*completion);
     append_history(*route.conversation_, std::move(completion->transcript));
     // The machine already reserved the entire transcript against this limit.
-    assert(route.conversation_->payload_bytes <= route.max_conversation_bytes_);
+    assert(route.conversation_->history_bytes <= route.max_conversation_bytes_);
   }
   if (std::holds_alternative<CompletionEvent>(event) ||
       std::holds_alternative<ErrorEvent>(event) ||

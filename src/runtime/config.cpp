@@ -1,5 +1,6 @@
 #include "runtime/config.hpp"
 
+#include "kernel/error.hpp"
 #include "kernel/transport/transport.hpp"
 
 #include <algorithm>
@@ -116,19 +117,12 @@ struct SamplingRules {
   return {};
 }
 
-[[nodiscard]] Status validate_provider(const Config& config) {
-  auto auth = validate_auth(config);
-  if (!auth) {
-    return auth;
-  }
-  auto reasoning = validate_reasoning(config);
-  if (!reasoning) {
-    return reasoning;
-  }
-  switch (config.dialect) {
+[[nodiscard]] Status validate_sampling(const SamplingConfig& sampling,
+                                       const ProviderDialect dialect) {
+  switch (dialect) {
   case ProviderDialect::anthropic:
     return validate_sampling(
-        config.sampling,
+        sampling,
         SamplingRules{
             .max_temperature = 1.0,
             .temperature_error =
@@ -143,7 +137,7 @@ struct SamplingRules {
         });
   case ProviderDialect::openai_compatible:
     return validate_sampling(
-        config.sampling,
+        sampling,
         SamplingRules{
             .max_temperature = 2.0,
             .temperature_error =
@@ -156,6 +150,16 @@ struct SamplingRules {
         });
   }
   return invalid("the configured provider dialect is not available");
+}
+
+[[nodiscard]] Status validate_provider(const Config& config) {
+  if (auto status = validate_auth(config); !status) {
+    return status;
+  }
+  if (auto status = validate_reasoning(config); !status) {
+    return status;
+  }
+  return validate_sampling(config.sampling, config.dialect);
 }
 
 [[nodiscard]] Status validate_retry_policy(const RetryPolicy& retry) {
@@ -235,6 +239,22 @@ Status validate_config(const Config& config) {
     return status;
   }
   return validate_network_options(config);
+}
+
+Status validate_conversation(const ConversationConfig& conversation,
+                             const ProviderDialect dialect) {
+  if (conversation.model && conversation.model->empty()) {
+    return std::unexpected(make_error(ErrorCategory::invalid_argument,
+                                      "Conversation model must not be empty"));
+  }
+  if (!conversation.sampling) {
+    return {};
+  }
+  return validate_sampling(*conversation.sampling, dialect)
+      .transform_error([](const Error& error) {
+        return make_error(ErrorCategory::invalid_argument,
+                          "Conversation sampling is invalid: " + error.message);
+      });
 }
 
 } // namespace harnesscpp::detail

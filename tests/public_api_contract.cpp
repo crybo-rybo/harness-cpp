@@ -71,6 +71,11 @@ static_assert([] {
 
 static_assert(std::is_move_constructible_v<harnesscpp::Conversation>);
 static_assert(!std::is_copy_constructible_v<harnesscpp::Conversation>);
+static_assert(requires(harnesscpp::Conversation& conversation,
+                       const harnesscpp::Conversation& unchanged) {
+  { conversation.config() } -> std::same_as<harnesscpp::ConversationConfig&>;
+  { unchanged.config() } -> std::same_as<const harnesscpp::ConversationConfig&>;
+});
 // A registry is a standalone value a host builds before any Harness exists, and
 // hands to Harness::create() by move. Copying it would duplicate handlers.
 static_assert(std::is_default_constructible_v<harnesscpp::ToolRegistry>);

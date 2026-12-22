@@ -41,7 +41,8 @@ enum class ToolRoundLimitPolicy : std::uint8_t {
 
 /// Sampling parameters sent with each model request.
 ///
-/// Values are validated by Harness::create() for the selected provider dialect.
+/// Values are validated for the selected provider dialect: Config::sampling by
+/// Harness::create(), ConversationConfig::sampling by Harness::send().
 struct SamplingConfig {
   /// Optional sampling temperature.
   ///
@@ -152,11 +153,11 @@ struct Config {
   std::string base_url{};
   /// Provider credential. May be empty for an unauthenticated local server.
   std::string api_key{};
-  /// Provider-specific model identifier.
+  /// Provider-specific model identifier. A ConversationConfig can name another.
   std::string model{};
   /// Wire protocol selected for this Harness.
   ProviderDialect dialect{ProviderDialect::anthropic};
-  /// Sampling parameters.
+  /// Sampling parameters. A ConversationConfig can replace them.
   SamplingConfig sampling{};
   /// Reasoning behavior requested from the provider.
   ReasoningMode reasoning_mode{ReasoningMode::provider_default};

@@ -41,6 +41,8 @@ struct ModelRequest {
   // per-turn tool-call budget. Ignored when no tools are offered or when
   // response_tool is set.
   bool disable_tools{false};
+  // The Conversation's own as of send time, or the Harness's where it sets none.
+  std::string model{};
   SamplingConfig sampling{};
 
   [[nodiscard]] std::size_t message_count() const noexcept {

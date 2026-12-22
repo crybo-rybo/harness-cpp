@@ -266,7 +266,7 @@ using JoinedText = std::deque<std::string>;
         const auto has_tools = tools.has_value() && !tools->empty();
         const auto& sampling = request.sampling;
         const OpenAiBody body{
-            .model = config.model,
+            .model = request.model,
             .messages = std::move(messages),
             .tools = std::move(tools),
             .tool_choice = resolve_tool_choice<std::string_view>(has_tools, request,

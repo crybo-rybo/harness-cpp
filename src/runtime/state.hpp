@@ -16,9 +16,14 @@ struct ConversationState {
   // block before appending whenever an in-flight request still shares it.
   std::shared_ptr<std::vector<Message>> messages{
       std::make_shared<std::vector<Message>>()};
-  // The system prompt plus every committed message.
-  std::size_t payload_bytes{};
+  // Every committed message. The system prompt is left out because the host can
+  // change it at any time.
+  std::size_t history_bytes{};
   bool busy{false};
+
+  [[nodiscard]] std::size_t payload_bytes() const noexcept {
+    return saturating_payload_add(config.system_prompt.size(), history_bytes);
+  }
 };
 
 } // namespace harnesscpp::detail

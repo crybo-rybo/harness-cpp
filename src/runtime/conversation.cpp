@@ -1,6 +1,7 @@
 #include "runtime/state.hpp"
 
-#include <string>
+#include <cassert>
+#include <cstddef>
 #include <utility>
 #include <vector>
 
@@ -15,7 +16,6 @@ Conversation& Conversation::operator=(Conversation&&) noexcept = default;
 
 Conversation Conversation::create(ConversationConfig config) {
   auto impl = std::make_shared<Impl>();
-  impl->payload_bytes = config.system_prompt.size();
   impl->config = std::move(config);
   return Conversation{std::move(impl)};
 }
@@ -33,9 +33,14 @@ const std::vector<Message>& Conversation::messages() const noexcept {
   return impl_ == nullptr ? none : *impl_->messages;
 }
 
-const std::string& Conversation::system_prompt() const noexcept {
-  static const std::string none{};
-  return impl_ == nullptr ? none : impl_->config.system_prompt;
+ConversationConfig& Conversation::config() noexcept {
+  assert(impl_ != nullptr);
+  return impl_->config;
+}
+
+const ConversationConfig& Conversation::config() const noexcept {
+  assert(impl_ != nullptr);
+  return impl_->config;
 }
 
 bool Conversation::busy() const noexcept { return impl_ != nullptr && impl_->busy; }
