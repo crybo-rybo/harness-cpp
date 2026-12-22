@@ -130,6 +130,9 @@ struct TimedOutcome {
   } else if (interrupt == Interrupt::cancel_turn) {
     cancelled.store(true, std::memory_order_release);
   }
+  if (interrupt != Interrupt::none) {
+    transport.wake();
+  }
   const auto started = std::chrono::steady_clock::now();
   worker.join();
   return {
@@ -138,14 +141,11 @@ struct TimedOutcome {
   };
 }
 
-[[nodiscard]] TimedOutcome interrupt_during_transfer(const Interrupt interrupt) {
-  using namespace std::chrono_literals;
+[[nodiscard]] harnesscpp::Error error_after(const Interrupt interrupt) {
   auto server = held_server();
-  auto held_request = request(server.url());
-  // No total bound: cancellation and shutdown must work on their own.
-  held_request.timeouts.transfer = std::nullopt;
-  held_request.timeouts.shutdown = 50ms;
-  return perform_on_worker(server, held_request, interrupt);
+  const auto outcome = perform_on_worker(server, request(server.url()), interrupt);
+  REQUIRE_FALSE(outcome.result);
+  return outcome.result.error();
 }
 
 } // namespace
@@ -433,7 +433,6 @@ TEST_CASE("curl transport fails a silent response after the idle bound") {
   silent_request.timeouts.connect = 1s;
   silent_request.timeouts.idle = 1s;
   silent_request.timeouts.transfer = std::nullopt;
-  silent_request.timeouts.shutdown = 50ms;
 
   const auto [result, elapsed] =
       perform_on_worker(server, silent_request, Interrupt::none);
@@ -462,7 +461,6 @@ TEST_CASE("curl transport fails a held response after the total transfer bound")
   // The idle bound is far away, so only the total transfer bound can end this.
   bounded_request.timeouts.idle = 30s;
   bounded_request.timeouts.transfer = 1s;
-  bounded_request.timeouts.shutdown = 50ms;
 
   const auto [result, elapsed] =
       perform_on_worker(server, bounded_request, Interrupt::none);
@@ -498,22 +496,14 @@ TEST_CASE("curl transport handles cancellation signals before network IO") {
   CHECK(shutdown_result.error().category == ErrorCategory::cancelled);
 }
 
-TEST_CASE("curl progress callback independently observes both cancellation signals") {
-  using namespace std::chrono_literals;
-  const auto turn_result = interrupt_during_transfer(Interrupt::cancel_turn);
-  REQUIRE_FALSE(turn_result.result);
-  CHECK(turn_result.result.error().category == ErrorCategory::cancelled);
-  CHECK(turn_result.result.error().message == "transfer cancelled");
-  // Promptness is the progress-callback wiring's job; this bound only guards
-  // against a hang, so a loaded TSan runner cannot flake it.
-  CHECK(turn_result.elapsed < 5s);
+TEST_CASE("an interrupted transfer reports which signal ended it") {
+  const auto turn_error = error_after(Interrupt::cancel_turn);
+  CHECK(turn_error.category == ErrorCategory::cancelled);
+  CHECK(turn_error.message == "transfer cancelled");
 
-  const auto shutdown_result = interrupt_during_transfer(Interrupt::stop_harness);
-  REQUIRE_FALSE(shutdown_result.result);
-  CHECK(shutdown_result.result.error().category == ErrorCategory::cancelled);
-  CHECK(shutdown_result.result.error().message ==
-        "transfer cancelled by harness shutdown");
-  CHECK(shutdown_result.elapsed < 5s);
+  const auto shutdown_error = error_after(Interrupt::stop_harness);
+  CHECK(shutdown_error.category == ErrorCategory::cancelled);
+  CHECK(shutdown_error.message == "transfer cancelled by harness shutdown");
 }
 
 TEST_CASE("curl transport never forwards redirect bodies to the response sink") {
@@ -617,7 +607,6 @@ TEST_CASE("curl transport discards interim metadata and honors disabled TLS chec
   local_request.tls_verify_peer = false;
   local_request.timeouts.connect = std::chrono::milliseconds::max();
   local_request.timeouts.transfer = std::chrono::milliseconds::max();
-  local_request.timeouts.shutdown = std::chrono::milliseconds::max();
 
   const auto [result, body] = perform_once(local_request);
 

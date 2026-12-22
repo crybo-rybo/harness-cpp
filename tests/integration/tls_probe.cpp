@@ -56,7 +56,6 @@ int main(const int argc, char** argv) {
   // is inside the 6 s that tls_server_test.py gives each probe.
   config.timeouts.connect = 5s;
   config.timeouts.transfer = 5s;
-  config.timeouts.shutdown = 50ms;
 
   auto harness = harnesscpp::Harness::create(std::move(config));
   auto conversation = harnesscpp::Conversation::create();

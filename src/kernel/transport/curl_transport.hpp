@@ -52,12 +52,15 @@ public:
                                                 const std::atomic<bool>& cancelled,
                                                 BodyChunkSink& body_sink) override;
 
+  void wake() noexcept override;
+
 private:
+  // Created with the transport and never replaced, so wake() can read it from any
+  // thread. It also holds libcurl's connection cache, which is what lets a retry
+  // or a later turn skip the TCP and TLS handshake. Null if creation failed.
   // libcurl declares CURLM as void, so the handle is held as void* to keep
   // <curl/curl.h> out of this header.
-  [[nodiscard]] void* multi();
-
-  void* multi_{};
+  void* const multi_;
 };
 
 } // namespace harnesscpp::detail

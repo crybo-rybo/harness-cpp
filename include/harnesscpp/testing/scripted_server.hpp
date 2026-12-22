@@ -81,8 +81,7 @@ struct ScriptedResponse {
 ///
 /// If a client disconnects during a hold or a pause, for example because the
 /// host cancelled the turn, the server stops that response and serves the next
-/// connection. libcurl can take up to `Config::timeouts.shutdown` to see a
-/// cancelled turn, so set that bound low in tests that cancel.
+/// connection.
 ///
 /// All member functions are thread-safe. Accessors return copies.
 class ScriptedServer final {

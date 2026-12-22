@@ -18,8 +18,7 @@ namespace harnesscpp::test_support {
 
 // Port 1 is never listening, so a Harness that no test points at a server
 // fails fast instead of reaching the network. Millisecond backoffs without
-// jitter keep a scripted retry fast, and a short shutdown bound lets a
-// cancelled transfer end promptly.
+// jitter keep a scripted retry fast.
 [[nodiscard]] inline harnesscpp::Config test_config() {
   auto config = harnesscpp::Config{
       .base_url = "http://127.0.0.1:1",
@@ -30,7 +29,6 @@ namespace harnesscpp::test_support {
   config.retry.initial_backoff = std::chrono::milliseconds{1};
   config.retry.max_backoff = std::chrono::milliseconds{5};
   config.retry.jitter_ratio = 0.0;
-  config.timeouts.shutdown = std::chrono::milliseconds{25};
   return config;
 }
 

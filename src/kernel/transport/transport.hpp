@@ -43,9 +43,16 @@ class Transport {
 public:
   virtual ~Transport() = default;
 
+  // Blocks until the transfer ends. Raising `shutdown` or `cancelled` ends it at
+  // once if wake() is called afterwards; without that, a silent server delays it.
   [[nodiscard]] virtual Result<TransportResult>
   perform(const TransportRequest& request, std::stop_token shutdown,
           const std::atomic<bool>& cancelled, BodyChunkSink& body_sink) = 0;
+
+  // Ends the current wait for the network, or the next one if none is in progress,
+  // so a change made before this call is always noticed. The only member that any
+  // thread may call at any time.
+  virtual void wake() noexcept = 0;
 };
 
 namespace transport_policy {

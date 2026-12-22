@@ -8,7 +8,6 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -27,6 +26,11 @@ namespace {
 
 constexpr auto minimum_curl_version = CURL_VERSION_BITS(7, 84, 0);
 constexpr std::size_t maximum_request_id_bytes = 256;
+
+// curl_multi_poll cannot be told to wait forever, but nothing depends on this value:
+// wake() ends the wait, and libcurl shortens it to its own next timer, which the
+// connect and idle bounds always keep armed.
+constexpr int poll_ceiling_ms = 60'000;
 
 struct EasyDeleter {
   void operator()(CURL* easy) const noexcept { curl_easy_cleanup(easy); }
@@ -287,8 +291,8 @@ std::size_t body_callback(char* data, const std::size_t size, const std::size_t 
                           "response body processing failed", accept_body);
 }
 
-// Records why the transfer is being abandoned so the eventual
-// CURLE_ABORTED_BY_CALLBACK can be reported as the right kind of cancellation.
+// Records why the transfer is being abandoned, so that finish_transfer reports the
+// right kind of cancellation.
 [[nodiscard]] bool cancellation_requested(TransferContext& context) noexcept {
   if (context.shutdown.stop_requested()) {
     context.abort_cause = curl_error::AbortCause::harness_shutdown;
@@ -299,11 +303,6 @@ std::size_t body_callback(char* data, const std::size_t size, const std::size_t 
     return true;
   }
   return false;
-}
-
-int progress_callback(void* userdata, curl_off_t, curl_off_t, curl_off_t,
-                      curl_off_t) noexcept {
-  return cancellation_requested(*static_cast<TransferContext*>(userdata)) ? 1 : 0;
 }
 
 [[nodiscard]] Result<HeaderList> build_headers(const std::vector<HttpHeader>& headers) {
@@ -326,13 +325,12 @@ int progress_callback(void* userdata, curl_off_t, curl_off_t, curl_off_t,
   return list;
 }
 
-// A millisecond count clamped to what libcurl's `long` or `int` parameter holds.
-template <std::integral Target>
-[[nodiscard]] Target
+// A millisecond count clamped to what libcurl's `long` parameter holds.
+[[nodiscard]] long
 saturated_milliseconds(const std::chrono::milliseconds value) noexcept {
   using Rep = std::chrono::milliseconds::rep;
-  return static_cast<Target>(std::min<Rep>(
-      value.count(), static_cast<Rep>(std::numeric_limits<Target>::max())));
+  return static_cast<long>(
+      std::min<Rep>(value.count(), static_cast<Rep>(std::numeric_limits<long>::max())));
 }
 
 // Curl expresses the low-speed (idle) bound in whole seconds, so a sub-second
@@ -366,11 +364,7 @@ idle_timeout_seconds(const std::chrono::milliseconds value) noexcept {
   set_opt(CURLOPT_WRITEDATA, &context);
   set_opt(CURLOPT_HEADERFUNCTION, header_callback);
   set_opt(CURLOPT_HEADERDATA, &context);
-  set_opt(CURLOPT_XFERINFOFUNCTION, progress_callback);
-  set_opt(CURLOPT_XFERINFODATA, &context);
-  set_opt(CURLOPT_NOPROGRESS, 0L);
-  set_opt(CURLOPT_CONNECTTIMEOUT_MS,
-          saturated_milliseconds<long>(request.timeouts.connect));
+  set_opt(CURLOPT_CONNECTTIMEOUT_MS, saturated_milliseconds(request.timeouts.connect));
   set_opt(CURLOPT_LOW_SPEED_LIMIT, 1L);
   set_opt(CURLOPT_LOW_SPEED_TIME, idle_timeout_seconds(request.timeouts.idle));
   set_opt(CURLOPT_SSL_VERIFYPEER, request.tls_verify_peer ? 1L : 0L);
@@ -378,8 +372,7 @@ idle_timeout_seconds(const std::chrono::milliseconds value) noexcept {
   // Leaving CURLOPT_TIMEOUT_MS unset keeps curl's default of no total bound,
   // which is what an unset transfer timeout means.
   if (request.timeouts.transfer) {
-    set_opt(CURLOPT_TIMEOUT_MS,
-            saturated_milliseconds<long>(*request.timeouts.transfer));
+    set_opt(CURLOPT_TIMEOUT_MS, saturated_milliseconds(*request.timeouts.transfer));
   }
   // Same pattern for the optional network options: an empty value leaves
   // libcurl's default trust store and its proxy environment handling alone.
@@ -413,9 +406,7 @@ idle_timeout_seconds(const std::chrono::milliseconds value) noexcept {
   return {};
 }
 
-[[nodiscard]] Result<CURLcode>
-drive_transfer(CURLM* multi, TransferContext& context,
-               const std::chrono::milliseconds shutdown_bound) {
+[[nodiscard]] Result<CURLcode> drive_transfer(CURLM* multi, TransferContext& context) {
   int running = 0;
   while (true) {
     if (cancellation_requested(context)) {
@@ -429,8 +420,7 @@ drive_transfer(CURLM* multi, TransferContext& context,
       break;
     }
     int ready = 0;
-    if (curl_multi_poll(multi, nullptr, 0, saturated_milliseconds<int>(shutdown_bound),
-                        &ready) != CURLM_OK) {
+    if (curl_multi_poll(multi, nullptr, 0, poll_ceiling_ms, &ready) != CURLM_OK) {
       return std::unexpected(
           make_error(ErrorCategory::network, "libcurl transfer wait failed", true));
     }
@@ -511,7 +501,7 @@ std::optional<std::size_t> parse_size(const std::string_view value) noexcept {
 
 Status validate_timeouts(const TransportTimeouts& timeouts) {
   constexpr auto zero = std::chrono::milliseconds::zero();
-  if (timeouts.connect <= zero || timeouts.idle <= zero || timeouts.shutdown <= zero ||
+  if (timeouts.connect <= zero || timeouts.idle <= zero ||
       (timeouts.transfer && *timeouts.transfer <= zero)) {
     return std::unexpected(make_error(
         ErrorCategory::invalid_config,
@@ -712,7 +702,8 @@ Status curl_global_status() {
   return state.status;
 }
 
-CurlTransport::CurlTransport() = default;
+CurlTransport::CurlTransport()
+    : multi_(curl_global_status() ? curl_multi_init() : nullptr) {}
 
 CurlTransport::~CurlTransport() {
   if (multi_ != nullptr) {
@@ -720,26 +711,25 @@ CurlTransport::~CurlTransport() {
   }
 }
 
-// The first call initializes libcurl's process-wide state, so a failure is
-// observable here before any transfer; the result is cached process-wide.
-Status CurlTransport::status() const { return curl_global_status(); }
-
-// Creates the multi handle once and keeps it for the transport's lifetime,
-// because it holds libcurl's connection cache: reusing it is what lets a retry
-// or a later turn skip the TCP and TLS handshake. Null on failure.
-CURLM* CurlTransport::multi() {
-  if (multi_ == nullptr) {
-    multi_ = curl_multi_init();
+// Reports a failed construction before any transfer is attempted.
+Status CurlTransport::status() const {
+  if (auto status = curl_global_status(); !status) {
+    return status;
   }
-  return multi_;
+  if (multi_ == nullptr) {
+    return std::unexpected(
+        make_error(ErrorCategory::network, "libcurl multi handle creation failed"));
+  }
+  return {};
 }
+
+void CurlTransport::wake() noexcept { static_cast<void>(curl_multi_wakeup(multi_)); }
 
 Result<TransportResult> CurlTransport::perform(const TransportRequest& request,
                                                const std::stop_token shutdown,
                                                const std::atomic<bool>& cancelled,
                                                BodyChunkSink& body_sink) {
-  if (auto status = validate_execution(curl_global_status(), shutdown, cancelled);
-      !status) {
+  if (auto status = validate_execution(this->status(), shutdown, cancelled); !status) {
     return std::unexpected(std::move(status.error()));
   }
   if (auto status = transport_policy::validate_request(request, body_sink); !status) {
@@ -765,13 +755,12 @@ Result<TransportResult> CurlTransport::perform(const TransportRequest& request,
       !status) {
     return std::unexpected(std::move(status.error()));
   }
-  auto* multi = this->multi();
-  if (multi == nullptr || curl_multi_add_handle(multi, easy.get()) != CURLM_OK) {
+  if (curl_multi_add_handle(multi_, easy.get()) != CURLM_OK) {
     return std::unexpected(
         make_error(ErrorCategory::network, "libcurl transfer setup failed", true));
   }
-  const MultiDetach detach{.multi = multi, .easy = easy.get()};
-  auto code = drive_transfer(multi, context, request.timeouts.shutdown);
+  const MultiDetach detach{.multi = multi_, .easy = easy.get()};
+  auto code = drive_transfer(multi_, context);
   if (!code) {
     code.error().provider_request_id = context.provider_request_id;
     return std::unexpected(std::move(code.error()));
