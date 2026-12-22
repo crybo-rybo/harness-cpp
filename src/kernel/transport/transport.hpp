@@ -1,6 +1,5 @@
 #pragma once
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -8,7 +7,6 @@
 #include <harnesscpp/error.hpp>
 #include <optional>
 #include <schemacpp/json.hpp>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,22 +38,6 @@ struct TransportResult {
 // Not std::move_only_function: on macOS clang-tidy reads the kernel against libc++,
 // which does not have it.
 using BodyChunkSink = std::function<Status(std::string_view)>;
-
-class Transport {
-public:
-  virtual ~Transport() = default;
-
-  // Blocks until the transfer ends. Raising `shutdown` or `cancelled` ends it at
-  // once if wake() is called afterwards; without that, a silent server delays it.
-  [[nodiscard]] virtual Result<TransportResult>
-  perform(const TransportRequest& request, std::stop_token shutdown,
-          const std::atomic<bool>& cancelled, BodyChunkSink& body_sink) = 0;
-
-  // Ends the current wait for the network, or the next one if none is in progress,
-  // so a change made before this call is always noticed. The only member that any
-  // thread may call at any time.
-  virtual void wake() noexcept = 0;
-};
 
 namespace transport_policy {
 

@@ -71,6 +71,9 @@ public:
               ToolLoopPolicy tool_policy);
 
   [[nodiscard]] std::optional<MachineAction> begin(MachineTimePoint observed_at);
+  // The issued request goes out now. It may have waited for a free slot, and that wait
+  // does not use up the retry window.
+  void on_attempt_started(MachineTimePoint observed_at) noexcept;
   // Nothing for a typed turn, whose text is a candidate answer or a reply that will be
   // thrown away.
   [[nodiscard]] std::optional<TextDeltaEvent> on_text_delta(std::string text);
@@ -185,7 +188,8 @@ private:
   ToolLoopPolicy tool_policy_{};
   MachinePhase phase_{MachinePhase::queued};
   StateData state_data_{};
-  // When the current model request's retry window closes; set by start_request.
+  // When the current model request's retry window closes. It opens when the request is
+  // issued, and again when its first attempt goes out.
   MachineTimePoint retry_window_end_{};
   std::uint32_t attempt_count_{};
   std::uint32_t request_attempt_count_{};

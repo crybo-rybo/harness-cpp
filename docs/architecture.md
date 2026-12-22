@@ -2,9 +2,9 @@
 
 A **turn** starts with one user message. It can span multiple HTTP requests
 while the model gathers information or calls tools. A **conversation** owns
-the system prompt and committed messages. One harness can serve multiple
-conversations, with at most one pending turn per conversation. Each can use its own
-model, sampling and tools.
+the system prompt and committed messages. One harness serves many
+conversations side by side, with at most one pending turn per conversation. Each
+can use its own model, sampling and tools.
 
 ```mermaid
 sequenceDiagram
@@ -56,10 +56,25 @@ A slow tool blocks the thread calling `update()`. A time budget limits how
 much work to start in a frame. It cannot interrupt a handler. Keep captured
 objects alive through the last callback or until the harness is destroyed.
 
+The network worker is one thread for all turns of a harness. It waits in one
+place, for whichever comes first: network data, a command from your thread or the
+next retry. So no request waits for another turn's server, retry or tools. Only
+callbacks can: a tool handler that runs on your thread delays them for all turns.
+
+- `Config::limits.max_concurrent_requests` caps the requests in flight, 4 by
+  default. Further requests wait and go out in the order in which they were ready.
+  A turn that waits for a retry or for a tool takes no place.
+- The callbacks of one turn arrive in order, and its outcome is the last one.
+- Between turns there is no order. A turn sent later can finish first, and the
+  text of several turns can arrive interleaved.
+- `update()` delivers in the order of arrival. Text of one turn that waits for
+  delivery is joined into one callback, so a turn that streams a lot does not
+  crowd out the others, even if `max_callbacks` is small.
+
 | Action on a [Turn](../include/harnesscpp/turn.hpp) | Effect |
 |---|---|
 | Drop the handle | The turn and its callbacks continue. |
-| `cancel()` | Abandon the request in flight without waiting for the server. Continue pumping to observe the outcome. |
+| `cancel()` | End the turn at once, whether it waits for its place, the server, a retry or a tool. Continue pumping to observe the outcome. |
 | `disconnect()` | Stop callbacks. Tool execution and history updates can continue. |
 | Destroy the harness | Cancel outstanding work, discard pending callbacks and join the worker. This does not wait for the server either. |
 

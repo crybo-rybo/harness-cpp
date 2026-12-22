@@ -44,13 +44,11 @@ consult_admission(ToolAdmissionCallback& hook, const ToolRequest& request) noexc
 
 } // namespace
 
-TurnRoute::TurnRoute(const TurnId turn_id, std::shared_ptr<std::atomic<bool>> cancelled,
-                     std::weak_ptr<CommandQueue> commands,
+TurnRoute::TurnRoute(const TurnId turn_id, std::weak_ptr<CommandQueue> commands,
                      std::shared_ptr<ConversationState> conversation,
                      TurnRouteOptions options)
-    : turn_id_(turn_id), cancelled_(std::move(cancelled)),
-      commands_(std::move(commands)), conversation_(std::move(conversation)),
-      tools_(std::move(options.tools)),
+    : turn_id_(turn_id), commands_(std::move(commands)),
+      conversation_(std::move(conversation)), tools_(std::move(options.tools)),
       max_tool_result_bytes_(options.max_tool_result_bytes),
       max_conversation_bytes_(options.max_conversation_bytes),
       max_tool_calls_(options.max_tool_calls), callbacks_(std::move(options.callbacks)),
@@ -59,16 +57,12 @@ TurnRoute::TurnRoute(const TurnId turn_id, std::shared_ptr<std::atomic<bool>> ca
 TurnId TurnRoute::id() const noexcept { return turn_id_; }
 
 bool TurnRoute::cancel() noexcept {
-  if (terminal_) {
+  if (terminal_ || cancelled_) {
     return false;
   }
-  const auto changed = !cancelled_->exchange(true, std::memory_order_relaxed);
-  if (changed) {
-    if (const auto commands = commands_.lock()) {
-      commands->push(CancelTurnCommand{.turn_id = turn_id_});
-    }
-  }
-  return changed;
+  cancelled_ = true;
+  post(CancelTurnCommand{.turn_id = turn_id_});
+  return true;
 }
 
 // Dropping the callbacks is the whole operation: the pump then releases text
@@ -226,7 +220,7 @@ std::optional<Result<ToolResultBlock>> TurnRoute::admit(const ToolCallEvent& eve
 std::optional<Result<ToolResultBlock>>
 TurnRoute::produce(const ToolCallEvent& event, std::optional<Error>& handler_error) {
   auto refusal = admit(event);
-  if (cancelled_->load(std::memory_order_acquire)) {
+  if (cancelled_) {
     return std::nullopt;
   }
   if (refusal) {
@@ -246,7 +240,7 @@ TurnRoute::produce(const ToolCallEvent& event, std::optional<Error>& handler_err
 void TurnRoute::dispatch(ToolCallEvent& event) {
   // has_callback() refuses tool events once the route retired its snapshot.
   assert(tools_ != nullptr);
-  if (cancelled_->load(std::memory_order_acquire)) {
+  if (cancelled_) {
     return;
   }
   remaining_exchange_bytes_ =
@@ -258,7 +252,7 @@ void TurnRoute::dispatch(ToolCallEvent& event) {
   }
   auto result = std::move(*produced);
   charge_result(result);
-  if (cancelled_->load(std::memory_order_acquire)) {
+  if (cancelled_) {
     return;
   }
   auto observed = observation(event, result, std::move(handler_error));
@@ -279,11 +273,11 @@ void TurnRoute::dispatch(ToolCallEvent& event) {
 // The validator runs under the same invocation guard and cancellation rules as a tool
 // handler. It is no tool: the per-turn call limit and the tool hooks do not see it.
 void TurnRoute::settle_answer(const AnswerEvent& event) {
-  if (cancelled_->load(std::memory_order_acquire)) {
+  if (cancelled_) {
     return;
   }
   auto rejection = check_answer(event.answer);
-  if (cancelled_->load(std::memory_order_acquire)) {
+  if (cancelled_) {
     return;
   }
   post(AnswerVerdictCommand{.turn_id = turn_id_, .rejection = std::move(rejection)});

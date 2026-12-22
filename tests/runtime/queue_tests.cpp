@@ -3,17 +3,13 @@
 #include "runtime/worker_messages.hpp"
 
 #include <catch2/catch_test_macros.hpp>
-#include <chrono>
 #include <cstddef>
 #include <limits>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
-
-using namespace std::chrono_literals;
 
 TEST_CASE("payload byte accounting saturates instead of wrapping") {
   constexpr auto maximum = std::numeric_limits<std::size_t>::max();
@@ -81,17 +77,26 @@ TEST_CASE("payload accounting reports the turn and bytes of every event kind") {
   CHECK(harnesscpp::detail::event_payload_bytes(cancelled) == 0);
 }
 
-TEST_CASE("event queue coalescing handles non-adjacent and cross-turn events") {
+TEST_CASE("event queue joins a delta to its turn's newest event only") {
+  using harnesscpp::detail::ErrorEvent;
+  using harnesscpp::detail::TextDeltaEvent;
   harnesscpp::detail::EventQueue queue;
   const auto first = harnesscpp::TurnId{.value = 203};
   const auto second = harnesscpp::TurnId{.value = 204};
-  REQUIRE(queue.push(
-      harnesscpp::detail::ErrorEvent{.turn_id = first, .error = {.message = "e"}}, 16));
-  REQUIRE(queue.push(harnesscpp::detail::TextDeltaEvent{.turn_id = first, .text = "a"},
-                     16));
-  REQUIRE(queue.push(harnesscpp::detail::TextDeltaEvent{.turn_id = second, .text = "b"},
-                     16));
-  CHECK(queue.size() == 3);
+  REQUIRE(queue.push(TextDeltaEvent{.turn_id = first, .text = "a"}, 16));
+  REQUIRE(queue.push(TextDeltaEvent{.turn_id = second, .text = "b"}, 16));
+  // The other turn's delta in between does not keep the text apart.
+  REQUIRE(queue.push(TextDeltaEvent{.turn_id = first, .text = "c"}, 16));
+  CHECK(queue.size() == 2);
+  REQUIRE(queue.push(ErrorEvent{.turn_id = first, .error = {.message = "e"}}, 16));
+  // Text never moves ahead of its own turn's newer event.
+  REQUIRE(queue.push(TextDeltaEvent{.turn_id = first, .text = "d"}, 16));
+  CHECK(queue.size() == 4);
+
+  const auto joined = queue.try_pop();
+  REQUIRE(joined);
+  CHECK(std::get<TextDeltaEvent>(*joined).turn_id == first);
+  CHECK(std::get<TextDeltaEvent>(*joined).text == "ac");
 }
 
 TEST_CASE("event queue admits or rejects a ToolCallEvent batch atomically") {
@@ -205,19 +210,4 @@ TEST_CASE("event queue release retains and then clears remaining accounting") {
                                                         .text = std::string(16, 'x')},
                      16));
   queue.release(harnesscpp::TurnId{.value = 999}, 1);
-}
-
-TEST_CASE("blocking queue exposes timeout and size behavior") {
-  harnesscpp::detail::CommandQueue queue;
-  std::stop_source stopped;
-  CHECK(queue.size() == 0);
-  CHECK_FALSE(
-      queue.wait_pop_until(stopped.get_token(), std::chrono::steady_clock::now()));
-  queue.push(harnesscpp::detail::CancelTurnCommand{.turn_id = {.value = 210}});
-  CHECK(queue.size() == 1);
-  const auto command =
-      queue.wait_pop_until(stopped.get_token(), std::chrono::steady_clock::now() + 1s);
-  REQUIRE(command);
-  CHECK(std::get<harnesscpp::detail::CancelTurnCommand>(*command).turn_id.value == 210);
-  CHECK(queue.size() == 0);
 }

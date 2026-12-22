@@ -21,9 +21,9 @@ namespace {
 }
 
 [[nodiscard]] bool positive_limits(const ResourceLimits& limits) noexcept {
-  return limits.max_pending_turns > 0 && limits.max_sse_event_bytes > 0 &&
-         limits.max_response_bytes > 0 && limits.max_tool_arguments_bytes > 0 &&
-         limits.max_tool_result_bytes > 0 &&
+  return limits.max_pending_turns > 0 && limits.max_concurrent_requests > 0 &&
+         limits.max_sse_event_bytes > 0 && limits.max_response_bytes > 0 &&
+         limits.max_tool_arguments_bytes > 0 && limits.max_tool_result_bytes > 0 &&
          limits.max_queued_event_bytes_per_turn > 0 &&
          limits.max_conversation_bytes > 0;
 }

@@ -1,5 +1,6 @@
 #include "runtime/worker.hpp"
 
+#include "kernel/error.hpp"
 #include "kernel/retry.hpp"
 #include "kernel/sse.hpp"
 #include "runtime/config.hpp"
@@ -19,17 +20,6 @@
 
 namespace harnesscpp::detail {
 namespace {
-
-[[nodiscard]] Error worker_error(const ErrorCategory category, std::string message,
-                                 const TurnId turn_id,
-                                 const std::uint32_t attempt = 0) {
-  return Error{
-      .category = category,
-      .attempt = attempt,
-      .message = std::move(message),
-      .turn_id = turn_id,
-  };
-}
 
 [[nodiscard]] WorkerEvent bound_terminal_event(WorkerEvent event) {
   if (event_payload_bytes(event) <= terminal_event_reserve) {
@@ -136,7 +126,7 @@ void redact_error(Error& error, const std::string_view key) {
 } // namespace
 
 WorkerActor::WorkerActor(Config config, std::shared_ptr<const ProviderAdapter> provider,
-                         std::shared_ptr<Transport> transport,
+                         std::shared_ptr<CurlTransport> transport,
                          std::shared_ptr<CommandQueue> commands,
                          std::shared_ptr<EventQueue> events,
                          const std::uint64_t retry_jitter_seed)
@@ -144,74 +134,50 @@ WorkerActor::WorkerActor(Config config, std::shared_ptr<const ProviderAdapter> p
       transport_(std::move(transport)), commands_(std::move(commands)),
       events_(std::move(events)), retry_jitter_seed_(retry_jitter_seed) {}
 
-struct WorkerActor::AttemptState {
-  explicit AttemptState(const ResourceLimits& limits)
-      : parser(limits.max_sse_event_bytes),
-        decode{.max_tool_arguments_bytes = limits.max_tool_arguments_bytes} {}
-
-  SseParser parser;
-  ProviderDecodeState decode{};
-  std::optional<ModelResponse> completed{};
-  // Both sinks live for the whole attempt and are cleared, never reallocated,
-  // per chunk and per event, so the streaming path allocates once instead of
-  // once per received event.
-  std::vector<SseEvent> sse_events{};
-  std::vector<ProviderEvent> provider_events{};
-};
-
 void WorkerActor::run(const std::stop_token& stopped) noexcept {
-  // A wait on the command queue sees a stop request by itself; one on the network
-  // has to be woken.
   const std::stop_callback wake_transport{stopped, [this] { transport_->wake(); }};
   while (!stopped.stop_requested()) {
-    if (pending_.empty()) {
-      auto command = commands_->wait_pop(stopped);
-      if (!command) {
-        return;
-      }
-      accept_command(std::move(*command));
-    }
     while (auto command = commands_->try_pop()) {
       accept_command(std::move(*command));
     }
-    if (pending_.empty()) {
-      continue;
+    wake_due_retries();
+    start_waiting_requests();
+    for (auto& [turn_id, result] : transport_->poll(next_retry())) {
+      step(turn_id, [this, &result](ActiveTurn& turn) {
+        return finish_attempt(turn, std::move(result));
+      });
     }
-    auto command = std::move(pending_.front());
-    pending_.pop_front();
-    const auto turn_id = command.turn_id;
-    try {
-      process_turn(std::move(command), stopped);
-    } catch (...) {
-      publish_unhandled_failure(turn_id);
-    }
+  }
+  // The transport outlives this actor, and its transfers write to these turns.
+  for (const auto& [turn_id, turn] : turns_) {
+    transport_->cancel(turn_id);
   }
 }
 
 void WorkerActor::accept_command(WorkerCommand command) {
   if (auto* send = std::get_if<SendTurnCommand>(&command)) {
-    pending_.push_back(std::move(*send));
-    return;
-  }
-  if (std::holds_alternative<ToolResultCommand>(command) ||
-      std::holds_alternative<AnswerVerdictCommand>(command)) {
-    // A tool result or answer verdict is meaningful only while its turn owns
-    // the serialized worker slot. One arriving after terminal cancellation is
-    // stale.
-    return;
-  }
-  const auto turn_id = std::get<CancelTurnCommand>(command).turn_id;
-  const auto found = std::ranges::find(pending_, turn_id, &SendTurnCommand::turn_id);
-  if (found != pending_.end()) {
-    pending_.erase(found);
-    publish_terminal_event(CancelledEvent{.turn_id = turn_id});
+    begin_turn(std::move(*send));
+  } else if (const auto* cancel = std::get_if<CancelTurnCommand>(&command)) {
+    step(cancel->turn_id, [](ActiveTurn& turn) { return turn.machine.cancel(); });
+  } else if (auto* tool = std::get_if<ToolResultCommand>(&command)) {
+    step(tool->turn_id, [tool](ActiveTurn& turn) {
+      return tool->result
+                 ? turn.machine.on_tool_result(std::move(*tool->result),
+                                               std::chrono::steady_clock::now())
+                 : turn.machine.on_host_failure(std::move(tool->result.error()));
+    });
+  } else if (auto* verdict = std::get_if<AnswerVerdictCommand>(&command)) {
+    step(verdict->turn_id, [verdict](ActiveTurn& turn) {
+      return turn.machine.on_answer_verdict(std::move(verdict->rejection),
+                                            std::chrono::steady_clock::now());
+    });
   }
 }
 
-void WorkerActor::process_turn(SendTurnCommand&& command,
-                               const std::stop_token& stopped) {
+void WorkerActor::begin_turn(SendTurnCommand command) {
+  const auto turn_id = command.turn_id;
   TurnMachine machine{
-      command.turn_id,
+      turn_id,
       std::move(command.request),
       config_.retry,
       ToolLoopPolicy{
@@ -222,236 +188,224 @@ void WorkerActor::process_turn(SendTurnCommand&& command,
           .limit_policy = config_.tool_round_limit,
       },
   };
-  auto action = command.cancelled->load(std::memory_order_acquire)
-                    ? machine.cancel()
-                    : machine.begin(std::chrono::steady_clock::now());
+  turns_.emplace(turn_id, ActiveTurn{.id = turn_id, .machine = std::move(machine)});
+  step(turn_id, [](ActiveTurn& turn) {
+    return turn.machine.begin(std::chrono::steady_clock::now());
+  });
+}
 
-  while (!stopped.stop_requested()) {
-    if (!action) {
-      if (machine.phase() == MachinePhase::awaiting_tool ||
-          machine.phase() == MachinePhase::awaiting_answer) {
-        action = wait_for_host(machine, command, stopped);
-        continue;
-      }
-      assert(machine.phase() == MachinePhase::terminal);
-      if (machine.phase() != MachinePhase::terminal) {
-        publish_unhandled_failure(command.turn_id);
-      }
-      return;
-    }
-    if (auto* issue = std::get_if<IssueModelRequest>(&*action)) {
-      action =
-          command.cancelled->load(std::memory_order_acquire)
-              ? machine.cancel()
-              : perform_attempt(machine, std::move(*issue), command.cancelled, stopped);
-    } else if (const auto* wake = std::get_if<ScheduleRetryWake>(&*action)) {
-      action = wait_for_retry(machine, *wake, command.cancelled, stopped);
-    } else if (auto* batch = std::get_if<PublishToolBatch>(&*action)) {
-      if (events_->push_batch(std::move(batch->calls), streamed_event_limit())) {
-        action.reset();
-      } else {
-        action = machine.on_host_failure(worker_error(
-            ErrorCategory::resource_limit,
-            "tool-call batch exceeds the configured queue limit", command.turn_id));
-      }
-    } else if (auto* answer = std::get_if<PublishAnswer>(&*action)) {
-      if (events_->push(std::move(answer->candidate), streamed_event_limit())) {
-        action.reset();
-      } else {
-        action = machine.on_host_failure(worker_error(
-            ErrorCategory::resource_limit,
-            "the answer exceeds the configured queue limit", command.turn_id));
-      }
-    } else {
-      publish_terminal_event(std::move(std::get<WorkerEvent>(*action)));
-      return;
+void WorkerActor::wake_due_retries() {
+  const auto now = std::chrono::steady_clock::now();
+  for (auto next = turns_.begin(); next != turns_.end();) {
+    // Moves on first, because a step can end its turn.
+    const auto& [turn_id, turn] = *next++;
+    if (turn.retry_at && *turn.retry_at <= now) {
+      step(turn_id, [now](ActiveTurn& due) {
+        due.retry_at.reset();
+        return due.machine.on_retry_wake(now);
+      });
     }
   }
 }
 
-// Records a failed attempt on the machine: fills in the turn and attempt numbers, and
-// draws this attempt's retry jitter.
-std::optional<MachineAction>
-WorkerActor::failed_attempt(TurnMachine& machine, Error error, const TurnId turn_id) {
-  const auto attempt = machine.attempt_count();
-  const auto retry_after = error.retry_after;
-  if (!error.turn_id) {
+void WorkerActor::start_waiting_requests() {
+  while (!waiting_.empty() &&
+         transport_->in_flight() < config_.limits.max_concurrent_requests) {
+    auto issue = std::move(waiting_.front());
+    waiting_.pop_front();
+    step(issue.turn_id, [this, &issue](ActiveTurn& turn) {
+      return start_attempt(turn, std::move(issue));
+    });
+  }
+}
+
+MachineTimePoint WorkerActor::next_retry() const noexcept {
+  auto next = MachineTimePoint::max();
+  for (const auto& [turn_id, turn] : turns_) {
+    next = std::min(next, turn.retry_at.value_or(next));
+  }
+  return next;
+}
+
+template <typename Input>
+void WorkerActor::step(const TurnId turn_id, const Input& input) {
+  const auto found = turns_.find(turn_id);
+  if (found == turns_.end()) {
+    return;
+  }
+  try {
+    act(found->second, input(found->second));
+  } catch (...) {
+    // Reporting can throw again only when memory runs out, and then run() terminates.
+    auto error = make_error(ErrorCategory::invalid_state,
+                            "worker could not process the accepted turn");
     error.turn_id = turn_id;
+    end_turn(turn_id, ErrorEvent{.turn_id = turn_id, .error = std::move(error)});
   }
-  if (error.attempt == 0) {
-    error.attempt = attempt;
+}
+
+// Without an action the turn waits for its transfer or for the host.
+void WorkerActor::act(ActiveTurn& turn, std::optional<MachineAction> action) {
+  while (action) {
+    if (auto* issue = std::get_if<IssueModelRequest>(&*action)) {
+      waiting_.push_back(std::move(*issue));
+      return;
+    }
+    if (const auto* wake = std::get_if<ScheduleRetryWake>(&*action)) {
+      turn.retry_at = wake->deadline;
+      return;
+    }
+    if (auto* terminal = std::get_if<WorkerEvent>(&*action)) {
+      end_turn(turn.id, std::move(*terminal));
+      return;
+    }
+    if (auto* batch = std::get_if<PublishToolBatch>(&*action)) {
+      if (events_->push_batch(std::move(batch->calls), streamed_event_limit())) {
+        return;
+      }
+      action = turn.machine.on_host_failure(
+          make_error(ErrorCategory::resource_limit,
+                     "tool-call batch exceeds the configured queue limit"));
+    } else {
+      auto& answer = std::get<PublishAnswer>(*action);
+      if (events_->push(std::move(answer.candidate), streamed_event_limit())) {
+        return;
+      }
+      action = turn.machine.on_host_failure(
+          make_error(ErrorCategory::resource_limit,
+                     "the answer exceeds the configured queue limit"));
+    }
   }
-  return machine.on_attempt_failed(
-      std::move(error), std::chrono::steady_clock::now(), retry_after,
-      retry_jitter_sample(retry_jitter_seed_, turn_id, attempt));
+}
+
+// Frees everything the turn holds before the host hears that it is over.
+void WorkerActor::end_turn(const TurnId turn_id, WorkerEvent terminal) {
+  transport_->cancel(turn_id);
+  std::erase_if(waiting_, [turn_id](const IssueModelRequest& issue) {
+    return issue.turn_id == turn_id;
+  });
+  turns_.erase(turn_id);
+  publish_terminal_event(std::move(terminal));
 }
 
 // Takes the issued command by value because it holds the only request snapshot
 // outside the machine. Everything after encoding reads the TransportRequest, so
 // the snapshot is dropped at once: the machine is then its sole owner and a
 // completion moves the transcript out instead of copying it.
-std::optional<MachineAction>
-WorkerActor::perform_attempt(TurnMachine& machine, IssueModelRequest issue,
-                             const std::shared_ptr<std::atomic<bool>>& cancelled,
-                             const std::stop_token& stopped) {
+std::optional<MachineAction> WorkerActor::start_attempt(ActiveTurn& turn,
+                                                        IssueModelRequest issue) {
+  turn.machine.on_attempt_started(std::chrono::steady_clock::now());
   auto request = provider_->make_request(config_, *issue.request);
   issue.request.reset();
   if (!request) {
-    return failed_attempt(machine, std::move(request.error()), issue.turn_id);
+    return fail_attempt(turn, std::move(request.error()));
   }
-
-  AttemptState state{config_.limits};
-  BodyChunkSink body_sink{
-      [this, &machine, &state](const std::string_view chunk) -> Status {
-        state.sse_events.clear();
-        if (auto status = state.parser.push(chunk, state.sse_events); !status) {
-          return status;
-        }
-        return consume_sse_events(machine, state);
-      }};
-
-  auto result = transport_->perform(*request, stopped, *cancelled, body_sink);
-  if (!result) {
-    return failed_attempt(machine, std::move(result.error()), issue.turn_id);
+  turn.attempt.emplace(config_.limits);
+  auto started = transport_->start(turn.id, std::move(*request),
+                                   [this, &turn](const std::string_view chunk) {
+                                     return consume_chunk(turn, chunk);
+                                   });
+  if (!started) {
+    return fail_attempt(turn, std::move(started.error()));
   }
-  auto response = finish_stream(machine, state);
-  if (!response) {
-    return failed_attempt(machine, std::move(response.error()), issue.turn_id);
-  }
-  if (response->provider_request_id.empty()) {
-    response->provider_request_id = result->provider_request_id;
-  }
-  return machine.on_model_completed(std::move(*response),
-                                    std::chrono::steady_clock::now());
+  return std::nullopt;
 }
 
-Status WorkerActor::consume_sse_events(TurnMachine& machine, AttemptState& state) {
-  for (const auto& event : state.sse_events) {
-    state.provider_events.clear();
+std::optional<MachineAction>
+WorkerActor::finish_attempt(ActiveTurn& turn, Result<TransportResult> transfer) {
+  auto response = read_response(turn, std::move(transfer));
+  if (!response) {
+    return fail_attempt(turn, std::move(response.error()));
+  }
+  turn.attempt.reset();
+  return turn.machine.on_model_completed(std::move(*response),
+                                         std::chrono::steady_clock::now());
+}
+
+std::optional<MachineAction> WorkerActor::fail_attempt(ActiveTurn& turn, Error error) {
+  turn.attempt.reset();
+  const auto retry_after = error.retry_after;
+  const auto jitter =
+      retry_jitter_sample(retry_jitter_seed_, turn.id, turn.machine.attempt_count());
+  return turn.machine.on_attempt_failed(
+      std::move(error), std::chrono::steady_clock::now(), retry_after, jitter);
+}
+
+Result<ModelResponse> WorkerActor::read_response(ActiveTurn& turn,
+                                                 Result<TransportResult> transfer) {
+  if (!transfer) {
+    return std::unexpected(std::move(transfer.error()));
+  }
+  auto& attempt = *turn.attempt;
+  attempt.sse_events.clear();
+  if (auto status = attempt.parser.finish(attempt.sse_events); !status) {
+    return std::unexpected(std::move(status.error()));
+  }
+  if (auto status = consume_sse_events(turn); !status) {
+    return std::unexpected(std::move(status.error()));
+  }
+  if (!attempt.completed) {
+    return std::unexpected(make_error(
+        ErrorCategory::protocol, "provider stream ended without a completion event"));
+  }
+  auto response = std::move(*attempt.completed);
+  if (response.provider_request_id.empty()) {
+    response.provider_request_id = std::move(transfer->provider_request_id);
+  }
+  return response;
+}
+
+// The transport calls this for each piece of the response while the transfer runs.
+Status WorkerActor::consume_chunk(ActiveTurn& turn, const std::string_view chunk) {
+  auto& attempt = *turn.attempt;
+  attempt.sse_events.clear();
+  if (auto status = attempt.parser.push(chunk, attempt.sse_events); !status) {
+    return status;
+  }
+  return consume_sse_events(turn);
+}
+
+Status WorkerActor::consume_sse_events(ActiveTurn& turn) {
+  auto& attempt = *turn.attempt;
+  for (const auto& event : attempt.sse_events) {
+    attempt.provider_events.clear();
     if (auto status = provider_->parse_stream_event(
-            event.name, event.data, state.decode, state.provider_events);
+            event.name, event.data, attempt.decode, attempt.provider_events);
         !status) {
       return status;
     }
-    auto status = publish_stream_events(machine, state.provider_events, state.completed,
-                                        state.decode.semantic_output_consumed);
-    if (!status) {
+    if (auto status = consume_provider_events(turn); !status) {
       return status;
     }
   }
   return {};
-}
-
-Result<ModelResponse> WorkerActor::finish_stream(TurnMachine& machine,
-                                                 AttemptState& state) {
-  state.sse_events.clear();
-  if (auto status = state.parser.finish(state.sse_events); !status) {
-    return std::unexpected(std::move(status.error()));
-  }
-  if (auto status = consume_sse_events(machine, state); !status) {
-    return std::unexpected(std::move(status.error()));
-  }
-  if (!state.completed) {
-    return std::unexpected(
-        worker_error(ErrorCategory::protocol,
-                     "provider stream ended without a completion event", TurnId{}));
-  }
-  return std::move(*state.completed);
-}
-
-std::optional<MachineAction>
-WorkerActor::wait_for_retry(TurnMachine& machine, const ScheduleRetryWake& wake,
-                            const std::shared_ptr<std::atomic<bool>>& cancelled,
-                            const std::stop_token& stopped) {
-  while (!stopped.stop_requested() && !cancelled->load(std::memory_order_acquire)) {
-    if (auto command = commands_->wait_pop_until(stopped, wake.deadline)) {
-      accept_command(std::move(*command));
-      continue;
-    }
-    if (stopped.stop_requested() || cancelled->load(std::memory_order_acquire)) {
-      break;
-    }
-    const auto now = std::chrono::steady_clock::now();
-    if (now >= wake.deadline) {
-      return machine.on_retry_wake(now);
-    }
-  }
-  return machine.cancel();
-}
-
-std::optional<MachineAction>
-WorkerActor::wait_for_host(TurnMachine& machine, const SendTurnCommand& turn,
-                           const std::stop_token& stopped) {
-  while (!stopped.stop_requested()) {
-    if (turn.cancelled->load(std::memory_order_acquire)) {
-      return machine.cancel();
-    }
-    auto command = commands_->wait_pop(stopped);
-    if (!command) {
-      break;
-    }
-    if (auto* result = std::get_if<ToolResultCommand>(&*command);
-        result != nullptr && result->turn_id == turn.turn_id) {
-      return result->result
-                 ? machine.on_tool_result(std::move(*result->result),
-                                          std::chrono::steady_clock::now())
-                 : machine.on_host_failure(std::move(result->result.error()));
-    }
-    if (auto* verdict = std::get_if<AnswerVerdictCommand>(&*command);
-        verdict != nullptr && verdict->turn_id == turn.turn_id) {
-      return machine.on_answer_verdict(std::move(verdict->rejection),
-                                       std::chrono::steady_clock::now());
-    }
-    if (const auto* cancel = std::get_if<CancelTurnCommand>(&*command);
-        cancel != nullptr && cancel->turn_id == turn.turn_id) {
-      return machine.cancel();
-    }
-    accept_command(std::move(*command));
-  }
-  return machine.cancel();
 }
 
 // Provider events and machine transitions are consumed exactly once, so both
 // take ownership of their payloads and streamed text moves through to the event
 // queue. The event sink is the attempt's, so its elements are moved from and
 // the vector is reused.
-Status
-WorkerActor::publish_stream_events(TurnMachine& machine,
-                                   std::vector<ProviderEvent>& provider_events,
-                                   std::optional<ModelResponse>& completed_response,
-                                   const bool semantic_output_consumed) {
-  if (semantic_output_consumed && machine.phase() == MachinePhase::awaiting_model) {
-    machine.on_semantic_output();
+Status WorkerActor::consume_provider_events(ActiveTurn& turn) {
+  auto& attempt = *turn.attempt;
+  if (attempt.decode.semantic_output_consumed) {
+    turn.machine.on_semantic_output();
   }
-  for (auto& event : provider_events) {
+  for (auto& event : attempt.provider_events) {
     if (auto* text = std::get_if<ProviderTextDelta>(&event)) {
-      if (auto delta = machine.on_text_delta(std::move(text->text))) {
-        if (auto status =
-                publish_text_delta(std::move(*delta), machine.attempt_count());
-            !status) {
-          return status;
-        }
+      auto delta = turn.machine.on_text_delta(std::move(text->text));
+      if (delta && !events_->push(std::move(*delta), streamed_event_limit())) {
+        return std::unexpected(
+            make_error(ErrorCategory::resource_limit,
+                       "turn events exceed the configured queue limit"));
       }
     } else if (auto* completed = std::get_if<ProviderCompleted>(&event)) {
-      if (completed_response) {
+      if (attempt.completed) {
         return std::unexpected(
-            worker_error(ErrorCategory::protocol,
-                         "provider stream emitted more than one completion", TurnId{}));
+            make_error(ErrorCategory::protocol,
+                       "provider stream emitted more than one completion"));
       }
-      completed_response = std::move(completed->response);
+      attempt.completed = std::move(completed->response);
     }
-  }
-  return {};
-}
-
-Status WorkerActor::publish_text_delta(TextDeltaEvent delta,
-                                       const std::uint32_t attempt) {
-  // The rejection path below reads only the scalar correlation fields, so
-  // handing the text to the queue costs nothing on failure.
-  if (!events_->push(std::move(delta), streamed_event_limit())) {
-    return std::unexpected(worker_error(ErrorCategory::resource_limit,
-                                        "turn events exceed the configured queue limit",
-                                        delta.turn_id, attempt));
   }
   return {};
 }
@@ -489,20 +443,6 @@ void WorkerActor::publish_terminal_event(WorkerEvent event) {
 // event, so a turn's outcome always fits in the queue.
 std::size_t WorkerActor::streamed_event_limit() const noexcept {
   return config_.limits.max_queued_event_bytes_per_turn - terminal_event_reserve;
-}
-
-void WorkerActor::publish_unhandled_failure(const TurnId turn_id) noexcept {
-  try {
-    publish_terminal_event(ErrorEvent{
-        .turn_id = turn_id,
-        .error = worker_error(ErrorCategory::invalid_state,
-                              "worker could not process the accepted turn", turn_id),
-    });
-  } catch (...) {
-    // Allocation failure is outside harness-cpp's semantic-failure contract. The
-    // thread boundary still never permits an exception to escape.
-    return;
-  }
 }
 
 } // namespace harnesscpp::detail

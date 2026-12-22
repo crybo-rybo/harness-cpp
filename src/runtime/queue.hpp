@@ -1,16 +1,14 @@
 #pragma once
 
-#include "kernel/transport/transport.hpp"
+#include "kernel/transport/curl_transport.hpp"
 #include "runtime/worker_messages.hpp"
 
-#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <stop_token>
 #include <unordered_map>
 #include <vector>
 
@@ -25,28 +23,21 @@ struct TurnIdHash {
   }
 };
 
-// The host's side of the worker. A push wakes the worker wherever it waits: on this
-// queue or, through the transport, on the network. The queue shares ownership of the
-// transport so that whoever can still push can also still wake it, even while the
-// worker is shutting down. Without a transport a push wakes only waiters on the queue.
+// The host's side of the worker. The worker waits only for the network, so a push wakes
+// it through the transport. The queue shares ownership of the transport so that whoever
+// can still push can also still wake it, even while the worker is shutting down. Any
+// thread may push. Without a transport, commands only queue up.
 class CommandQueue final {
 public:
-  explicit CommandQueue(std::shared_ptr<Transport> transport = {});
+  explicit CommandQueue(std::shared_ptr<CurlTransport> transport = {});
 
   void push(WorkerCommand command);
   [[nodiscard]] std::optional<WorkerCommand> try_pop();
-  [[nodiscard]] std::optional<WorkerCommand> wait_pop(const std::stop_token& stopped);
-  [[nodiscard]] std::optional<WorkerCommand>
-  wait_pop_until(const std::stop_token& stopped, MachineTimePoint deadline);
   [[nodiscard]] std::size_t size() const;
 
 private:
-  // Under the caller's lock, with at least one command queued.
-  [[nodiscard]] WorkerCommand take_front();
-
-  std::shared_ptr<Transport> transport_{};
+  std::shared_ptr<CurlTransport> transport_{};
   mutable std::mutex mutex_{};
-  std::condition_variable_any ready_{};
   std::deque<WorkerCommand> values_{};
 };
 

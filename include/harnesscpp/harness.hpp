@@ -23,6 +23,13 @@ namespace harnesscpp {
 /// A Harness never owns the host's main loop. Asynchronous work progresses on its
 /// worker while the host periodically calls update() to deliver application-facing
 /// activity.
+///
+/// Turns of different Conversations run at the same time, so a slow answer or a retry
+/// in one does not hold up another. A tool handler runs inside update() and delays the
+/// callbacks of all turns until it returns. The callbacks of one turn arrive in order
+/// and its outcome comes last. There is no order between turns: one that was sent
+/// later can finish first.
+///
 /// Use the Harness and its associated handles from one host thread; concurrent
 /// application access is not internally synchronized.
 class Harness final {

@@ -10,7 +10,6 @@
 #include "runtime/worker.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cstdint>
@@ -98,7 +97,7 @@ prepare_response(std::optional<ResponseFormat> requested,
 class Harness::Impl final {
 public:
   Impl(Config config, std::shared_ptr<const detail::ProviderAdapter> provider,
-       std::shared_ptr<detail::Transport> transport, ToolRegistry tools,
+       std::shared_ptr<detail::CurlTransport> transport, ToolRegistry tools,
        const std::uint64_t retry_jitter_seed)
       : config_(std::move(config)), provider_(std::move(provider)),
         commands_(std::make_shared<detail::CommandQueue>(transport)),
@@ -175,14 +174,13 @@ public:
     const auto max_exchange_bytes =
         config_.limits.max_conversation_bytes - payload_bytes - text.size();
     auto tools = detail::ToolRegistryAccess::snapshot(registry);
-    auto cancelled = std::make_shared<std::atomic<bool>>(false);
     auto messages = std::vector<Message>{};
     messages.push_back(Message{
         .role = Role::user,
         .content = {TextBlock{.text = std::move(text)}},
     });
     auto route = std::make_shared<detail::TurnRoute>(
-        turn_id, cancelled, commands_, conversation,
+        turn_id, commands_, conversation,
         detail::TurnRouteOptions{
             .tools = std::move(tools.entries),
             .max_tool_result_bytes = config_.limits.max_tool_result_bytes,
@@ -206,7 +204,6 @@ public:
     commands_->push(detail::SendTurnCommand{
         .turn_id = turn_id,
         .request = std::move(request),
-        .cancelled = std::move(cancelled),
         .max_exchange_bytes = max_exchange_bytes,
     });
     return route;
