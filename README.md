@@ -157,6 +157,7 @@ The [architecture guide](docs/architecture.md) explains the threading model.
 | Register functions or stateful objects | `ToolRegistry::add()` | [Stateful tools](examples/tools.cpp) |
 | Stream into a game or UI | `send()` and `update()` | [Frame loop](examples/main_loop.cpp) |
 | Give each conversation its own model and tools | `ConversationConfig` | [Several characters](docs/guide.md#run-several-characters) |
+| Keep a long conversation short | `Conversation::keep_last_turns()` | [Limit the history](docs/guide.md#limit-the-history) |
 | Approve or refuse a tool call | `on_tool_request` | [Tool controls](docs/guide.md#refuse-or-limit-tool-calls) |
 | Save and restore history | `Conversation::to_json()` and `from_json()` | [Persistence](docs/guide.md#save-a-conversation) |
 | Test without a model or API key | `testing::ScriptedServer` | [Scripted tool call](examples/testing_scripted.cpp) |

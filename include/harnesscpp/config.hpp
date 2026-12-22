@@ -133,6 +133,7 @@ struct ResourceLimits {
   /// identifiers and names, and serialized arguments/results. JSON envelope syntax
   /// and allocator overhead are excluded. The limit covers committed history plus
   /// the pending exchange and is checked by the Harness, not by from_json().
+  /// Conversation::keep_last_turns() makes room.
   std::size_t max_conversation_bytes{std::size_t{16} * 1024 * 1024};
 };
 
