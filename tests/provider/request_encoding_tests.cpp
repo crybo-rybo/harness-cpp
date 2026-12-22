@@ -138,8 +138,10 @@ TEST_CASE("request encoders omit the options a request leaves unset") {
       .tools = std::make_shared<const std::vector<ToolDefinition>>(),
       .sampling = SamplingConfig{.max_tokens = 16},
   };
+  auto uncached = anthropic_config();
+  uncached.prompt_caching = false;
   CHECK(
-      canonical(encoded_body(anthropic_config(), request)) ==
+      canonical(encoded_body(uncached, request)) ==
       canonical(
           R"({"max_tokens":16,"messages":[{"content":[{"text":"","type":"text"}],"role":"user"}],"model":"claude-test","stream":true})"));
   CHECK(

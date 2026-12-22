@@ -41,7 +41,8 @@ sequenceDiagram
   `update()`. An invalid one goes back to the model for correction, consuming a round.
 - [Conversation](../include/harnesscpp/conversation.hpp) commits the whole
   exchange before the completion callback. Failure or cancellation leaves the
-  previous history intact. Any external changes a tool made still stand.
+  previous history intact. Any external changes a tool made still stand. Claude's
+  reasoning goes back to it between the requests of a turn and is never committed.
 
 ## Threading and lifetime
 
