@@ -532,5 +532,11 @@ auto harness = harnesscpp::Harness::create(config);
 ```
 
 `server->requests()` returns what harness-cpp sent.
+
+Set `response.hold` to keep a turn in flight until your test calls `server->release()`.
+If several turns run at once, their requests arrive in no fixed order. Set
+`response.match` to text from one request, such as its user message, and only that
+request gets the response. `server->release("that text")` then continues only that turn.
+
 [testing_scripted.cpp](../examples/testing_scripted.cpp) is a whole test with a
 tool call.
