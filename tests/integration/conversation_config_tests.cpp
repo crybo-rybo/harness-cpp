@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using namespace harnesscpp::test_support;
@@ -111,6 +112,17 @@ struct SentSettings {
   return settings;
 }
 
+[[nodiscard]] std::vector<std::string> user_texts(const Conversation& conversation) {
+  std::vector<std::string> texts;
+  for (const auto& message : conversation.messages()) {
+    const auto* text = std::get_if<harnesscpp::TextBlock>(&message.content.front());
+    if (message.role == harnesscpp::Role::user && text != nullptr) {
+      texts.push_back(text->text);
+    }
+  }
+  return texts;
+}
+
 [[nodiscard]] bool contains(const std::string_view text, const std::string_view part) {
   return text.find(part) != std::string_view::npos;
 }
@@ -186,6 +198,7 @@ TEST_CASE("a Conversation cannot call a tool of the Harness that it does not off
   CHECK(calls.front().is_error);
   // The refusal lists what the model may call instead.
   CHECK(contains(calls.front().result.text, "trade"));
+  CHECK(conversation.turn_count() == 1);
 }
 
 TEST_CASE("a changed ConversationConfig applies to the next turn only") {
@@ -252,4 +265,104 @@ TEST_CASE("send() refuses a ConversationConfig that its Harness cannot use") {
 
   conversation.config().sampling.reset();
   CHECK(fixture.harness.send_and_wait(conversation, "Hello."));
+}
+
+TEST_CASE("a trimmed Conversation sends whole turns after a tool round") {
+  const auto dialect =
+      GENERATE(ProviderDialect::anthropic, ProviderDialect::openai_compatible);
+  auto fixture = make_harness_fixture(
+      config_for(dialect),
+      {text_reply(dialect, "Welcome."),
+       tool_reply(dialect, "trade", R"({"item":"rope"})", "call-rope"),
+       text_reply(dialect, "Sold."), text_reply(dialect, "Bye.")});
+  auto& harness = fixture.harness;
+  auto conversation = Conversation::create({
+      .system_prompt = "You are Anna.",
+      .tools = tools_of(std::make_shared<Merchant>()),
+  });
+  REQUIRE(harness.send_and_wait(conversation, "Hello."));
+  REQUIRE(harness.send_and_wait(conversation, "Rope, please."));
+  REQUIRE(conversation.turn_count() == 2);
+  REQUIRE(conversation.message_count() == 6);
+
+  conversation.keep_last_turns(2);
+  CHECK(conversation.message_count() == 6);
+  conversation.keep_last_turns(1);
+  CHECK(user_texts(conversation) == std::vector<std::string>{"Rope, please."});
+
+  REQUIRE(harness.send_and_wait(conversation, "Goodbye."));
+  CHECK(conversation.turn_count() == 2);
+  // Restoring counts from scratch what trimming and the commit counted in steps.
+  const auto saved = unwrap(conversation.to_json());
+  CHECK(conversation.payload_bytes() ==
+        unwrap(Conversation::from_json(saved)).payload_bytes());
+  const auto body = fixture.server.requests().back().body;
+  CHECK(contains(body, "You are Anna."));
+  CHECK_FALSE(contains(body, "Hello."));
+  // The oldest message the request carries is the user's, and the call still
+  // precedes its result.
+  const auto asked = body.find("Rope, please.");
+  const auto called = body.find("call-rope");
+  const auto answered = body.find("call-rope", called + 1);
+  CHECK(asked < called);
+  CHECK(called < answered);
+  CHECK(answered != std::string::npos);
+
+  conversation.keep_last_turns(0);
+  CHECK(conversation.empty());
+  CHECK(conversation.payload_bytes() == std::string_view{"You are Anna."}.size());
+}
+
+TEST_CASE("trimming while a turn runs leaves that turn's history alone") {
+  constexpr auto dialect = ProviderDialect::anthropic;
+  auto fixture =
+      make_harness_fixture(config_for(dialect), {text_reply(dialect, "Welcome."),
+                                                 tool_reply(dialect, "forget", "{}"),
+                                                 text_reply(dialect, "Who are you?")});
+  auto& harness = fixture.harness;
+  auto& conversation = fixture.conversation;
+  // The turn's second request is written only after this handler has returned.
+  REQUIRE(harness.tools().add_dynamic(
+      {.name = "forget", .input_schema = {.text = "{}"}},
+      [&conversation](schemacpp::Json input) -> harnesscpp::Result<schemacpp::Json> {
+        conversation.keep_last_turns(0);
+        return input;
+      }));
+  REQUIRE(harness.send_and_wait(conversation, "Hello."));
+  REQUIRE(harness.send_and_wait(conversation, "Forget me."));
+
+  CHECK(contains(fixture.server.requests().back().body, "Hello."));
+  CHECK(user_texts(conversation) == std::vector<std::string>{"Forget me."});
+  CHECK(conversation.message_count() == 4);
+}
+
+TEST_CASE("trimming makes room under the Conversation byte limit") {
+  constexpr auto dialect = ProviderDialect::anthropic;
+  auto config = config_for(dialect);
+  config.limits.max_conversation_bytes = 64;
+  const std::string reply(20, 'r');
+  auto fixture = make_harness_fixture(std::move(config), {text_reply(dialect, reply),
+                                                          text_reply(dialect, reply),
+                                                          text_reply(dialect, reply)});
+  auto& harness = fixture.harness;
+  auto& conversation = fixture.conversation;
+  const std::string question(10, 'q');
+  REQUIRE(harness.send_and_wait(conversation, question));
+  REQUIRE(harness.send_and_wait(conversation, question));
+  CHECK(conversation.payload_bytes() == 60);
+
+  const auto full = harness.send(conversation, question);
+  REQUIRE_FALSE(full);
+  CHECK(full.error().category == ErrorCategory::resource_limit);
+
+  // The recipe the guide gives for a byte budget.
+  while (conversation.payload_bytes() > 32 && conversation.turn_count() > 1) {
+    conversation.keep_last_turns(conversation.turn_count() / 2);
+  }
+  CHECK(conversation.payload_bytes() == 30);
+  // A prompt that grows between turns counts too.
+  conversation.config().system_prompt = std::string(30, 'p');
+  CHECK_FALSE(harness.send(conversation, question));
+  conversation.config().system_prompt.clear();
+  CHECK(harness.send_and_wait(conversation, question));
 }

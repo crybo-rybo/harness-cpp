@@ -274,6 +274,9 @@ TEST_CASE("a moved-from Conversation reports an empty history and does not encod
   CHECK(source.empty());
   CHECK(source.message_count() == 0);
   CHECK(source.messages().empty());
+  CHECK(source.turn_count() == 0);
+  CHECK(source.payload_bytes() == 0);
+  source.keep_last_turns(0);
   CHECK_FALSE(source.busy());
   const auto encoded = source.to_json();
   REQUIRE_FALSE(encoded);

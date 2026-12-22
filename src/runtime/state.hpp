@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <harnesscpp/conversation.hpp>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace harnesscpp::detail {
@@ -23,6 +24,17 @@ struct ConversationState {
 
   [[nodiscard]] std::size_t payload_bytes() const noexcept {
     return saturating_payload_add(config.system_prompt.size(), history_bytes);
+  }
+
+  // Always installs a new block, so a request still in flight keeps the one it was
+  // sent with.
+  void replace_history(std::vector<Message> history) {
+    messages = std::make_shared<std::vector<Message>>(std::move(history));
+    history_bytes = 0;
+    for (const auto& message : *messages) {
+      history_bytes =
+          saturating_payload_add(history_bytes, message_payload_bytes(message));
+    }
   }
 };
 

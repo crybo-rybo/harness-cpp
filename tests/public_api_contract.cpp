@@ -75,6 +75,7 @@ static_assert(requires(harnesscpp::Conversation& conversation,
                        const harnesscpp::Conversation& unchanged) {
   { conversation.config() } -> std::same_as<harnesscpp::ConversationConfig&>;
   { unchanged.config() } -> std::same_as<const harnesscpp::ConversationConfig&>;
+  { conversation.keep_last_turns(std::size_t{1}) } -> std::same_as<void>;
 });
 // A registry is a standalone value a host builds before any Harness exists, and
 // hands to Harness::create() by move. Copying it would duplicate handlers.

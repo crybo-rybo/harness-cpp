@@ -99,11 +99,34 @@ public:
   /// prompt.
   ///
   /// The reference is borrowed: it stays valid until the next Harness::update() that
-  /// commits a turn into this Conversation, or until this handle is moved or
-  /// destroyed. Copy the messages to retain them. A moved-from handle returns an
-  /// empty history.
+  /// commits a turn into this Conversation, the next keep_last_turns(), or until this
+  /// handle is moved or destroyed. Copy the messages to retain them. A moved-from
+  /// handle returns an empty history.
   /// @return Committed messages in commit order.
   [[nodiscard]] const std::vector<Message>& messages() const noexcept;
+
+  /// Returns the number of turns in the committed history.
+  ///
+  /// A turn starts at a user message that holds text rather than tool results, and
+  /// runs to the next one, so it includes every tool call it made with its result.
+  /// @return Committed turn count.
+  [[nodiscard]] std::size_t turn_count() const noexcept;
+
+  /// Drops the oldest turns, so that at most `count` remain.
+  ///
+  /// Only whole turns go, which keeps every tool call beside its result and the rest
+  /// of the history valid to send. The system prompt stays. With `count` turns or
+  /// fewer nothing changes.
+  ///
+  /// A turn that is still running is not affected: it keeps the history it was sent
+  /// with, and commits after the turns kept here.
+  /// @param count Committed turns to keep; zero clears the history.
+  void keep_last_turns(std::size_t count);
+
+  /// Returns the bytes that count against ResourceLimits::max_conversation_bytes:
+  /// the system prompt plus the committed messages.
+  /// @return Payload bytes, zero for a moved-from handle.
+  [[nodiscard]] std::size_t payload_bytes() const noexcept;
 
   /// Returns this conversation's configuration, to read or to change.
   ///

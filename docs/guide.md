@@ -12,6 +12,7 @@ The headers under
 - [Get a typed answer](#get-a-typed-answer)
 - [Run in a main loop](#run-in-a-main-loop)
 - [Run several characters](#run-several-characters)
+- [Limit the history](#limit-the-history)
 - [Handle errors](#handle-errors)
 - [Save a conversation](#save-a-conversation)
 - [Test without a model](#test-without-a-model)
@@ -373,6 +374,30 @@ conversation.config().system_prompt = "You are Mira. The shop is closed.";
 
 `send()` fails with `invalid_argument` when the model is empty or the server's
 dialect does not accept the sampling values.
+
+## Limit the history
+
+A conversation grows with every turn. Long histories make replies slower and more
+expensive, and `send()` fails once `ResourceLimits::max_conversation_bytes` is
+reached. Drop the oldest turns before that:
+
+```cpp
+if (conversation.turn_count() > 40) {
+  conversation.keep_last_turns(20);
+}
+```
+
+A turn goes as a whole, with its tool calls and their results. The system prompt
+stays. Drop many turns now and then rather than one before every `send()`, because
+servers can reuse the start of a prompt only while it does not change.
+
+To keep to a size instead, halve the history until it fits:
+
+```cpp
+while (conversation.payload_bytes() > 100'000 && conversation.turn_count() > 1) {
+  conversation.keep_last_turns(conversation.turn_count() / 2);
+}
+```
 
 ## Handle errors
 
