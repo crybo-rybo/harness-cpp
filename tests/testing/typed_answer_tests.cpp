@@ -105,6 +105,15 @@ void add_lookup(HarnessFixture& fixture) {
   return std::string{*found->string()};
 }
 
+// What an OpenAI-compatible server's request adds to its last message, because the
+// server itself may not show the model the schema.
+[[nodiscard]] std::string shown_schema() {
+  return "\n\nReply with only a JSON object, without any other text or a code fence. "
+         "It "
+         "must match this JSON Schema:\n" +
+         canonical(schemacpp::input_schema_v<Verdict>);
+}
+
 // A typed turn commits its question and its answer as plain text, so any later
 // request is valid whatever tools it offers.
 void check_committed_answer(const harnesscpp::Conversation& conversation) {
@@ -174,13 +183,18 @@ TEST_CASE("an OpenAI-compatible server without tools is asked for the answer at 
       body(fixture, 0).to_json().text ==
       canonical(
           R"({"model":"test-model","max_tokens":256,"stream":true,"stream_options":{"include_usage":true},
-              "messages":[{"role":"user","content":"Is the moon made of cheese?"}],
+              "messages":[{"role":"user","content":)" +
+          schemacpp::escape_json_string(std::string{question} + shown_schema()) +
+          R"(}],
               "response_format":{"type":"json_schema","json_schema":{"name":"verdict","description":"The final verdict","strict":true,"schema":
                 {"type":"object","additionalProperties":false,"required":["confidence","reason","supported"],"properties":{
                   "supported":{"type":"boolean","description":"Is the claim true?"},
                   "reason":{"type":"string"},
                   "confidence":{"type":"integer","minimum":1,"maximum":5}}}}}})"));
   check_committed_answer(fixture.conversation);
+  CHECK(std::get<harnesscpp::TextBlock>(
+            fixture.conversation.messages().front().content.front())
+            .text == question);
 
   // The answered history survives persistence and replays as text.
   auto restored = unwrap(
@@ -226,11 +240,19 @@ TEST_CASE(
   const auto last = body(fixture, 2);
   CHECK(last.find("response_format"));
   CHECK_FALSE(last.find("tools"));
-  // The tool round is there and the dropped reply is not, here or in the history.
-  CHECK(last.find("messages")->source() == body(fixture, 1).find("messages")->source());
-  CHECK(last.find("messages")->size() == 3);
+  // The tool round is there and the dropped reply is not, here or in the history. Only
+  // the end of the last message differs, so the server's prompt cache stays valid.
+  REQUIRE(last.find("messages")->size() == 3);
+  for (const std::string_view message : {"/messages/0", "/messages/1"}) {
+    CHECK(last.at_pointer(message)->source() ==
+          body(fixture, 1).at_pointer(message)->source());
+  }
+  CHECK(text_at(body(fixture, 1), "/messages/2/content") == "notes on moon");
+  CHECK(text_at(last, "/messages/2/content") == "notes on moon" + shown_schema());
   CHECK(fixture.conversation.message_count() == 4);
-  CHECK_FALSE(unwrap(fixture.conversation.to_json()).text.contains("cheddar"));
+  const auto saved = unwrap(fixture.conversation.to_json()).text;
+  CHECK_FALSE(saved.contains("cheddar"));
+  CHECK_FALSE(saved.contains("JSON Schema"));
 }
 
 TEST_CASE("a rejected answer goes back with its reasons and the schema") {
@@ -260,6 +282,9 @@ TEST_CASE("a rejected answer goes back with its reasons and the schema") {
         "Reply with only the corrected JSON object, without any other text or a code "
         "fence. It must match this JSON Schema:\n" +
             canonical(schemacpp::input_schema_v<Verdict>));
+  // It quotes the schema already, so the request that ends with it adds none.
+  CHECK(text_at(body(fixture, 1), "/messages/2" + std::string{text}) ==
+        text_at(last, "/messages/2" + std::string{text}));
   CHECK(text_at(last, "/messages/4" + std::string{text})
             .starts_with("That answer was rejected: the reply is not one JSON object"));
   // One check for each decodable candidate, and none to return the value: the history

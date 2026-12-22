@@ -261,9 +261,10 @@ struct[[= schemacpp::skip_null]] OpenAiBody {
   };
 }
 
-// Whether the request goes to OpenAI's own service, there or on Azure. Its
-// current models refuse `max_tokens`, the only name most of the servers that copy its
-// protocol document.
+// Whether the request goes to OpenAI's own service, there or on Azure. It differs from
+// the servers that copy its protocol in two ways: its current models refuse
+// `max_tokens`, the only name most of the others document, and it shows the model the
+// schema of the answer.
 [[nodiscard]] bool openai_service(const std::string_view base_url) {
   auto authority = base_url.substr(base_url.find("://") + 3);
   authority = authority.substr(0, authority.find('/'));
@@ -273,6 +274,23 @@ struct[[= schemacpp::skip_null]] OpenAiBody {
     return static_cast<char>(std::tolower(byte));
   });
   return host == "api.openai.com" || host.ends_with(".openai.azure.com");
+}
+
+// Servers such as Ollama hold the reply to the schema without showing it to the model,
+// which then never reads a description. The schema goes to the end of the last message,
+// a user text or a tool result. There it leaves the prompt a server cached during the
+// tool rounds intact, and a message of its own would be refused by chat templates such
+// as Mistral's, which allow no user message after another or after a tool result.
+void show_schema(OpenAiMessage& last, const AnswerFormat& format, OwnedText& owned) {
+  const auto content = last.content.value_or("");
+  if (content.ends_with(format.schema.text)) {
+    return; // A correction, which quotes the schema already.
+  }
+  last.content = owned.emplace_back(
+      std::string{content}
+          .append("\n\nReply with only a JSON object, without any other text or a code "
+                  "fence. It must match this JSON Schema:\n")
+          .append(format.schema.text));
 }
 
 [[nodiscard]] Result<std::string> make_request_body(const Config& config,
@@ -298,6 +316,9 @@ struct[[= schemacpp::skip_null]] OpenAiBody {
   }
 
   const auto is_openai = openai_service(config.base_url);
+  if (request.answer_format && !is_openai) {
+    show_schema(messages.back(), *request.answer_format, owned);
+  }
 
   return encode_tools<OpenAiTool>(request, append_tool)
       .and_then([&](std::optional<std::vector<OpenAiTool>> tools) {

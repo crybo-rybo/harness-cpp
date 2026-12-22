@@ -66,9 +66,9 @@ The library adds the authorization header. Keep credentials out of source code.
    server and model must support streamed function calls and tool history.
 3. For `ask<T>()`, the server must accept the format in the table. No tool support is
    needed unless you register tools. A server that ignores the format can still work:
-   the library checks every answer against your C++ type, and a correction shows the
-   model the schema. Ollama enforces the schema but does not show it to the model, so
-   describe the answer in your message too.
+   the library checks every answer against your C++ type. Ollama enforces the schema
+   but does not show it to the model, so the library also puts it at the end of the last
+   message, for every server except OpenAI's own.
 4. With tools registered, `ask<T>()` on an OpenAI-compatible server makes one extra
    request. Some of these servers, Ollama among them, stop calling tools when a request
    also carries a response format, so the answer is asked for after the last tool call,

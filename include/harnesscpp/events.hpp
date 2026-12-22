@@ -163,7 +163,9 @@ using AnswerValidator = std::move_only_function<Status(const schemacpp::Json&)>;
 /// server a turn with registered tools makes one extra request, because some servers
 /// stop calling tools when a request also carries a response format: the tool rounds
 /// run without the format, and once the model replies without a tool call, that reply
-/// is dropped and one more request asks for the answer.
+/// is dropped and one more request asks for the answer. The dialect also repeats the
+/// schema at the end of that request's last message, except for OpenAI's own service,
+/// because some servers do not show it to the model. The history does not keep it.
 /// harnesscpp::response_format<Answer>() builds one from a reflected type,
 /// with a generated schema and a decoder, strict by default, as its validator.
 struct ResponseFormat {

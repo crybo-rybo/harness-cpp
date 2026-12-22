@@ -256,9 +256,7 @@ struct Verdict {
   [[= schemacpp::description{"One sentence explaining why"}]] std::string reason;
 };
 
-const std::string question =
-    "Is this claim supported? Explain why in one sentence. "
-    "Claim: the moon is made of cheese.";
+const std::string question = "Is the moon made of cheese?";
 const auto answer = harness.ask<Verdict>(conversation, question);
 if (!answer) {
   std::cerr << harnesscpp::describe(answer.error()) << '\n';
@@ -287,9 +285,10 @@ also carries a response format, and make the answer up instead. So the tool roun
 format. When the model replies without a tool call, that reply is dropped and one more
 request, without tools, asks for the answer. Claude takes both in one request.
 
-Ollama holds the model to the schema without showing it to the model, so say in your
-message what you want in each member. The descriptions alone do not reach the model
-there.
+Ollama and some other servers hold the model to the schema without showing it to the
+model. So that your descriptions reach it, harness-cpp repeats the schema at the end of
+the last message of the request that asks for the answer. Only that request carries it,
+not the history. OpenAI's own service shows the schema itself, so nothing is added there.
 
 Claude accepts a smaller part of JSON Schema. A bound such as
 `schemacpp::range{.min = 1}` reaches it as a sentence in the member's description, and

@@ -115,9 +115,15 @@ TEST_CASE("OpenAI request omits max_tokens when the sampling value is unset") {
   CHECK(encoded->body.find(R"("temperature":1.5)") != std::string::npos);
 }
 
-TEST_CASE("OpenAI's own service gets the token limit it knows") {
+TEST_CASE("OpenAI's own service gets the token limit it knows and no schema in the "
+          "prompt") {
   const auto adapter = openai_adapter();
-  const auto model_request = request();
+  auto model_request = request();
+  model_request.answer_format = std::make_shared<const AnswerFormat>(AnswerFormat{
+      .name = "answer",
+      .schema = {.text = R"({"type":"object","description":"shown"})"},
+      .wire_schema = {.text = R"({"type":"object"})"},
+  });
   constexpr std::array cases{
       std::pair{"https://api.openai.com/v1", true},
       std::pair{"https://API.OpenAI.com:443", true},
@@ -132,6 +138,7 @@ TEST_CASE("OpenAI's own service gets the token limit it knows") {
     REQUIRE(encoded);
     CHECK(encoded->body.contains(R"("max_completion_tokens":64)") == is_openai);
     CHECK(encoded->body.contains(R"("max_tokens":64)") != is_openai);
+    CHECK(encoded->body.contains("shown") != is_openai);
   }
 }
 
