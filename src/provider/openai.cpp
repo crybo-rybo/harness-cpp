@@ -380,9 +380,17 @@ struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiChoice {
   std::optional<std::string> finish_reason;
 };
 
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiPromptDetails {
+  std::optional<std::uint64_t> cached_tokens;
+};
+
+// `prompt_tokens` already counts the cached tokens. Not every server sends the details,
+// so ones of another shape read as absent.
 struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiUsage {
   std::optional<std::uint64_t> prompt_tokens;
   std::optional<std::uint64_t> completion_tokens;
+  [[= schemacpp::default_on_error]] std::optional<OpenAiPromptDetails>
+      prompt_tokens_details;
 };
 
 // `id` and `object` are checked only beside a choice. Azure opens a stream with a chunk
@@ -400,6 +408,11 @@ struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiChunk {
 void apply_usage(const std::optional<OpenAiUsage>& reported, Usage& usage) {
   if (reported) {
     usage.input_tokens = reported->prompt_tokens.value_or(0);
+    // Bounded, because Usage::input_tokens includes the cached tokens by definition.
+    usage.cached_input_tokens =
+        std::min(reported->prompt_tokens_details.value_or(OpenAiPromptDetails{})
+                     .cached_tokens.value_or(0),
+                 usage.input_tokens);
     usage.output_tokens = reported->completion_tokens.value_or(0);
   }
 }

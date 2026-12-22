@@ -298,14 +298,25 @@ TEST_CASE("a response cut by the token limit names the limit") {
   }
   SECTION("reasoning used the whole limit") {
     openai.sampling.max_tokens = 64;
-    const auto error =
-        failed_turn(openai, scripted_response(openai_delta(R"({"content":""})") +
-                                              openai_end("length")));
-    CHECK(error.category == ErrorCategory::resource_limit);
-    CHECK(error.message ==
-          "model output reached its token limit (SamplingConfig::max_tokens = 64) "
-          "before producing any text or tool call; reasoning tokens count toward the "
-          "limit");
+    anthropic.sampling.max_tokens = 64;
+    // Claude was still thinking, so its block never ends.
+    const std::string open_thinking =
+        R"(data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}})"
+        "\n\n";
+    for (const auto& error :
+         {failed_turn(openai, scripted_response(openai_delta(R"({"content":""})") +
+                                                openai_end("length"))),
+          failed_turn(
+              anthropic,
+              scripted_response(frames::anthropic_message_start("msg_test", {}, 2) +
+                                open_thinking +
+                                frames::anthropic_message_end("max_tokens", 64)))}) {
+      CHECK(error.category == ErrorCategory::resource_limit);
+      CHECK(error.message ==
+            "model output reached its token limit (SamplingConfig::max_tokens = 64) "
+            "before producing any text or tool call; reasoning tokens count toward the "
+            "limit");
+    }
   }
   SECTION("plain text still completes") {
     for (const std::string_view reason :

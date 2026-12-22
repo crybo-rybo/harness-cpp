@@ -139,13 +139,66 @@ token_limit_message(const ModelResponse& response, const bool typed,
 // An empty text block is representable on the wire - an Anthropic content block
 // that opens and never receives a delta, for one - but nothing downstream can
 // carry it: persistence rejects it and providers reject it on the next request.
-// Dropping it here keeps the committed history encodable by construction.
-void drop_empty_text_blocks(std::vector<ContentBlock>& content) {
-  const auto removed = std::ranges::remove_if(content, [](const ContentBlock& block) {
+// Dropping it here keeps the committed history encodable by construction. Each thinking
+// block keeps its place among the blocks that remain.
+void drop_empty_text_blocks(ModelResponse& response) {
+  std::vector<ContentBlock> kept;
+  kept.reserve(response.content.size());
+  auto thinking = response.thinking.begin();
+  const auto place_thinking = [&](const std::size_t position) {
+    for (; thinking != response.thinking.end() && thinking->position == position;
+         ++thinking) {
+      thinking->position = kept.size();
+    }
+  };
+  for (std::size_t index = 0; index < response.content.size(); ++index) {
+    place_thinking(index);
+    auto& block = response.content[index];
     const auto* text = std::get_if<TextBlock>(&block);
-    return text != nullptr && text->text.empty();
-  });
-  content.erase(removed.begin(), removed.end());
+    if (text == nullptr || !text->text.empty()) {
+      kept.push_back(std::move(block));
+    }
+  }
+  place_thinking(response.content.size());
+  response.content = std::move(kept);
+}
+
+// Claude refuses a thinking block when something before it changed, and `{}` has
+// replaced the arguments of each call that has an error. The blocks before the first
+// such call stay valid.
+void drop_thinking_after_replaced_call(
+    ModelResponse& response, const std::vector<std::optional<Error>>& argument_errors) {
+  std::size_t call = 0;
+  for (std::size_t index = 0; index < response.content.size(); ++index) {
+    if (std::holds_alternative<ToolCallBlock>(response.content[index]) &&
+        argument_errors[call++]) {
+      std::erase_if(response.thinking, [index](const ThinkingBlock& block) {
+        return block.position > index;
+      });
+      return;
+    }
+  }
+}
+
+// Adds an assistant message that the turn sends back to the model, with the thinking
+// that came with it.
+void push_assistant(ModelRequest& request, Message assistant,
+                    std::vector<ThinkingBlock> thinking) {
+  if (!thinking.empty()) {
+    request.thinking.push_back(
+        {.message = request.messages.size(), .blocks = std::move(thinking)});
+  }
+  request.messages.push_back(std::move(assistant));
+}
+
+// Adds `count` to `total` unless the sum would overflow.
+[[nodiscard]] bool add_tokens(std::uint64_t& total,
+                              const std::uint64_t count) noexcept {
+  if (count > std::numeric_limits<std::uint64_t>::max() - total) {
+    return false;
+  }
+  total += count;
+  return true;
 }
 
 // The text of a typed turn's reply that holds its answer: the last block, since Claude
@@ -251,7 +304,7 @@ TurnMachine::on_model_completed(ModelResponse response,
     // Nothing the response holds can be sent back.
     return repeat_request(std::move(response.provider_request_id), observed_at);
   }
-  drop_empty_text_blocks(response.content);
+  drop_empty_text_blocks(response);
   // Checked before anything is parsed: a call cut short is rarely valid JSON, and
   // the parse error would hide the cause.
   if (auto cut = token_limit_message(response, answer_format_ != nullptr,
@@ -380,7 +433,7 @@ MachineAction TurnMachine::finish_tool_round(AwaitingToolState& awaiting,
     results.content.emplace_back(std::move(call.result).value());
   }
   auto& request = mutable_request();
-  request.messages.push_back(std::move(awaiting.assistant));
+  push_assistant(request, std::move(awaiting.assistant), std::move(awaiting.thinking));
   request.messages.push_back(std::move(results));
   if (tool_policy_.max_tool_calls && tool_call_count_ >= *tool_policy_.max_tool_calls) {
     if (answer_deferred()) {
@@ -511,17 +564,19 @@ MachineAction TurnMachine::reject_answer(ModelResponse response,
       .role = Role::user,
       .content = {TextBlock{.text = correction(reason, answer_format_->schema)}},
   };
-  if (!reserve_exchange_bytes(saturating_payload_add(message_payload_bytes(answer),
-                                                     message_payload_bytes(request)))) {
+  if (!reserve_exchange_bytes(saturating_payload_add(
+          thinking_payload_bytes(response.thinking),
+          saturating_payload_add(message_payload_bytes(answer),
+                                 message_payload_bytes(request))))) {
     return fail_response(
         ErrorCategory::resource_limit,
         "rejected answer exceeds the remaining Conversation byte limit",
         std::move(response.provider_request_id));
   }
-  auto& messages = mutable_request().messages;
-  rejected_answers_.push_back(messages.size());
-  messages.push_back(std::move(answer));
-  messages.push_back(std::move(request));
+  auto& pending = mutable_request();
+  rejected_answers_.push_back(pending.messages.size());
+  push_assistant(pending, std::move(answer), std::move(response.thinking));
+  pending.messages.push_back(std::move(request));
   return start_request(observed_at);
 }
 
@@ -537,17 +592,21 @@ MachineAction TurnMachine::fail_without_answer(std::string provider_request_id) 
 MachineAction
 TurnMachine::begin_tool_round(ModelResponse response,
                               std::vector<std::optional<Error>> argument_errors) {
+  drop_thinking_after_replaced_call(response, argument_errors);
   Message assistant{
       .role = Role::assistant,
       .content = std::move(response.content),
   };
-  if (!reserve_exchange_bytes(message_payload_bytes(assistant))) {
+  if (!reserve_exchange_bytes(
+          saturating_payload_add(message_payload_bytes(assistant),
+                                 thinking_payload_bytes(response.thinking)))) {
     return fail_response(ErrorCategory::resource_limit,
                          "tool response exceeds the remaining Conversation byte limit",
                          std::move(response.provider_request_id));
   }
 
   AwaitingToolState awaiting{
+      .thinking = std::move(response.thinking),
       .provider_request_id = std::move(response.provider_request_id),
   };
   PublishToolBatch batch{};
@@ -613,6 +672,11 @@ MachineAction TurnMachine::complete_turn(ModelResponse response,
       .role = Role::assistant,
       .content = std::move(response.content),
   };
+  // The commit takes only the messages. The thinking they came with is never sent
+  // again, so its bytes make room for the reply.
+  for (const auto& held : request_->thinking) {
+    exchange_payload_bytes_ -= thinking_payload_bytes(held.blocks);
+  }
   if (!reserve_exchange_bytes(message_payload_bytes(assistant))) {
     return fail_response(ErrorCategory::resource_limit,
                          "completion exceeds the remaining Conversation byte limit",
@@ -705,14 +769,10 @@ bool TurnMachine::spend_round() noexcept {
 }
 
 bool TurnMachine::add_usage(const Usage& usage) noexcept {
-  constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
-  if (usage.input_tokens > maximum - usage_.input_tokens ||
-      usage.output_tokens > maximum - usage_.output_tokens) {
-    return false;
-  }
-  usage_.input_tokens += usage.input_tokens;
-  usage_.output_tokens += usage.output_tokens;
-  return true;
+  return add_tokens(usage_.input_tokens, usage.input_tokens) &&
+         add_tokens(usage_.cached_input_tokens, usage.cached_input_tokens) &&
+         add_tokens(usage_.cache_write_input_tokens, usage.cache_write_input_tokens) &&
+         add_tokens(usage_.output_tokens, usage.output_tokens);
 }
 
 bool TurnMachine::reserve_exchange_bytes(const std::size_t bytes) noexcept {

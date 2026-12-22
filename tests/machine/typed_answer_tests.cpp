@@ -263,12 +263,29 @@ TEST_CASE("an enforcement failure in an untyped turn is a protocol error") {
 }
 
 TEST_CASE("a rejected answer and its correction must fit the exchange budget") {
+  auto response = text_response("Yes.");
+  response.thinking = {{.value = ThinkingText{.signature = "signature"}}};
+  // The size of the correction is the machine's own, so an unlimited turn measures it.
+  auto unlimited = make_typed_machine(true, tool_policy());
+  begin(unlimited);
+  const auto corrected = unlimited.on_model_completed(response, at(1ms));
+  const auto& messages = expect_action<IssueModelRequest>(corrected).request->messages;
+  REQUIRE(messages.size() == 3);
+  const auto needed = message_payload_bytes(messages[1]) +
+                      message_payload_bytes(messages[2]) +
+                      thinking_payload_bytes(response.thinking);
+
   auto tools = tool_policy();
-  tools.max_exchange_bytes = 64;
+  tools.max_exchange_bytes = needed;
+  auto fitting = make_typed_machine(true, tools);
+  begin(fitting);
+  static_cast<void>(
+      expect_action<IssueModelRequest>(fitting.on_model_completed(response, at(1ms))));
+
+  tools.max_exchange_bytes = needed - 1;
   auto machine = make_typed_machine(true, tools);
   begin(machine);
-
-  const auto rejected = machine.on_model_completed(text_response("Yes."), at(1ms));
+  const auto rejected = machine.on_model_completed(std::move(response), at(1ms));
   const auto& error = expect_action<ErrorEvent>(rejected).error;
   CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(error.message ==

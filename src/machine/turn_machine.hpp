@@ -115,6 +115,7 @@ private:
 
   struct AwaitingToolState {
     Message assistant{};
+    std::vector<ThinkingBlock> thinking{};
     std::vector<PendingToolCall> calls{};
     std::size_t results_received{};
     std::string provider_request_id{};

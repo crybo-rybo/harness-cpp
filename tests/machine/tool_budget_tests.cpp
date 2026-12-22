@@ -21,8 +21,8 @@ TEST_CASE("usage overflow is rejected instead of wrapping") {
     auto issue = machine.on_tool_result(tool_result("call-1", "{}"), at(1ms));
     static_cast<void>(expect_action<IssueModelRequest>(issue));
 
-    auto final =
-        final_response("done", final_usage.input_tokens, final_usage.output_tokens);
+    auto final = final_response();
+    final.usage = final_usage;
     const auto overflow = machine.on_model_completed(std::move(final), at(0ms));
     CHECK(expect_action<ErrorEvent>(overflow).error.category ==
           harnesscpp::ErrorCategory::protocol);
@@ -36,6 +36,17 @@ TEST_CASE("usage overflow is rejected instead of wrapping") {
   SECTION("output usage") {
     overflow_after({.output_tokens = std::numeric_limits<std::uint64_t>::max()},
                    {.output_tokens = 1});
+  }
+
+  SECTION("cached input") {
+    overflow_after({.cached_input_tokens = std::numeric_limits<std::uint64_t>::max()},
+                   {.cached_input_tokens = 1});
+  }
+
+  SECTION("input written to the cache") {
+    overflow_after(
+        {.cache_write_input_tokens = std::numeric_limits<std::uint64_t>::max()},
+        {.cache_write_input_tokens = 1});
   }
 }
 
@@ -128,6 +139,51 @@ TEST_CASE("final completion must fit the remaining exchange budget") {
   const auto& error = expect_action<ErrorEvent>(rejected).error;
   CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(error.provider_request_id == "final-request");
+}
+
+TEST_CASE("thinking takes up the exchange budget until the turn commits") {
+  auto response = tool_response();
+  response.thinking = {
+      {.value = ThinkingText{.thinking = std::string(30, 't'),
+                             .signature = std::string(20, 's')}},
+      {.value = RedactedThinking{.data = std::string(14, 'r')}},
+  };
+  constexpr std::size_t thinking_bytes = 64;
+  const auto call_bytes = content_payload_bytes(response.content.front());
+  const auto result = tool_result("call-1", "{}");
+  auto tools = tool_policy();
+
+  SECTION("a round must fit with its thinking") {
+    tools.max_exchange_bytes = call_bytes + thinking_bytes - 1;
+    auto machine = make_machine(retry_policy(), tools);
+    begin(machine);
+    const auto rejected = machine.on_model_completed(std::move(response), at(0ms));
+    CHECK(expect_action<ErrorEvent>(rejected).error.category ==
+          harnesscpp::ErrorCategory::resource_limit);
+  }
+
+  SECTION("the reply takes the bytes the thinking leaves") {
+    tools.max_exchange_bytes =
+        call_bytes + thinking_bytes + content_payload_bytes(result);
+    for (const std::size_t excess : {0, 1}) {
+      CAPTURE(excess);
+      auto machine = make_machine(retry_policy(), tools);
+      begin(machine);
+      const auto published = machine.on_model_completed(response, at(0ms));
+      CHECK(only_tool_call(published).remaining_exchange_bytes ==
+            content_payload_bytes(result));
+      static_cast<void>(
+          expect_action<IssueModelRequest>(machine.on_tool_result(result, at(1ms))));
+      const auto finished = machine.on_model_completed(
+          final_response(std::string(thinking_bytes + excess, 'a')), at(2ms));
+      if (excess == 0) {
+        CHECK(expect_action<CompletionEvent>(finished).transcript.size() == 4);
+      } else {
+        CHECK(expect_action<ErrorEvent>(finished).error.category ==
+              harnesscpp::ErrorCategory::resource_limit);
+      }
+    }
+  }
 }
 
 TEST_CASE("framework failures preserve their own provider correlation") {

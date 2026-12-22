@@ -144,7 +144,8 @@ struct ResourceLimits {
   /// Maximum Conversation payload bytes, including the system prompt, text, tool
   /// identifiers and names, and serialized arguments/results. JSON envelope syntax
   /// and allocator overhead are excluded. The limit covers committed history plus
-  /// the pending exchange and is checked by the Harness, not by from_json().
+  /// the pending exchange and is checked by the Harness, not by from_json(). Claude's
+  /// reasoning counts too while its turn runs, and is dropped at the end of the turn.
   /// Conversation::keep_last_turns() makes room.
   std::size_t max_conversation_bytes{std::size_t{16} * 1024 * 1024};
 };
@@ -174,6 +175,17 @@ struct Config {
   SamplingConfig sampling{};
   /// Reasoning behavior requested from the provider.
   ReasoningMode reasoning_mode{ReasoningMode::provider_default};
+  /// Whether requests ask Claude to cache their prompt, so that the next tool round or
+  /// turn reads what it repeats at a tenth of the input price or less.
+  ///
+  /// What a request adds is written to the cache for five minutes at 1.25 times the
+  /// input price. Turn caching off for prompts that nothing follows up in that time,
+  /// and for an Anthropic-compatible endpoint that rejects a top-level `cache_control`.
+  /// Claude leaves a prompt below the model's minimum size uncached, at no extra cost.
+  ///
+  /// It has no effect with the OpenAI-compatible dialect, whose servers cache on their
+  /// own. Usage reports what was read and written.
+  bool prompt_caching{true};
   /// Retry behavior for transient pre-output failures.
   RetryPolicy retry{};
   /// Network time bounds.

@@ -97,6 +97,28 @@ TEST_CASE("OpenAI stream usage objects replace previous totals") {
   REQUIRE(event(*adapter, state, "[DONE]"));
 }
 
+TEST_CASE("OpenAI prompt tokens already include the cached ones") {
+  const auto adapter = openai_adapter();
+  const auto usage_of = [&adapter](const std::string_view details) {
+    ProviderDecodeState state{};
+    apply(
+        *adapter, state,
+        R"({"id":"chatcmpl-stream","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}],"usage":{"prompt_tokens":2006,"completion_tokens":300,"prompt_tokens_details":)" +
+            std::string{details} + "}}");
+    CHECK(state.response.usage.input_tokens == 2006);
+    CHECK(state.response.usage.cache_write_input_tokens == 0);
+    return state.response.usage.cached_input_tokens;
+  };
+  CHECK(usage_of(R"({"cached_tokens":1920,"audio_tokens":0})") == 1920);
+  CHECK(usage_of(R"({"cached_tokens":2007})") == 2006);
+  // Compatible servers leave the details out in several ways.
+  for (const std::string_view absent :
+       {"null", "{}", "[]", R"({"cached_tokens":null})"}) {
+    CAPTURE(absent);
+    CHECK(usage_of(absent) == 0);
+  }
+}
+
 TEST_CASE("OpenAI stream preserves interleaved tool fragments in index order") {
   const auto adapter = openai_adapter();
   ProviderDecodeState state{};

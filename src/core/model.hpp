@@ -39,6 +39,31 @@ struct AnswerFormat {
   bool beside_tools{};
 };
 
+// The model's reasoning as Claude sends it. Claude refuses a block that comes back
+// changed, so every string is kept byte for byte.
+struct ThinkingText {
+  std::string thinking{};
+  std::string signature{};
+};
+
+struct RedactedThinking {
+  std::string data{};
+};
+
+// Kept beside the content blocks rather than as one of them, so that no message the
+// turn commits or shows to the host can hold it.
+struct ThinkingBlock {
+  // How many of the message's content blocks stand before this one.
+  std::size_t position{};
+  std::variant<ThinkingText, RedactedThinking> value{};
+};
+
+// The thinking of one assistant message in ModelRequest::messages.
+struct MessageThinking {
+  std::size_t message{};
+  std::vector<ThinkingBlock> blocks{};
+};
+
 struct ModelRequest {
   std::string system_prompt{};
   // The Conversation's committed history as of send time, immutable for as long
@@ -48,6 +73,8 @@ struct ModelRequest {
   // What this turn adds on top of the history: the user message, then one pair
   // of messages per tool round. Owned by the turn machine alone.
   std::vector<Message> messages{};
+  // The model needs its reasoning until the turn ends, and the commit drops all of it.
+  std::vector<MessageThinking> thinking{};
   SchemaSnapshot tools{};
   // The format this request constrains the model's reply to, or null for free text.
   std::shared_ptr<const AnswerFormat> answer_format{};
@@ -72,6 +99,8 @@ struct ModelRefusal {
 
 struct ModelResponse {
   std::vector<ContentBlock> content{};
+  // In the order the blocks arrived, so by position.
+  std::vector<ThinkingBlock> thinking{};
   FinishReason finish_reason{FinishReason::unknown};
   // Set beside FinishReason::length when the context window, and not the requested
   // token limit, ended the response.
@@ -122,6 +151,28 @@ message_payload_bytes(const Message& message) noexcept {
   std::size_t total = 0;
   for (const auto& block : message.content) {
     total = saturating_payload_add(total, content_payload_bytes(block));
+  }
+  return total;
+}
+
+[[nodiscard]] inline std::size_t
+content_payload_bytes(const ThinkingText& block) noexcept {
+  return saturating_payload_add(block.thinking.size(), block.signature.size());
+}
+
+[[nodiscard]] inline std::size_t
+content_payload_bytes(const RedactedThinking& block) noexcept {
+  return block.data.size();
+}
+
+[[nodiscard]] inline std::size_t
+thinking_payload_bytes(const std::vector<ThinkingBlock>& blocks) noexcept {
+  std::size_t total = 0;
+  for (const auto& block : blocks) {
+    total = saturating_payload_add(
+        total,
+        std::visit([](const auto& value) { return content_payload_bytes(value); },
+                   block.value));
   }
   return total;
 }

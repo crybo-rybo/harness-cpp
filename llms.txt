@@ -11,7 +11,7 @@ Each link is relative to this checkout.
 
 - [Install and quickstart](README.md): CMake FetchContent and instructions for running the Ollama example.
 - [Task guide](docs/guide.md): registration, typed answers, tool policy, errors and persistence.
-- [Provider configuration](docs/providers.md): dialects, URLs, required capabilities and the extra request of a typed turn with tools.
+- [Provider configuration](docs/providers.md): dialects, URLs, required capabilities, Claude's prompt caching and reasoning, and the extra request of a typed turn with tools.
 - [Architecture](docs/architecture.md): call update() on the host thread after asynchronous send(). Turns of different conversations run at the same time and finish in any order.
 - [Cookbook](docs/cookbook.md): build examples and inspect schemas offline.
 - [schemacpp integration](docs/schemacpp.md): dependency setup, canonical JSON, duplicate keys and Base64 byte limits.

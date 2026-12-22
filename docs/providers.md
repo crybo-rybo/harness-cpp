@@ -33,6 +33,39 @@ harnesscpp::Config anthropic(std::string key, std::string model) {
 `sampling.max_tokens` value (default 4096). Leave `sampling.temperature` and
 `sampling.top_p` unset: current Claude models reject both.
 
+### Prompt caching
+
+Every tool round and every turn sends the whole conversation again. harness-cpp asks
+Claude to cache it, so the next request reads what it repeats at a tenth of the input
+price or less. What a request adds is written to the cache for five minutes, at 1.25
+times the input price.
+
+Set `Config::prompt_caching` to `false` if your prompts are rarely followed up within
+five minutes, because you then pay for writes that nothing reads. Do the same for an
+Anthropic-compatible endpoint that rejects a top-level `cache_control`.
+
+- Claude does not cache a prompt below a minimum size, which is 512 to 4096 tokens
+  depending on the model. That is no error and costs nothing extra.
+- After a change to the system prompt, a tool or the answer type, the next request
+  writes the conversation again. A plain turn after a typed one is such a change.
+- The first request after `max_tool_calls_per_turn` is spent reads only the tools and
+  the system prompt from the cache.
+
+`Completion::usage` shows whether it pays off. `input_tokens` counts all input,
+`cached_input_tokens` the part read from the cache, and `cache_write_input_tokens` the
+part written to it.
+
+### Reasoning
+
+Current Claude models can reason before they answer or call a tool. harness-cpp sends
+that reasoning back unchanged with each tool result and each correction of a typed
+answer, so the model does not lose its thread within a turn. When the turn ends, the
+reasoning is dropped. It is never shown to your application or saved with the
+conversation, and the next turn starts without it. That turn therefore writes the
+previous one to the cache again, from its first reasoning on.
+
+While the turn runs, the reasoning counts toward `ResourceLimits::max_conversation_bytes`.
+
 ## OpenAI-compatible Chat Completions
 
 ```cpp
@@ -59,6 +92,8 @@ The library adds the authorization header. Keep credentials out of source code.
 | Typed answers with tools | Both in every request | One extra request |
 | `sampling.max_tokens` | `max_tokens` | `max_completion_tokens` at `api.openai.com` and `*.openai.azure.com`, `max_tokens` elsewhere |
 | `max_tool_calls_per_turn` | `tool_choice` of type `none` | `tool_choice` set to `none` |
+| Prompt caching | On by default, see [above](#prompt-caching) | Up to the server |
+| `Usage::cached_input_tokens` | `cache_read_input_tokens` | `prompt_tokens_details.cached_tokens`, or zero without it |
 
 1. Try `send_and_wait()` with an empty registry to check streaming text.
    `Harness::validate(config)` only checks local settings.
