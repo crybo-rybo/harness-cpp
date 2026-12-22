@@ -1,9 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/turn_id.hpp>
-#include <harnesscpp/unique_function.hpp>
 #include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
@@ -60,13 +60,13 @@ struct ToolCallContext {
 /// get a generated decoder that enforces the schema it generates, unless a
 /// schemacpp::DecodeOptions given at registration lets it accept more than the schema
 /// states.
-using ToolHandler = UniqueFunction<Result<schemacpp::Json>(schemacpp::Json)>;
+using ToolHandler = std::move_only_function<Result<schemacpp::Json>(schemacpp::Json)>;
 
 /// Move-only type-erased dynamic tool handler that also receives its call identity.
 ///
 /// Identical to ToolHandler apart from the leading ToolCallContext, whose string
 /// views are borrowed for the invocation only.
-using ContextualToolHandler =
-    UniqueFunction<Result<schemacpp::Json>(const ToolCallContext&, schemacpp::Json)>;
+using ContextualToolHandler = std::move_only_function<Result<schemacpp::Json>(
+    const ToolCallContext&, schemacpp::Json)>;
 
 } // namespace harnesscpp

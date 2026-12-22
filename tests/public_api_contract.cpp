@@ -1,5 +1,3 @@
-#include <algorithm>
-#include <array>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
@@ -88,12 +86,13 @@ static_assert(!std::is_copy_constructible_v<harnesscpp::Turn>);
 static_assert(!std::is_copy_assignable_v<harnesscpp::Turn>);
 static_assert(std::is_move_constructible_v<harnesscpp::Harness>);
 static_assert(!std::is_copy_constructible_v<harnesscpp::Harness>);
-static_assert(std::is_move_constructible_v<harnesscpp::UniqueFunction<void()>>);
-static_assert(!std::is_copy_constructible_v<harnesscpp::UniqueFunction<void()>>);
-static_assert(std::is_move_constructible_v<harnesscpp::ToolHandler>);
-static_assert(!std::is_copy_constructible_v<harnesscpp::ToolHandler>);
-static_assert(std::is_move_constructible_v<harnesscpp::ContextualToolHandler>);
-static_assert(!std::is_copy_constructible_v<harnesscpp::ContextualToolHandler>);
+// Callbacks and handlers are the standard library's move-only wrapper.
+static_assert(std::same_as<harnesscpp::TextDeltaCallback,
+                           std::move_only_function<void(std::string_view)>>);
+static_assert(
+    std::same_as<
+        harnesscpp::ToolHandler,
+        std::move_only_function<harnesscpp::Result<schemacpp::Json>(schemacpp::Json)>>);
 
 // Callbacks are move-only and every member is optional, so a default-constructed
 // TurnCallbacks is a valid "observe nothing" turn.
@@ -102,23 +101,19 @@ static_assert(std::is_move_constructible_v<harnesscpp::TurnCallbacks>);
 static_assert(!std::is_copy_constructible_v<harnesscpp::TurnCallbacks>);
 
 // The two add_dynamic() overloads are separated by the handler's arity alone, so
-// each lambda shape has to reach exactly one of them. A converting constructor that
-// did not constrain on invocability would make both of these ambiguous.
-using PlainToolLambda =
-    decltype([](schemacpp::Json input) -> harnesscpp::Result<schemacpp::Json> {
-      return input;
-    });
-using ContextualToolLambda =
-    decltype([](const harnesscpp::ToolCallContext&,
-                schemacpp::Json input) -> harnesscpp::Result<schemacpp::Json> {
-      return input;
-    });
-static_assert(std::is_constructible_v<harnesscpp::ToolHandler, PlainToolLambda>);
-static_assert(!std::is_constructible_v<harnesscpp::ToolHandler, ContextualToolLambda>);
-static_assert(
-    std::is_constructible_v<harnesscpp::ContextualToolHandler, ContextualToolLambda>);
-static_assert(
-    !std::is_constructible_v<harnesscpp::ContextualToolHandler, PlainToolLambda>);
+// each lambda shape has to reach exactly one of them.
+template <typename Handler>
+concept registry_accepts_dynamic =
+    requires(harnesscpp::ToolRegistry& registry, Handler handler) {
+      registry.add_dynamic(harnesscpp::ToolDefinition{}, std::move(handler));
+    };
+static_assert(registry_accepts_dynamic<
+              decltype([](schemacpp::Json input)
+                           -> harnesscpp::Result<schemacpp::Json> { return input; })>);
+static_assert(registry_accepts_dynamic<
+              decltype([](const harnesscpp::ToolCallContext&, schemacpp::Json input)
+                           -> harnesscpp::Result<schemacpp::Json> { return input; })>);
+static_assert(!registry_accepts_dynamic<decltype([] {})>);
 
 static_assert(std::is_move_constructible_v<harnesscpp::ResponseFormat>);
 static_assert(!std::is_copy_constructible_v<harnesscpp::ResponseFormat>);
@@ -274,108 +269,6 @@ bool errors_describe_themselves_in_one_line() {
              "busy";
 }
 
-struct LvalueSink {
-  void operator()(std::string_view) & {}
-};
-static_assert(std::is_constructible_v<harnesscpp::TextDeltaCallback, LvalueSink>);
-static_assert(requires(harnesscpp::TurnCallbacks& callbacks) {
-  callbacks.on_finished.reset();
-});
-
-bool move_only_callback_works() {
-  bool callback_ran = false;
-  harnesscpp::UniqueFunction<void()> source{
-      [owned = std::make_unique<int>(7), &callback_ran] {
-        callback_ran = *owned == 7;
-      }};
-  harnesscpp::UniqueFunction<void()> target;
-  target = std::move(source);
-  // UniqueFunction explicitly guarantees an empty, inspectable moved-from state.
-  // NOLINTNEXTLINE(bugprone-use-after-move)
-  if (source || !target) {
-    return false;
-  }
-
-  auto moved = std::move(target);
-  moved();
-  moved.reset();
-  if (!callback_ran || moved) {
-    return false;
-  }
-
-  harnesscpp::UniqueFunction<int(int)> add_one{[](int value) { return value + 1; }};
-  if (add_one(41) != 42) {
-    return false;
-  }
-
-  try {
-    moved();
-  } catch (const std::bad_function_call&) {
-    return true;
-  }
-  return false;
-}
-
-bool nonvoid_callable_in_void_signature_works() {
-  std::string buffer;
-  harnesscpp::UniqueFunction<void(std::string_view)> sink{
-      [&buffer](std::string_view chunk) -> std::string& {
-        return buffer.append(chunk);
-      }};
-  sink("hello ");
-  sink("world");
-  if (buffer != "hello world") {
-    return false;
-  }
-
-  std::string via_callbacks;
-  harnesscpp::TurnCallbacks callbacks{
-      .on_text_delta = [&via_callbacks](std::string_view chunk) -> std::string& {
-        return via_callbacks.append(chunk);
-      },
-  };
-  callbacks.on_text_delta("delta");
-  return via_callbacks == "delta";
-}
-
-struct Probe {
-  void member() const {}
-};
-
-bool null_pointer_callables_are_empty() {
-  const harnesscpp::UniqueFunction<void()> from_null_function{
-      static_cast<void (*)()>(nullptr)};
-  if (from_null_function) {
-    return false;
-  }
-
-  const harnesscpp::UniqueFunction<void(const Probe&)> from_null_member{
-      static_cast<void (Probe::*)() const>(nullptr)};
-  if (from_null_member) {
-    return false;
-  }
-
-  auto empty = harnesscpp::UniqueFunction<void()>{static_cast<void (*)()>(nullptr)};
-  bool threw = false;
-  try {
-    empty();
-  } catch (const std::bad_function_call&) {
-    threw = true;
-  }
-  if (!threw) {
-    return false;
-  }
-
-  harnesscpp::UniqueFunction<void(const Probe&)> live_member{&Probe::member};
-  if (!live_member) {
-    return false;
-  }
-  live_member(Probe{});
-
-  harnesscpp::UniqueFunction<int()> live_function{+[] { return 7; }};
-  return static_cast<bool>(live_function) && live_function() == 7;
-}
-
 bool moved_from_turn_handle_is_inert() {
   auto harness = harnesscpp::Harness::create(harnesscpp::Config{
       .base_url = "http://127.0.0.1:1",
@@ -459,14 +352,8 @@ int main() {
     return 1;
   }
 
-  // The runtime checks that live in their own functions, run in one pass so
-  // main stays within the complexity limit as the list grows.
-  constexpr std::array runtime_checks{
-      &enumerators_have_names,           &errors_describe_themselves_in_one_line,
-      &move_only_callback_works,         &nonvoid_callable_in_void_signature_works,
-      &null_pointer_callables_are_empty, &moved_from_turn_handle_is_inert,
-  };
-  return std::ranges::all_of(runtime_checks, [](const auto check) { return check(); })
+  return enumerators_have_names() && errors_describe_themselves_in_one_line() &&
+                 moved_from_turn_handle_is_inert()
              ? 0
              : 1;
 }

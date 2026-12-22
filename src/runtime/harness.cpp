@@ -5,7 +5,6 @@
 #include "kernel/transport/curl_transport.hpp"
 #include "runtime/config.hpp"
 #include "runtime/pump.hpp"
-#include "runtime/test_access.hpp"
 #include "runtime/tool_registry_impl.hpp"
 #include "runtime/turn_impl.hpp"
 #include "runtime/worker.hpp"
@@ -101,27 +100,20 @@ prepare_response(std::optional<ResponseFormat> format, const ToolRegistry& tools
 
 class Harness::Impl final {
 public:
-  /// Starts a Harness from components whose entry-point-specific checks have
-  /// already succeeded.
-  [[nodiscard]] static Result<Harness>
-  start(Config config, std::unique_ptr<detail::ProviderAdapter> provider,
-        std::unique_ptr<detail::Transport> transport, ToolRegistry tools,
-        detail::WorkerEnvironment environment);
-
   Impl(Config config, std::unique_ptr<detail::ProviderAdapter> provider,
        std::shared_ptr<detail::Transport> transport, ToolRegistry tools,
-       detail::WorkerEnvironment environment)
+       const std::uint64_t retry_jitter_seed)
       : config_(std::move(config)),
         commands_(std::make_shared<detail::CommandQueue>(transport)),
         events_(std::make_shared<detail::EventQueue>()), pump_(events_),
         tools_(std::move(tools)),
         worker_([config = config_, provider = std::move(provider),
                  transport = std::move(transport), commands = commands_,
-                 events = events_, environment = std::move(environment)](
-                    const std::stop_token& stopped) mutable {
+                 events = events_,
+                 retry_jitter_seed](const std::stop_token& stopped) mutable {
           detail::WorkerActor actor{std::move(config),    std::move(provider),
                                     std::move(transport), std::move(commands),
-                                    std::move(events),    std::move(environment)};
+                                    std::move(events),    retry_jitter_seed};
           actor.run(stopped);
         }) {
     // An adopted registry that was already moved from would otherwise leave
@@ -226,21 +218,6 @@ public:
   std::uint64_t next_turn_id_{};
 };
 
-Result<Harness> Harness::Impl::start(Config config,
-                                     std::unique_ptr<detail::ProviderAdapter> provider,
-                                     std::unique_ptr<detail::Transport> transport,
-                                     ToolRegistry tools,
-                                     detail::WorkerEnvironment environment) {
-  return detail::translate_worker_start_failure<Harness>(
-      [config = std::move(config), provider = std::move(provider),
-       transport = std::move(transport), tools = std::move(tools),
-       environment = std::move(environment)]() mutable {
-        return Harness{std::make_unique<Impl>(std::move(config), std::move(provider),
-                                              std::move(transport), std::move(tools),
-                                              std::move(environment))};
-      });
-}
-
 Harness::Harness(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
 Harness::~Harness() = default;
@@ -257,9 +234,11 @@ Result<Harness> Harness::create(Config config, ToolRegistry tools) {
     return std::unexpected(std::move(status.error()));
   }
   const auto retry_jitter_seed = make_retry_jitter_seed(transport.get());
-  return Impl::start(std::move(config), std::move(provider), std::move(transport),
-                     std::move(tools),
-                     detail::WorkerEnvironment{.retry_jitter_seed = retry_jitter_seed});
+  return detail::translate_worker_start_failure<Harness>([&] {
+    return Harness{std::make_unique<Impl>(std::move(config), std::move(provider),
+                                          std::move(transport), std::move(tools),
+                                          retry_jitter_seed)};
+  });
 }
 
 Status Harness::validate(const Config& config) {
@@ -375,28 +354,5 @@ Result<Completion> Harness::wait_for_turn(Conversation& conversation,
 UpdateStats Harness::update(const UpdateOptions options) {
   return impl_ == nullptr ? UpdateStats{} : impl_->pump_.update(options);
 }
-
-namespace detail {
-
-Result<Harness> HarnessTestAccess::create(Config config,
-                                          std::unique_ptr<ProviderAdapter> provider,
-                                          std::unique_ptr<Transport> transport,
-                                          const std::uint64_t retry_jitter_seed,
-                                          WorkerTimeSource time, ToolRegistry tools) {
-  if (auto status = validate_config(config); !status) {
-    return std::unexpected(std::move(status.error()));
-  }
-  if (!provider || !transport) {
-    return std::unexpected(
-        detail::make_error(ErrorCategory::invalid_config,
-                           "provider and transport components must not be empty"));
-  }
-  return Harness::Impl::start(std::move(config), std::move(provider),
-                              std::move(transport), std::move(tools),
-                              WorkerEnvironment{.retry_jitter_seed = retry_jitter_seed,
-                                                .time = std::move(time)});
-}
-
-} // namespace detail
 
 } // namespace harnesscpp

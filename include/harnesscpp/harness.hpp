@@ -17,10 +17,6 @@
 
 namespace harnesscpp {
 
-namespace detail {
-class HarnessTestAccess;
-} // namespace detail
-
 /// Configured runtime that owns tools, network state, worker I/O, and callback
 /// delivery.
 ///
@@ -265,8 +261,6 @@ private:
                                                  std::optional<ResponseFormat> format);
 
   std::unique_ptr<Impl> impl_;
-
-  friend class detail::HarnessTestAccess;
 };
 
 template <typename Answer, schemacpp::SchemaMode Mode>

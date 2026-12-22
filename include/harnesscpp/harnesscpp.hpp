@@ -15,6 +15,5 @@
 #include <harnesscpp/tool_registry.hpp>
 #include <harnesscpp/turn.hpp>
 #include <harnesscpp/turn_id.hpp>
-#include <harnesscpp/unique_function.hpp>
 #include <harnesscpp/version.hpp>
 #include <schemacpp/schemacpp.hpp>

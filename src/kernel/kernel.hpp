@@ -16,10 +16,9 @@
 // for the kernel sources anyway.
 //
 // Kernel code may include only the standard library, libcurl, other kernel
-// headers, the public headers <harnesscpp/config.hpp>, <harnesscpp/error.hpp>,
-// <harnesscpp/turn_id.hpp>, and <harnesscpp/unique_function.hpp>, and schemacpp's
-// public C++23 JSON core headers <schemacpp/error.hpp> and <schemacpp/json.hpp>.
-// scripts/lint.sh checks that list.
+// headers, the public headers <harnesscpp/config.hpp>, <harnesscpp/error.hpp> and
+// <harnesscpp/turn_id.hpp>, and schemacpp's public C++23 JSON core headers
+// <schemacpp/error.hpp> and <schemacpp/json.hpp>. scripts/lint.sh checks that list.
 
 #if defined(__cpp_impl_reflection)
 #error "src/kernel/ is C++23 without reflection; compile it without -freflection"

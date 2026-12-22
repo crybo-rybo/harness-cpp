@@ -3,9 +3,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <harnesscpp/config.hpp>
 #include <harnesscpp/error.hpp>
-#include <harnesscpp/unique_function.hpp>
 #include <optional>
 #include <schemacpp/json.hpp>
 #include <stop_token>
@@ -37,7 +37,9 @@ struct TransportResult {
   std::string provider_request_id{};
 };
 
-using BodyChunkSink = UniqueFunction<Status(std::string_view)>;
+// Not std::move_only_function: on macOS clang-tidy reads the kernel against libc++,
+// which does not have it.
+using BodyChunkSink = std::function<Status(std::string_view)>;
 
 class Transport {
 public:

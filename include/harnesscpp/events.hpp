@@ -3,11 +3,11 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/message.hpp>
 #include <harnesscpp/tool.hpp>
 #include <harnesscpp/turn_id.hpp>
-#include <harnesscpp/unique_function.hpp>
 #include <limits>
 #include <optional>
 #include <schemacpp/json.hpp>
@@ -156,7 +156,7 @@ template <typename Answer> struct Answered {
 /// continues, so the model can correct itself. An error without a model_message,
 /// or a validator that throws, gives the model the fixed text a failing tool
 /// handler gives it.
-using AnswerValidator = UniqueFunction<Status(const schemacpp::Json&)>;
+using AnswerValidator = std::move_only_function<Status(const schemacpp::Json&)>;
 
 /// Asks a turn to end with a structured answer instead of free text.
 ///
@@ -236,16 +236,16 @@ struct ToolRejection {
 /// Callback for a coalesced fragment of streamed assistant text.
 ///
 /// The string view is borrowed only for the callback invocation.
-using TextDeltaCallback = UniqueFunction<void(std::string_view)>;
+using TextDeltaCallback = std::move_only_function<void(std::string_view)>;
 
 /// Callback observing a tool call after its result is posted to the worker.
-using ToolCallCallback = UniqueFunction<void(const ToolCall&)>;
+using ToolCallCallback = std::move_only_function<void(const ToolCall&)>;
 
 /// Callback admitting or refusing a tool call before its handler runs.
 ///
 /// An empty optional admits the call; a ToolRejection refuses it.
 using ToolAdmissionCallback =
-    UniqueFunction<std::optional<ToolRejection>(const ToolRequest&)>;
+    std::move_only_function<std::optional<ToolRejection>(const ToolRequest&)>;
 
 /// Callbacks delivered on the Harness::update() thread for one turn.
 ///
@@ -293,7 +293,7 @@ struct TurnCallbacks {
   /// Dropping the Turn handle does not suppress it. An empty callback is legal and
   /// requests no terminal delivery; the turn still terminates and commits or rolls back
   /// its Conversation as usual.
-  UniqueFunction<void(Result<Completion>)> on_finished{};
+  std::move_only_function<void(Result<Completion>)> on_finished{};
 };
 
 /// Callbacks for a turn sent with Harness::send<Answer>().
@@ -319,7 +319,7 @@ template <typename Answer> struct AnswerCallbacks {
   /// When non-empty, invoked once under the rules of TurnCallbacks::on_finished,
   /// with the answer and its Completion on success, and with the terminal Error on
   /// failure or cancellation.
-  UniqueFunction<void(Result<Answered<Answer>>)> on_finished{};
+  std::move_only_function<void(Result<Answered<Answer>>)> on_finished{};
 };
 
 } // namespace harnesscpp

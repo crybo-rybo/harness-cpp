@@ -8,7 +8,6 @@
 
 #include <cstdint>
 #include <deque>
-#include <functional>
 #include <harnesscpp/config.hpp>
 #include <memory>
 #include <optional>
@@ -18,34 +17,12 @@
 
 namespace harnesscpp::detail {
 
-// The worker's only two reads of real time. Both are empty in production,
-// meaning the real steady clock and CommandQueue::wait_pop_until; tests fill
-// them in so backoff and Retry-After scheduling are assertable to the
-// millisecond without waiting on a wall clock. Returning std::nullopt from
-// wait_until without stop or cancellation re-checks now() and keeps waiting
-// until now() >= deadline, so a fake wait_until must advance the clock.
-struct WorkerTimeSource {
-  std::move_only_function<MachineTimePoint()> now{};
-  std::move_only_function<std::optional<WorkerCommand>(
-      CommandQueue&, const std::stop_token&, MachineTimePoint)>
-      wait_until{};
-};
-
-// The rest of what the worker would otherwise read from its surroundings, in
-// one struct so the constructor stays within the six-argument limit. In
-// production the seed is randomized per Harness; tests pin it to make jitter
-// reproducible.
-struct WorkerEnvironment {
-  std::uint64_t retry_jitter_seed{};
-  WorkerTimeSource time{};
-};
-
 class WorkerActor final {
 public:
   WorkerActor(Config config, std::unique_ptr<ProviderAdapter> provider,
               std::shared_ptr<Transport> transport,
               std::shared_ptr<CommandQueue> commands,
-              std::shared_ptr<EventQueue> events, WorkerEnvironment environment = {});
+              std::shared_ptr<EventQueue> events, std::uint64_t retry_jitter_seed);
 
   void run(const std::stop_token& stopped) noexcept;
 
@@ -84,7 +61,6 @@ private:
   std::shared_ptr<CommandQueue> commands_{};
   std::shared_ptr<EventQueue> events_{};
   std::uint64_t retry_jitter_seed_{};
-  WorkerTimeSource time_{};
   std::deque<SendTurnCommand> pending_{};
 };
 
