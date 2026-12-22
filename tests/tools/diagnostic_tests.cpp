@@ -144,26 +144,20 @@ static_assert(has_text(
     schemacpp::tool_arguments_diagnostic<int>(),
     "int does not satisfy schemacpp::ToolArguments: int is not a plain aggregate"));
 
-template <typename Bound>
-concept addable_as_lvalue =
-    requires(harnesscpp::ToolRegistry& registry, Bound& bound) { registry.add(bound); };
-
-template <typename Bound>
-concept addable_as_rvalue = requires(harnesscpp::ToolRegistry& registry,
-                                     Bound&& bound) { registry.add(std::move(bound)); };
-
-static_assert(!addable_as_lvalue<schemacpp::BoundTool<>>);
-static_assert(!addable_as_lvalue<std::vector<schemacpp::BoundTool<>>>);
-static_assert(!addable_as_lvalue<schemacpp::ToolSet<>>);
-static_assert(!addable_as_lvalue<schemacpp::BoundTool<harnesscpp::ToolCallContext>>);
-static_assert(
-    !addable_as_lvalue<std::vector<schemacpp::BoundTool<harnesscpp::ToolCallContext>>>);
-static_assert(!addable_as_lvalue<schemacpp::ToolSet<harnesscpp::ToolCallContext>>);
-
-static_assert(addable_as_rvalue<schemacpp::BoundTool<>>);
-static_assert(addable_as_rvalue<std::vector<schemacpp::BoundTool<>>>);
-static_assert(addable_as_rvalue<schemacpp::ToolSet<>>);
-static_assert(addable_as_rvalue<schemacpp::BoundTool<harnesscpp::ToolCallContext>>);
-static_assert(
-    addable_as_rvalue<std::vector<schemacpp::BoundTool<harnesscpp::ToolCallContext>>>);
-static_assert(addable_as_rvalue<schemacpp::ToolSet<harnesscpp::ToolCallContext>>);
+// One argument that add() cannot adopt refuses the whole call, wherever it stands and
+// whatever it is. tests/tools/compile_fail checks what the compiler then says.
+template <typename Second>
+concept adopted_second =
+    requires(harnesscpp::ToolRegistry& registry, schemacpp::BoundTool<> first,
+             Second&& second, schemacpp::ToolSet<> third) {
+      registry.add(std::move(first), std::forward<Second>(second), std::move(third));
+    };
+static_assert(adopted_second<schemacpp::BoundTool<harnesscpp::ToolCallContext>>);
+static_assert(!adopted_second<schemacpp::BoundTool<harnesscpp::ToolCallContext>&>);
+static_assert(!adopted_second<const schemacpp::BoundTool<>>);
+static_assert(!adopted_second<std::vector<schemacpp::BoundTool<>>&>);
+static_assert(!adopted_second<schemacpp::ToolSet<>&>);
+static_assert(!adopted_second<schemacpp::BoundTool<int>>);
+static_assert(!adopted_second<std::vector<schemacpp::BoundTool<int>>>);
+static_assert(!adopted_second<schemacpp::ToolSet<int>>);
+static_assert(!adopted_second<Lamp>);

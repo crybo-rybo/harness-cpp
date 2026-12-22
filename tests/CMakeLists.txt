@@ -397,23 +397,15 @@ harnesscpp_add_compile_fail_test(
   borrowed_toolbox.cpp
   "Lamp is passed as an lvalue: ToolRegistry::add(Toolbox&&) takes ownership of a toolbox"
 )
-# Pre-bound tools hold move-only handlers: an lvalue is refused by name, not by a
-# failed copy deep in the standard library.
-harnesscpp_add_compile_fail_test(
-  borrowed-bound-tools
-  borrowed_bound_tools.cpp
-  "ToolRegistry::add takes ownership of pre-bound schemacpp tools (a BoundTool, a std::vector of them, or a ToolSet), whose handlers are move-only, so std::move them in"
-)
-harnesscpp_add_compile_fail_test(
-  borrowed-bound-tool
-  borrowed_bound_tool.cpp
-  "ToolRegistry::add takes ownership of pre-bound schemacpp tools"
-)
-harnesscpp_add_compile_fail_test(
-  borrowed-tool-set
-  borrowed_tool_set.cpp
-  "ToolRegistry::add takes ownership of pre-bound schemacpp tools"
-)
+# A pre-bound source that add() cannot adopt is refused with the rule, in any
+# position, not by a failed copy deep in the standard library.
+foreach(HARNESSCPP_BAD_SOURCE IN ITEMS borrowed foreign)
+  harnesscpp_add_compile_fail_test(
+    ${HARNESSCPP_BAD_SOURCE}-tool-source
+    ${HARNESSCPP_BAD_SOURCE}_tool_source.cpp
+    "ToolRegistry::add takes ownership of pre-bound schemacpp tools: every argument must be a BoundTool, a std::vector of them or a ToolSet, bound with no context or with harnesscpp::ToolCallContext, and moved in with std::move"
+  )
+endforeach()
 # Typed answers are tool inputs, so an answer type is held to ToolArguments.
 harnesscpp_add_compile_fail_test(
   scalar-answer

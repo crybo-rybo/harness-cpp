@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace harnesscpp::detail {
@@ -100,24 +101,6 @@ to_registered_tool(schemacpp::BoundTool<Context> tool) {
   return impl->add(entries);
 }
 
-template <typename Context>
-[[nodiscard]] Status add_bound_tool(auto* const impl,
-                                    schemacpp::BoundTool<Context> tool) {
-  auto entry = to_registered_tool(std::move(tool));
-  return add_entries(impl, std::span{&entry, 1});
-}
-
-template <typename Context>
-[[nodiscard]] Status add_bound_tools(auto* const impl,
-                                     std::vector<schemacpp::BoundTool<Context>> tools) {
-  std::vector<detail::RegisteredTool> entries{};
-  entries.reserve(tools.size());
-  for (auto& tool : tools) {
-    entries.push_back(to_registered_tool(std::move(tool)));
-  }
-  return add_entries(impl, entries);
-}
-
 } // namespace
 
 Status ToolRegistry::Impl::add(std::span<detail::RegisteredTool> entries) {
@@ -192,26 +175,14 @@ Status ToolRegistry::add_dynamic(ToolDefinition definition,
   return add_entries(impl_.get(), std::span{&entry, 1});
 }
 
-Status ToolRegistry::add(schemacpp::BoundTool<>&& tool) {
-  return add_bound_tool(impl_.get(), std::move(tool));
-}
-
-Status ToolRegistry::add(std::vector<schemacpp::BoundTool<>>&& tools) {
-  return add_bound_tools(impl_.get(), std::move(tools));
-}
-
-Status ToolRegistry::add(schemacpp::ToolSet<>&& set) { return add(set.release()); }
-
-Status ToolRegistry::add(schemacpp::BoundTool<ToolCallContext>&& tool) {
-  return add_bound_tool(impl_.get(), std::move(tool));
-}
-
-Status ToolRegistry::add(std::vector<schemacpp::BoundTool<ToolCallContext>>&& tools) {
-  return add_bound_tools(impl_.get(), std::move(tools));
-}
-
-Status ToolRegistry::add(schemacpp::ToolSet<ToolCallContext>&& set) {
-  return add(set.release());
+Status ToolRegistry::add_batch(std::vector<detail::PreBoundTool> batch) {
+  std::vector<detail::RegisteredTool> entries;
+  entries.reserve(batch.size());
+  for (auto& source : batch) {
+    entries.push_back(std::visit(
+        [](auto& tool) { return to_registered_tool(std::move(tool)); }, source));
+  }
+  return add_entries(impl_.get(), entries);
 }
 
 std::size_t ToolRegistry::size() const noexcept {

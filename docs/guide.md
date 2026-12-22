@@ -82,14 +82,18 @@ form that matches your input. Each row is an alternative.
 | A shared object that you still use | `auto added = tools.add(shared_greenhouse);` |
 | All tools from a `schemacpp::ToolSet` | `auto added = tools.add(std::move(tool_set));` |
 
-If another module binds the function first, move the result into the registry.
+Other modules can bind their tools with schemacpp alone. Move everything they give
+you into one call. Each argument is a `schemacpp::BoundTool`, a `std::vector` of
+them or a `schemacpp::ToolSet`, bound with no context or with
+`harnesscpp::ToolCallContext`.
 
 ```cpp
-auto bound = schemacpp::bind<^^weather>();
-auto added = tools.add(std::move(bound));
+auto weather_tools = schemacpp::bind<^^weather>();
+auto added = tools.add(std::move(weather_tools), std::move(tool_set), std::move(tool));
 ```
 
-Pre-bound tools and tool sets hold move-only handlers, so pass them as rvalues.
+The handlers are move-only, so an lvalue does not compile. The call consumes every
+argument even when it fails, so bind the tools again before you retry.
 
 Each `add()` returns a `harnesscpp::Status`, and registers all of its tools or none.
 Tool names must be unique.

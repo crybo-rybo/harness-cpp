@@ -185,47 +185,42 @@ static_assert(requires(harnesscpp::Harness& harness,
   {
     registry.add(contract::Toolbox{}, {.coerce_scalars = true})
   } -> std::same_as<harnesscpp::Status>;
-  { registry.add(schemacpp::BoundTool<>{}) } -> std::same_as<harnesscpp::Status>;
   {
-    registry.add(std::vector<schemacpp::BoundTool<>>{})
-  } -> std::same_as<harnesscpp::Status>;
-  {
-    registry.add(schemacpp::BoundTool<harnesscpp::ToolCallContext>{})
-  } -> std::same_as<harnesscpp::Status>;
-  {
-    registry.add(std::vector<schemacpp::BoundTool<harnesscpp::ToolCallContext>>{})
-  } -> std::same_as<harnesscpp::Status>;
-  { registry.add(schemacpp::ToolSet<>{}) } -> std::same_as<harnesscpp::Status>;
-  {
-    registry.add(schemacpp::ToolSet<harnesscpp::ToolCallContext>{})
+    registry.add(schemacpp::BoundTool<>{},
+                 std::vector<schemacpp::BoundTool<harnesscpp::ToolCallContext>>{},
+                 schemacpp::ToolSet<>{})
   } -> std::same_as<harnesscpp::Status>;
 });
 
-// Pre-bound tools for an unrelated context type must not match add() or fall
-// through to the owned-toolbox overload.
-template <typename Arg>
-concept registry_accepts_add = requires(harnesscpp::ToolRegistry& registry, Arg arg) {
-  registry.add(std::move(arg));
-};
-static_assert(!registry_accepts_add<schemacpp::BoundTool<int>>);
-static_assert(!registry_accepts_add<std::vector<schemacpp::BoundTool<int>>>);
-static_assert(!registry_accepts_add<schemacpp::ToolSet<int>>);
+// add() adopts any mix of pre-bound tools, vectors of them and ToolSets, for no
+// context or ToolCallContext, and never copies one: an lvalue (`T&` below) or a const
+// argument is refused. tests/tools/diagnostic_tests.cpp covers later positions.
+template <typename... Sources>
+concept registry_adopts =
+    requires(harnesscpp::ToolRegistry& registry, Sources&&... sources) {
+      registry.add(std::forward<Sources>(sources)...);
+    };
+template <typename Context> using Tool = schemacpp::BoundTool<Context>;
+template <typename Context> using Tools = std::vector<schemacpp::BoundTool<Context>>;
+template <typename Context> using ToolSet = schemacpp::ToolSet<Context>;
+using CallContext = harnesscpp::ToolCallContext;
 
-// Pre-bound tools are adopted, never copied: an lvalue or a const one matches only
-// the deleted overload that tells the caller to std::move it in.
-template <typename Arg>
-concept registry_accepts_add_lvalue =
-    requires(harnesscpp::ToolRegistry& registry, Arg& arg) { registry.add(arg); };
-static_assert(!registry_accepts_add_lvalue<schemacpp::BoundTool<>>);
-static_assert(!registry_accepts_add_lvalue<const schemacpp::BoundTool<>>);
-static_assert(!registry_accepts_add_lvalue<std::vector<schemacpp::BoundTool<>>>);
-static_assert(!registry_accepts_add_lvalue<schemacpp::ToolSet<>>);
-static_assert(
-    !registry_accepts_add_lvalue<schemacpp::BoundTool<harnesscpp::ToolCallContext>>);
-static_assert(!registry_accepts_add_lvalue<
-              std::vector<schemacpp::BoundTool<harnesscpp::ToolCallContext>>>);
-static_assert(
-    !registry_accepts_add_lvalue<schemacpp::ToolSet<harnesscpp::ToolCallContext>>);
+static_assert(registry_adopts<Tool<void>>);
+static_assert(registry_adopts<Tools<void>>);
+static_assert(registry_adopts<ToolSet<void>>);
+static_assert(registry_adopts<Tool<CallContext>>);
+static_assert(registry_adopts<Tools<CallContext>>);
+static_assert(registry_adopts<ToolSet<CallContext>>);
+static_assert(registry_adopts<ToolSet<CallContext>, Tool<void>, Tools<CallContext>,
+                              ToolSet<void>, Tools<void>, Tool<CallContext>>);
+static_assert(!registry_adopts<>);
+static_assert(!registry_adopts<Tool<void>&>);
+static_assert(!registry_adopts<const Tool<void>>);
+static_assert(!registry_adopts<Tools<CallContext>&>);
+static_assert(!registry_adopts<ToolSet<CallContext>&>);
+static_assert(!registry_adopts<Tool<int>>);
+static_assert(!registry_adopts<Tools<int>>);
+static_assert(!registry_adopts<ToolSet<int>>);
 
 // The structured sends have their own names, so `{}` as the third argument of
 // send() names the callbacks and is not ambiguous.
