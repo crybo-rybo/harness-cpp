@@ -17,7 +17,7 @@ namespace {
 
 constexpr std::string_view answer = "edge answer";
 const std::string completed_stream =
-    anthropic_text_stream("edge answer", "msg_edge", {}, 3, 2);
+    anthropic_text_stream("edge answer", "msg_edge", "end_turn", {}, 3, 2);
 
 // These cases are about retrying, so unlike the shared single-attempt config
 // this one leaves the retry budget at its default.

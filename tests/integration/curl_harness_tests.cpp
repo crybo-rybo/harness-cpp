@@ -18,10 +18,10 @@ using namespace harnesscpp::test_support;
 namespace {
 
 const std::string successful_stream =
-    anthropic_text_stream("Hello from curl.", "msg_curl", {}, 7, 4);
+    anthropic_text_stream("Hello from curl.", "msg_curl", "end_turn", {}, 7, 4);
 
-const std::string openai_successful_stream =
-    openai_text_stream("Hello from OpenAI-compatible curl.", "chatcmpl-curl", 8, 5);
+const std::string openai_successful_stream = openai_text_stream(
+    "Hello from OpenAI-compatible curl.", "chatcmpl-curl", "stop", 8, 5);
 
 [[nodiscard]] harnesscpp::Config curl_config() {
   auto config = test_config();

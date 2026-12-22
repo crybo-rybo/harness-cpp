@@ -23,6 +23,22 @@ using HistorySnapshot = std::shared_ptr<const std::vector<Message>>;
 // public ToolDefinition is the wire-facing schema type as well.
 using SchemaSnapshot = std::shared_ptr<const std::vector<ToolDefinition>>;
 
+// How a typed turn asks for its answer, fixed when the turn is accepted.
+struct AnswerFormat {
+  std::string name{};
+  std::string description{};
+  // The host's schema in its own order, which a correction quotes to the model.
+  schemacpp::Json schema{};
+  // The schema as the dialect sends it.
+  schemacpp::Json wire_schema{};
+  // Sends OpenAI's `strict: true`.
+  bool strict{};
+  // Whether one request can carry the format and offer tools. Where it cannot, the
+  // machine runs the tool rounds first and asks for the answer in a request of its
+  // own.
+  bool beside_tools{};
+};
+
 struct ModelRequest {
   std::string system_prompt{};
   // The Conversation's committed history as of send time, immutable for as long
@@ -33,13 +49,10 @@ struct ModelRequest {
   // of messages per tool round. Owned by the turn machine alone.
   std::vector<Message> messages{};
   SchemaSnapshot tools{};
-  // The response tool of a turn sent with a ResponseFormat, or null. Adapters
-  // offer it after the registered tools and require the model to call a tool;
-  // a null one leaves the request exactly as it would be without the feature.
-  std::shared_ptr<const ToolDefinition> response_tool{};
-  // Disables further tool calls on the wire once an untyped turn exhausts its
-  // per-turn tool-call budget. Ignored when no tools are offered or when
-  // response_tool is set.
+  // The format this request constrains the model's reply to, or null for free text.
+  std::shared_ptr<const AnswerFormat> answer_format{};
+  // Disables further tool calls on the wire once a turn exhausts its per-turn
+  // tool-call budget. Ignored when no tools are offered.
   bool disable_tools{false};
   // The Conversation's own as of send time, or the Harness's where it sets none.
   std::string model{};
@@ -66,6 +79,10 @@ struct ModelResponse {
   // Engaged when the response is a refusal, whatever content came before it. The
   // turn then fails, so no FinishReason stands for it.
   std::optional<ModelRefusal> refusal{};
+  // Claude gave up on making its output match the answer format or a strict tool's
+  // schema. Nothing in the response may be used, its tool calls included.
+  bool schema_enforcement_failed{};
+  std::string schema_enforcement_message{};
   Usage usage{};
   std::string provider_request_id{};
 };

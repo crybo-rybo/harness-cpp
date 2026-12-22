@@ -105,27 +105,27 @@ public:
 
   /// Accepts an asynchronous user turn that must end with a structured answer.
   ///
-  /// Behaves as send() does, and additionally offers the model the format's
-  /// response tool and requires it to call a tool. The turn completes when the
-  /// model calls the response tool on its own and the answer passes
-  /// ResponseFormat::validate on the host thread; Completion::structured then
-  /// holds the answer's canonical JSON. A rejected answer is returned to the model
-  /// as a tool error and costs a tool round, and a response that calls no tool at
-  /// all fails the turn with ErrorCategory::protocol, or with
-  /// ErrorCategory::resource_limit if the token limit cut it short. Calls to the
-  /// response tool never reach a handler, TurnCallbacks::on_tool_request,
-  /// TurnCallbacks::on_tool_call, or Config::max_tool_calls_per_turn.
+  /// Behaves as send() does, and additionally constrains the model's reply to the
+  /// format's schema. The turn completes when the model replies with a JSON object that
+  /// passes ResponseFormat::validate on the host thread; Completion::structured then
+  /// holds it as canonical JSON, and Completion::text is empty. The model can call
+  /// tools first, exactly as in send(). A rejected answer goes back to the model with
+  /// the reason and the schema, and costs a tool round. Without an accepted answer when
+  /// Config::max_tool_rounds is spent, the turn fails with
+  /// ErrorCategory::max_tool_rounds whatever Config::tool_round_limit says.
+  /// TurnCallbacks::on_text_delta never fires.
   ///
   /// It has its own name, rather than being another send() overload, so that
   /// `send(conversation, text, {})` keeps meaning "no callbacks".
   /// @param conversation Conversation that receives the exchange on successful
   /// completion.
   /// @param user_message User text appended transactionally if the turn succeeds.
-  /// @param format Response tool and answer validator for this turn.
+  /// @param format Answer schema and validator for this turn.
   /// @param callbacks Optional per-turn observers delivered inside update().
   /// @return A controllable Turn handle, or an immediate admission error, including
-  /// ErrorCategory::invalid_argument for a format whose name is empty or names a
-  /// tool offered in the turn, or whose schema is not a JSON object.
+  /// ErrorCategory::invalid_argument for a format whose name OpenAI would refuse, or
+  /// whose schema is not a JSON object or cannot be sent to the provider; see
+  /// ResponseFormat::schema.
   [[nodiscard]] Result<Turn> send_structured(Conversation& conversation,
                                              std::string user_message,
                                              ResponseFormat format,
@@ -135,7 +135,7 @@ public:
   ///
   /// This is the main-loop form of ask<Answer>(). The turn runs as
   /// send_structured() with harnesscpp::response_format<Answer, Mode>(options) runs it:
-  /// the response tool's schema is generated from `Answer`, and each candidate answer
+  /// the answer's schema is generated from `Answer`, and each candidate answer
   /// is decoded on the host thread under `options` (strict by default; `options`
   /// never changes the generated schema). AnswerCallbacks::on_finished then
   /// receives the accepted value beside its Completion, so the host does not
@@ -149,7 +149,7 @@ public:
   /// @tparam Answer Reflected answer aggregate satisfying
   /// schemacpp::ToolArguments; any other type fails to compile with the
   /// offending member and the reason.
-  /// @tparam Mode Schema mode for the response tool.
+  /// @tparam Mode Schema mode for the answer's schema.
   /// @param conversation Conversation that receives the exchange on successful
   /// completion.
   /// @param user_message User text appended transactionally if the turn succeeds.
@@ -211,7 +211,7 @@ public:
   /// send_and_wait() waits on send(), under the same rules.
   /// @param conversation Conversation that receives the exchange on success.
   /// @param user_message User text sent to the configured model.
-  /// @param format Response tool and answer validator for this turn.
+  /// @param format Answer schema and validator for this turn.
   /// @return The successful completion, whose `structured` member holds the
   /// accepted answer, or the terminal error.
   [[nodiscard]] Result<Completion> send_and_wait_structured(Conversation& conversation,
@@ -223,12 +223,12 @@ public:
   /// Runs send_and_wait_structured() with harnesscpp::response_format<Answer,
   /// Mode>(options), so it shares that call's rules: it pumps update() for every
   /// accepted turn and is rejected from inside a callback. The completion is returned
-  /// beside the value because it carries what the answer alone does not: any prose the
-  /// model gave with it, usage, attempts, and tool-round counts.
+  /// beside the value because it carries what the answer alone does not: usage,
+  /// attempts, and tool-round counts.
   /// @tparam Answer Reflected answer aggregate satisfying
   /// schemacpp::ToolArguments; any other type fails to compile with the
   /// offending member and the reason.
-  /// @tparam Mode Schema mode for the response tool.
+  /// @tparam Mode Schema mode for the answer's schema.
   /// @param conversation Conversation that receives the exchange on success.
   /// @param user_message User text sent to the configured model.
   /// @param options What answer decoding accepts beyond strict rules; strict by
@@ -279,7 +279,6 @@ Result<Turn> Harness::send(Conversation& conversation, std::string user_message,
     // so the slot they share needs no lock.
     auto accepted = std::make_shared<std::optional<detail::AcceptedAnswer<Answer>>>();
     TurnCallbacks plain{
-        .on_text_delta = std::move(callbacks.on_text_delta),
         .on_tool_request = std::move(callbacks.on_tool_request),
         .on_tool_call = std::move(callbacks.on_tool_call),
     };

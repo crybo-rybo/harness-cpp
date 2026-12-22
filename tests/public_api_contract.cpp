@@ -127,6 +127,12 @@ static_assert(registry_accepts_dynamic<
                            -> harnesscpp::Result<schemacpp::Json> { return input; })>);
 static_assert(!registry_accepts_dynamic<decltype([] {})>);
 
+// A typed turn has no text to stream, so its callbacks offer no place for it.
+template <typename Callbacks>
+concept streams_text = requires(Callbacks callbacks) { callbacks.on_text_delta; };
+static_assert(streams_text<harnesscpp::TurnCallbacks>);
+static_assert(!streams_text<harnesscpp::AnswerCallbacks<harnesscpp::ToolMetadata>>);
+
 static_assert(std::is_move_constructible_v<harnesscpp::ResponseFormat>);
 static_assert(!std::is_copy_constructible_v<harnesscpp::ResponseFormat>);
 

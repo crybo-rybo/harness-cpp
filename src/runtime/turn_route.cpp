@@ -32,17 +32,6 @@ template <typename> inline constexpr bool unhandled_worker_event = false;
 constexpr std::string_view call_limit_message =
     "tool call limit for this turn reached; respond without calling tools";
 
-// The same refusal in a typed turn. The request still requires a tool call and
-// the turn can only end on its response tool, so answering without tools would
-// fail the turn; the model is told to finish on that tool instead.
-[[nodiscard]] std::string
-typed_call_limit_message(const std::string_view response_tool) {
-  std::string message{"tool call limit for this turn reached; call "};
-  message.append(response_tool);
-  message.append(" on its own with your final answer, and call no other tool");
-  return message;
-}
-
 // An admission hook that throws is treated exactly like a handler that throws:
 // the call is refused with the same fixed text, and the exception text stays on
 // the host side of the boundary.
@@ -65,8 +54,7 @@ TurnRoute::TurnRoute(const TurnId turn_id, std::shared_ptr<std::atomic<bool>> ca
       max_tool_result_bytes_(options.max_tool_result_bytes),
       max_conversation_bytes_(options.max_conversation_bytes),
       max_tool_calls_(options.max_tool_calls), callbacks_(std::move(options.callbacks)),
-      validate_answer_(std::move(options.validate_answer)),
-      response_tool_name_(std::move(options.response_tool_name)) {}
+      validate_answer_(std::move(options.validate_answer)) {}
 
 TurnId TurnRoute::id() const noexcept { return turn_id_; }
 
@@ -127,9 +115,10 @@ bool TurnRoute::has_callback(const WorkerEvent& event) const noexcept {
         using Event = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<Event, TextDeltaEvent>) {
           return static_cast<bool>(callbacks_.on_text_delta);
-        } else if constexpr (std::is_same_v<Event, ToolCallEvent>) {
-          // A tool call is acted on by the route itself rather than observed, so
-          // one it can no longer dispatch is dead rather than pending.
+        } else if constexpr (std::is_same_v<Event, ToolCallEvent> ||
+                             std::is_same_v<Event, AnswerEvent>) {
+          // A tool call or an answer is acted on by the route itself rather than
+          // observed, so one it can no longer act on is dead rather than pending.
           return !terminal_ && !tool_dispatch_failed_;
         } else if constexpr (std::is_same_v<Event, CompletionEvent> ||
                              std::is_same_v<Event, ErrorEvent> ||
@@ -160,6 +149,8 @@ void TurnRoute::invoke(WorkerEvent& event) {
           callbacks_.on_text_delta(value.text);
         } else if constexpr (std::is_same_v<Event, ToolCallEvent>) {
           dispatch(value);
+        } else if constexpr (std::is_same_v<Event, AnswerEvent>) {
+          settle_answer(value);
         } else if constexpr (std::is_same_v<Event, CompletionEvent>) {
           // commit_completion captured the text before moving the transcript
           // into the Conversation. The event is consumed by this delivery, so
@@ -207,10 +198,6 @@ std::optional<Result<ToolResultBlock>> TurnRoute::admit(const ToolCallEvent& eve
   ++dispatched_count_;
   if (max_tool_calls_ && dispatched_count_ > *max_tool_calls_) {
     ++rejected_count_;
-    if (!response_tool_name_.empty()) {
-      return error_result(event.call, typed_call_limit_message(response_tool_name_),
-                          max_tool_result_bytes_);
-    }
     return error_result(event.call, call_limit_message, max_tool_result_bytes_);
   }
   if (callbacks_.on_tool_request && find_tool(*tools_, event.call.name) != nullptr) {
@@ -255,10 +242,6 @@ void TurnRoute::dispatch(ToolCallEvent& event) {
   }
   remaining_exchange_bytes_ =
       std::min(remaining_exchange_bytes_, event.remaining_exchange_bytes);
-  if (event.role != ToolCallRole::tool) {
-    settle_answer(event);
-    return;
-  }
   std::optional<Error> handler_error{};
   auto produced = produce(event, handler_error);
   if (!produced) {
@@ -284,53 +267,34 @@ void TurnRoute::dispatch(ToolCallEvent& event) {
   }
 }
 
-// A response-tool call is harness-cpp's own business, not the host's: it reaches no
-// handler, no per-turn call limit, no on_tool_request, and no on_tool_call, and
-// it is not counted as a host tool call. Only the validator of a lone candidate
-// runs host code, under the same invocation guard and cancellation rules as a
-// handler.
-void TurnRoute::settle_answer(ToolCallEvent& event) {
-  auto rejection =
-      event.role == ToolCallRole::answer
-          ? check_answer(event.call)
-          : std::optional{error_result(
-                event.call,
-                "call " + event.call.name +
-                    " exactly once, on its own, after your other tool calls have "
-                    "returned",
-                max_tool_result_bytes_)};
+// The validator runs under the same invocation guard and cancellation rules as a tool
+// handler. It is no tool: the per-turn call limit and the tool hooks do not see it.
+void TurnRoute::settle_answer(const AnswerEvent& event) {
   if (cancelled_->load(std::memory_order_acquire)) {
     return;
   }
-  if (!rejection) {
-    post(AnswerAcceptedCommand{.turn_id = turn_id_,
-                               .call_id = std::move(event.call.id)});
+  auto rejection = check_answer(event.answer);
+  if (cancelled_->load(std::memory_order_acquire)) {
     return;
   }
-  charge_result(*rejection);
-  post(ToolResultCommand{.turn_id = turn_id_, .result = std::move(*rejection)});
+  post(AnswerVerdictCommand{.turn_id = turn_id_, .rejection = std::move(rejection)});
 }
 
-// The validator is treated as a handler is: its published model_message is what
-// the model reads, and an error without one, or a throw, gives the model the same
-// fixed text a failing handler does.
-std::optional<Result<ToolResultBlock>>
-TurnRoute::check_answer(const ToolCallBlock& call) {
+// Only text the validator published for the model travels on. One that throws, or
+// publishes nothing usable, gives the model a fixed text.
+std::optional<std::string> TurnRoute::check_answer(const schemacpp::Json& answer) {
   if (!validate_answer_) {
     return std::nullopt;
   }
-  const auto verdict =
-      invoke_host_callable([&] { return validate_answer_(call.arguments); });
-  if (!verdict) {
-    return error_result(call, handler_failed_message, max_tool_result_bytes_);
-  }
-  if (*verdict) {
+  auto verdict = invoke_host_callable([&] { return validate_answer_(answer); });
+  if (verdict && *verdict) {
     return std::nullopt;
   }
-  const auto& published = verdict->error().model_message;
-  return error_result(
-      call, published.empty() ? handler_failed_message : std::string_view{published},
-      max_tool_result_bytes_);
+  auto reason = verdict ? std::move(verdict->error().model_message) : std::string{};
+  if (reason.empty() || !schemacpp::is_valid_utf8(reason)) {
+    reason = "the answer failed validation";
+  }
+  return reason;
 }
 
 void TurnRoute::charge_result(Result<ToolResultBlock>& result) {

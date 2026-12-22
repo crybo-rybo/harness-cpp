@@ -297,7 +297,7 @@ TEST_CASE(
           },
           R"(msg_"tools")"),
       harnesscpp::testing::anthropic_text_stream(tricky_text, R"(msg_"text")",
-                                                 R"(req_"id")"));
+                                                 "end_turn", R"(req_"id")"));
 
   CHECK(observed.text == tricky_text);
   CHECK(observed.city == expected_city);

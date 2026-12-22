@@ -56,7 +56,8 @@ and normalized whitespace, escapes and numbers. A number can lose digits, so
 
 | JSON from | A repeated key |
 |---|---|
-| The model, as tool arguments or a typed answer | Ends the turn with `ErrorCategory::protocol`, at any depth |
+| The model, as tool arguments | Ends the turn with `ErrorCategory::protocol`, at any depth |
+| The model, as a typed answer | Sends the answer back for correction |
 | Your tool's result or `Conversation::from_json()` | The last value wins |
 
 ## Bytes and size limits

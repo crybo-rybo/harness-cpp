@@ -72,7 +72,8 @@ int main() {
   call("a", "summarize", R"({"metadata":{"batch":"A7"},"records":{}})");
   call("b", "summarize",
        R"({"metadata":{"batch":"A7"},"records":[{"id":1},{"id":2}]})");
-  call("c", "respond", R"({"count":2,"code":"T0s="})");
+  server->enqueue({.body_chunks = {harnesscpp::testing::anthropic_text_stream(
+                       R"({"count":2,"code":"T0s="})")}});
 
   // 3. ask runs both tool attempts before decoding the receipt.
   auto harness = harnesscpp::Harness::create(

@@ -112,6 +112,8 @@ std::cout << inquiry.order_id << " - " << inquiry.item << '\n';
 ```
 
 The expected output is `1042 - headphones`.
+The struct's schema goes out through the provider's structured outputs. An answer
+that still fails your type or its checks goes back to the model for correction.
 See the [complete example of a typed answer](examples/typed_answer.cpp).
 
 ## Stream a reply in your main loop
@@ -235,7 +237,7 @@ Minor releases before 1.0 may change the API.
 | Ollama, llama.cpp, vLLM | OpenAI-compatible Chat Completions | `openai_compatible` |
 
 Check [provider configuration](docs/providers.md) for base URLs, credentials and
-the tool support required by typed answers.
+what tools and typed answers need from a server.
 
 ## Development and reference
 
