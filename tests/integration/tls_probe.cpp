@@ -58,11 +58,11 @@ int main(const int argc, char** argv) {
   config.timeouts.transfer = 5s;
 
   auto harness = harnesscpp::Harness::create(std::move(config));
-  auto conversation = harnesscpp::Conversation::create();
-  if (!harness || !conversation) {
+  if (!harness) {
     return 2;
   }
-  const auto result = harness->send_and_wait(*conversation, "TLS verification");
-  return insecure ? verify_success(result, *conversation)
-                  : verify_failure(result, *conversation);
+  auto conversation = harnesscpp::Conversation::create();
+  const auto result = harness->send_and_wait(conversation, "TLS verification");
+  return insecure ? verify_success(result, conversation)
+                  : verify_failure(result, conversation);
 }

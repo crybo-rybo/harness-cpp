@@ -27,7 +27,7 @@ struct ProviderCompleted {
 // Unknown optional events are ignored without producing an event.
 using ProviderEvent = std::variant<ProviderTextDelta, ProviderCompleted>;
 
-// harnesscpp skips thinking blocks: each holds its index, but the response never
+// harness-cpp skips thinking blocks: each holds its index, but the response never
 // holds the block.
 enum class AnthropicSkippedBlock : std::uint8_t { none, thinking, redacted_thinking };
 

@@ -270,11 +270,11 @@ bool moved_from_turn_handle_is_inert() {
       .api_key = "test-key",
       .model = "test-model",
   });
-  auto conversation = harnesscpp::Conversation::create();
-  if (!harness || !conversation) {
+  if (!harness) {
     return false;
   }
-  auto turn = harness->send(*conversation, "hello");
+  auto conversation = harnesscpp::Conversation::create();
+  auto turn = harness->send(conversation, "hello");
   if (!turn) {
     return false;
   }
@@ -301,10 +301,7 @@ bool moved_from_turn_handle_is_inert() {
   }
 
   auto other_conversation = harnesscpp::Conversation::create();
-  if (!other_conversation) {
-    return false;
-  }
-  auto second = harness->send(*other_conversation, "world");
+  auto second = harness->send(other_conversation, "world");
   if (!second) {
     return false;
   }

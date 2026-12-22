@@ -137,7 +137,7 @@ endpoint_url(std::string configured, const std::string_view full_path,
 // Config is immutable per Harness and validated once at Harness::create, so the
 // adapters build the request without re-checking endpoint, auth, or sampling
 // bounds. The host's verbatim extra headers follow the dialect's own; validation
-// has already rejected any name that collides with a harnesscpp-managed header, so the
+// has already rejected any name that collides with a harness-cpp-managed header, so the
 // order is presentation only.
 [[nodiscard]] inline TransportRequest
 transport_request(const Config& config, std::string url,

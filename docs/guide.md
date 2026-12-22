@@ -206,8 +206,9 @@ struct Batch {
 The example imports `schemacpp::annotations` only inside its `batches`
 namespace. The qualified `schemacpp::tool` spelling above works too.
 Direct decoding preserves raw JSON spelling by default. harness-cpp delivers
-canonical arguments. See [raw JSON and byte fields](schemacpp.md#choose-a-json-field)
-for the difference, decoded-size checks and encoded byte budgets.
+canonical arguments. See [raw JSON and duplicate keys](schemacpp.md#raw-json-and-duplicate-keys)
+for the difference, and [bytes and size limits](schemacpp.md#bytes-and-size-limits)
+for decoded-size checks and encoded byte budgets.
 
 ## Refuse or limit tool calls
 

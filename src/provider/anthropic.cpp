@@ -501,7 +501,7 @@ void apply_refusal_details(AnthropicStopDetails& details, ModelRefusal& refusal)
   return {};
 }
 
-// harnesscpp drops thinking text and signatures, so it keeps no thinking bytes and
+// harness-cpp drops thinking text and signatures, so it keeps no thinking bytes and
 // consumes no semantic output.
 [[nodiscard]] Status skip_thinking_delta(const EventContext& context) {
   if (context.decode.active_skipped != AnthropicSkippedBlock::thinking) {

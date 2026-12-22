@@ -16,7 +16,7 @@
 namespace harnesscpp::detail {
 namespace {
 
-// The deepest tool-call arguments harnesscpp accepts. An Anthropic request holds them
+// The deepest tool-call arguments harness-cpp accepts. An Anthropic request holds them
 // five levels down (body, messages, message, content, block), and so does a
 // conversation document, and schemacpp bounds the nesting of the whole text of
 // either.
@@ -44,7 +44,7 @@ saturating_deadline(const MachineTimePoint started,
 
 // Canonicalizes the call where the response holds it, so a round's arguments, up
 // to max_argument_bytes each, are never copied to be checked. The limit applies
-// to the canonical text, which is what harnesscpp stores and sends back: a provider's
+// to the canonical text, which is what harness-cpp stores and sends back: a provider's
 // raw text can be padded with whitespace or spell numbers more briefly, such as
 // `1e15` for `1000000000000000`. The raw text needs no bound of its own here:
 // the response, event, and streamed-argument byte limits already bound what is

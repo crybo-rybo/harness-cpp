@@ -37,10 +37,7 @@ int main() {
     return 4;
   }
   auto conversation = harnesscpp::Conversation::create();
-  if (!conversation) {
-    return 5;
-  }
-  auto document = conversation->to_json();
+  auto document = conversation.to_json();
   if (!document || !harnesscpp::Conversation::from_json(*document)) {
     return 6;
   }

@@ -346,7 +346,7 @@ TEST_CASE("a refusal ends the turn as refused and commits nothing") {
     CHECK(error.provider_detail == "anthropic:cyber");
     CHECK(error.provider_request_id == "req-refused");
   }
-  SECTION("Anthropic gives details harnesscpp cannot read, or none") {
+  SECTION("Anthropic gives details harness-cpp cannot read, or none") {
     for (const std::string_view details :
          {R"(null)", R"("text")",
           R"({"type":"refusal","category":null,"explanation":7})"}) {

@@ -111,7 +111,7 @@ TEST_CASE("a queued turn command is consumed before a zero-backoff retry wakes")
   auto held_failure = transient_failure();
   held_failure.hold = true;
   auto fixture = make_harness_fixture(config, {held_failure, success(), success()});
-  auto second_conversation = unwrap(harnesscpp::Conversation::create());
+  auto second_conversation = harnesscpp::Conversation::create();
 
   std::optional<harnesscpp::Completion> first_completion;
   std::optional<harnesscpp::Error> first_failure;
@@ -216,7 +216,7 @@ TEST_CASE("callbacks may use public operations and nested update is diagnosed") 
   auto fixture = make_harness_fixture(retrying_config(), {success(), success()});
   auto& harness = fixture.harness;
   auto& first_conversation = fixture.conversation;
-  auto second_conversation = unwrap(harnesscpp::Conversation::create());
+  auto second_conversation = harnesscpp::Conversation::create();
 
   std::optional<harnesscpp::Turn> first;
   std::optional<harnesscpp::Turn> second;

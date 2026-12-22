@@ -51,9 +51,9 @@ struct ToolCallContext {
 
 /// Move-only type-erased dynamic tool handler.
 ///
-/// The input is a canonical JSON object: harnesscpp has checked that the arguments
+/// The input is a canonical JSON object: harness-cpp has checked that the arguments
 /// parse and form an object, and nothing more. They are not checked against the
-/// registered input_schema, because harnesscpp does not perform general JSON Schema
+/// registered input_schema, because harness-cpp does not perform general JSON Schema
 /// validation; the handler owns that check, and returning harnesscpp::tool_error()
 /// tells the model what was wrong so it can correct the call. A successful return must
 /// contain valid JSON. Reflected tools, registered through ToolRegistry::add(), instead

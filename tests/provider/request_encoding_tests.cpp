@@ -19,7 +19,7 @@ using namespace harnesscpp;
 using namespace harnesscpp::detail;
 using namespace harnesscpp::test_fixtures;
 
-// Every embedded payload below is spelled exactly as harnesscpp's own codec would
+// Every embedded payload below is spelled exactly as harness-cpp's own codec would
 // have written it, because that is what reaches an adapter in production: the
 // turn machine canonicalizes tool-call arguments, dispatch canonicalizes
 // results, and registration canonicalizes schemas.

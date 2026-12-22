@@ -1,9 +1,9 @@
 // The text-level entry points in kernel/json_text.hpp are thin layers over
 // schemacpp's public JSON core, whose own tests hold it to the golden fixtures. So
 // each entry point must give the core's verdict and canonical text, and report a
-// rejection as a harnesscpp Error under the caller's category and message, followed by
-// the core's reason when the text is not JSON. The helpers harnesscpp spells itself are
-// checked against literal text.
+// rejection as a harness-cpp Error under the caller's category and message, followed by
+// the core's reason when the text is not JSON. The helpers harness-cpp spells itself
+// are checked against literal text.
 
 #include "kernel/json_text.hpp"
 

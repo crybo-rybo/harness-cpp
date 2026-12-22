@@ -169,7 +169,7 @@ struct ResponseFormat {
   /// Name of the response tool the model calls with its answer. It must not be
   /// empty or name a registered tool.
   std::string name{"respond"};
-  /// Description of the response tool shown to the model. Empty selects harnesscpp's
+  /// Description of the response tool shown to the model. Empty selects harness-cpp's
   /// default, which tells the model to call it exactly once, on its own, with its
   /// final answer.
   std::string description{};
@@ -177,7 +177,7 @@ struct ResponseFormat {
   /// schema.
   schemacpp::Json schema{};
   /// Optional check of each candidate answer on the host thread. Empty accepts
-  /// any JSON object, since harnesscpp does not implement general JSON Schema
+  /// any JSON object, since harness-cpp does not implement general JSON Schema
   /// validation.
   AnswerValidator validate{};
 };

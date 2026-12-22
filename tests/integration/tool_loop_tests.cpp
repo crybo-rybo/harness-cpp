@@ -373,7 +373,7 @@ TEST_CASE("a queued turn waits for the active turn's app-thread tool round") {
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition("second_tool"),
                                       static_handler(R"({"queue":2})")));
 
-  auto second_conversation = unwrap(harnesscpp::Conversation::create());
+  auto second_conversation = harnesscpp::Conversation::create();
   bool first_completed = false;
   bool second_completed = false;
   auto first_turn = harness.send(
@@ -937,7 +937,7 @@ TEST_CASE("a Harness adopts a registry built before it and runs its handlers") {
                                       static_handler(R"({"handled":"second"})")));
   CHECK(harness.tools().size() == 2);
 
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   const auto completion = harness.send_and_wait(conversation, "Run the first tool");
   REQUIRE(completion);
   CHECK(completion->text == "all done");

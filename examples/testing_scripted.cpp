@@ -1,5 +1,5 @@
 // Tests an application without a model. harnesscpp::testing is a scripted HTTP server
-// on 127.0.0.1, so the whole of harnesscpp runs: only the replies are canned.
+// on 127.0.0.1, so the whole of harness-cpp runs: only the replies are canned.
 
 #include <harnesscpp/harnesscpp.hpp>
 #include <harnesscpp/testing/scripted_server.hpp>
@@ -63,13 +63,9 @@ int main() {
   harnesscpp::ConversationConfig instructions;
   instructions.system_prompt = "Use order_status to look up orders.";
   auto conversation = harnesscpp::Conversation::create(instructions);
-  if (!conversation) {
-    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
-    return 1;
-  }
 
   const std::string question = "Where is order 1042?";
-  const auto reply = harness->send_and_wait(*conversation, question);
+  const auto reply = harness->send_and_wait(conversation, question);
   if (!reply) {
     std::cerr << harnesscpp::describe(reply.error()) << '\n';
     return 1;

@@ -1,6 +1,6 @@
 #pragma once
 
-// harnesscpp's public API, and schemacpp's with it: a program that declares tools or
+// harness-cpp's public API, and schemacpp's with it: a program that declares tools or
 // typed answers needs the schemacpp:: annotations, schemacpp::Json, and the
 // codec, so this one include supplies both libraries.
 

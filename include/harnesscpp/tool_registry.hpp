@@ -1,7 +1,7 @@
 #pragma once
 
 #if !defined(__cpp_impl_reflection)
-#error "harnesscpp requires a compiler implementing P2996 (GCC 16.2 or newer)"
+#error "harness-cpp requires a compiler implementing P2996 (GCC 16.2 or newer)"
 #endif
 
 #include <concepts>

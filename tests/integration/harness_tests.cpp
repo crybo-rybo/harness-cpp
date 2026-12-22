@@ -82,7 +82,6 @@ TEST_CASE("busy conversations and queued cancellation issue no second transfer")
   config.limits.max_pending_turns = 2;
   auto fixture = make_harness_fixture(config, {held_response()});
   auto second_conversation = harnesscpp::Conversation::create();
-  REQUIRE(second_conversation);
 
   bool first_completed = false;
   bool second_cancelled = false;
@@ -100,7 +99,7 @@ TEST_CASE("busy conversations and queued cancellation issue no second transfer")
   REQUIRE_FALSE(busy);
   CHECK(busy.error().category == harnesscpp::ErrorCategory::busy);
   auto second = fixture.harness.send(
-      *second_conversation, "Second",
+      second_conversation, "Second",
       {
           .on_finished =
               [&second_cancelled](harnesscpp::Result<harnesscpp::Completion> finished) {
@@ -117,7 +116,7 @@ TEST_CASE("busy conversations and queued cancellation issue no second transfer")
       pump_until(fixture.harness, [&] { return first_completed && second_cancelled; }));
   CHECK(fixture.server.requests().size() == 1);
   CHECK(fixture.conversation.message_count() == 2);
-  CHECK(second_conversation->empty());
+  CHECK(second_conversation.empty());
 }
 
 TEST_CASE("serialized turns begin in FIFO order with one active transfer") {
@@ -127,8 +126,6 @@ TEST_CASE("serialized turns begin in FIFO order with one active transfer") {
       config, {held_response(), successful_response(), successful_response()});
   auto second_conversation = harnesscpp::Conversation::create();
   auto third_conversation = harnesscpp::Conversation::create();
-  REQUIRE(second_conversation);
-  REQUIRE(third_conversation);
 
   std::size_t completed = 0;
   const auto count_completion = [&completed] {
@@ -143,9 +140,9 @@ TEST_CASE("serialized turns begin in FIFO order with one active transfer") {
                                     count_completion());
   REQUIRE(first);
   REQUIRE(fixture.server.wait_for_request(1));
-  auto second = fixture.harness.send(*second_conversation, "Second FIFO request",
+  auto second = fixture.harness.send(second_conversation, "Second FIFO request",
                                      count_completion());
-  auto third = fixture.harness.send(*third_conversation, "Third FIFO request",
+  auto third = fixture.harness.send(third_conversation, "Third FIFO request",
                                     count_completion());
   REQUIRE(second);
   REQUIRE(third);
@@ -166,7 +163,6 @@ TEST_CASE("pending-turn admission limit rejects before acceptance") {
   config.limits.max_pending_turns = 1;
   auto fixture = make_harness_fixture(config, {held_response()});
   auto second_conversation = harnesscpp::Conversation::create();
-  REQUIRE(second_conversation);
 
   bool completed = false;
   auto first = fixture.harness.send(
@@ -179,7 +175,7 @@ TEST_CASE("pending-turn admission limit rejects before acceptance") {
       });
   REQUIRE(first);
   REQUIRE(fixture.server.wait_for_request(1));
-  auto rejected = fixture.harness.send(*second_conversation, "Second");
+  auto rejected = fixture.harness.send(second_conversation, "Second");
   REQUIRE_FALSE(rejected);
   CHECK(rejected.error().category == harnesscpp::ErrorCategory::resource_limit);
   fixture.server.release();

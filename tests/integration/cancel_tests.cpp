@@ -62,7 +62,7 @@ template <typename Predicate>
 TEST_CASE("cancelling a silent request is prompt and leaves the Conversation usable") {
   auto server = start_server();
   auto harness = unwrap(harnesscpp::Harness::create(default_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   // Nothing releases the held answers: the cancel alone has to end each transfer, and
   // the server has to notice, or the next request would not arrive.
@@ -88,7 +88,7 @@ TEST_CASE("cancelling a request that is still connecting is prompt") {
   // no reply to its hello and never finishes connecting.
   config.base_url.replace(0, std::string{"http"}.size(), "https");
   auto harness = unwrap(harnesscpp::Harness::create(config));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   Clock::duration total{};
   for (std::size_t count = 1; count <= interruptions; ++count) {
@@ -103,7 +103,7 @@ TEST_CASE("cancelling a request that is still connecting is prompt") {
 
 TEST_CASE("destroying a Harness mid-transfer does not wait for the server") {
   auto server = start_server();
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   Clock::duration total{};
   for (std::size_t count = 1; count <= interruptions; ++count) {
@@ -129,7 +129,7 @@ TEST_CASE("destroying a Harness mid-transfer does not wait for the server") {
 TEST_CASE("a cancel that races with the response yields exactly one outcome") {
   auto server = start_server();
   auto harness = unwrap(harnesscpp::Harness::create(default_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   for (std::size_t round = 0; round < 50; ++round) {
     CAPTURE(round);

@@ -50,7 +50,7 @@ struct LookupResult {
 };
 
 // Reads the server, the model, and the dialect from the environment. Anthropic
-// requires an API key. harnesscpp rejects disabled reasoning for Anthropic, so that
+// requires an API key. harness-cpp rejects disabled reasoning for Anthropic, so that
 // dialect keeps the provider default.
 [[nodiscard]] std::expected<harnesscpp::Config, std::string> config_from_environment() {
   auto base_url = environment("HARNESSCPP_E2E_BASE_URL");
@@ -103,11 +103,8 @@ struct LookupResult {
       .system_prompt = "You are a deterministic protocol conformance agent. Answer "
                        "by calling the respond tool with the requested fields.",
   });
-  if (!conversation) {
-    return report_error("Conversation::create", conversation.error());
-  }
   auto answered = harness.ask<SmokeAnswer>(
-      *conversation, "Set token to E2E_SMOKE_OK and sum to the sum of 2 and 3.");
+      conversation, "Set token to E2E_SMOKE_OK and sum to the sum of 2 and 3.");
   if (!answered) {
     return report_error("Harness::ask", answered.error());
   }
@@ -238,13 +235,10 @@ struct LookupResult {
       .system_prompt = "You are a deterministic protocol conformance agent. Follow "
                        "the instructions exactly and answer briefly.",
   });
-  if (!conversation) {
-    return report_error("Conversation::create", conversation.error());
-  }
-  if (const int status = run_streamed_tool_turn(harness, *conversation); status != 0) {
+  if (const int status = run_streamed_tool_turn(harness, conversation); status != 0) {
     return status;
   }
-  return run_restored_follow_up(harness, *conversation);
+  return run_restored_follow_up(harness, conversation);
 }
 
 } // namespace

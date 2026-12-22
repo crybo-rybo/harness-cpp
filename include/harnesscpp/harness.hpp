@@ -48,7 +48,7 @@ public:
   /// @return Success, or ErrorCategory::invalid_config describing the first problem.
   [[nodiscard]] static Status validate(const Config& config);
 
-  /// Cancels outstanding work, stops harnesscpp-owned I/O, and joins the worker.
+  /// Cancels outstanding work, stops harness-cpp-owned I/O, and joins the worker.
   ///
   /// A request in flight is abandoned without waiting for the server. Undelivered
   /// callbacks are discarded once destruction begins.

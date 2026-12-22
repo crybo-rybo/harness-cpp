@@ -488,7 +488,7 @@ void WorkerActor::publish_unhandled_failure(const TurnId turn_id) noexcept {
                               "worker could not process the accepted turn", turn_id),
     });
   } catch (...) {
-    // Allocation failure is outside harnesscpp's semantic-failure contract. The
+    // Allocation failure is outside harness-cpp's semantic-failure contract. The
     // thread boundary still never permits an exception to escape.
     return;
   }
