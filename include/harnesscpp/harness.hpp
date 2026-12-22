@@ -201,6 +201,9 @@ public:
   /// - An exception thrown by another turn's callback propagates out of this call and
   ///   disconnects the waited turn; that turn keeps running and still commits its
   ///   history.
+  /// - If a callback or tool handler disconnects the waited turn, the call returns
+  ///   ErrorCategory::invalid_state with the turn's id, because its outcome can no
+  ///   longer reach the caller. That turn keeps running, too.
   /// @param conversation Conversation that receives the exchange on success.
   /// @param user_message User text sent to the configured model.
   /// @return The successful completion or terminal error.

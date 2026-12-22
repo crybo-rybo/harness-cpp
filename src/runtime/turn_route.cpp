@@ -90,6 +90,8 @@ bool TurnRoute::disconnect() noexcept {
 
 void TurnRoute::detach() noexcept { attached_ = false; }
 
+bool TurnRoute::disconnected() const noexcept { return disconnected_; }
+
 bool TurnRoute::terminal() const noexcept { return terminal_; }
 
 // A turn is finished once its terminal outcome reached the host, or once it

@@ -322,8 +322,8 @@ Result<Completion> Harness::wait_for_turn(Conversation& conversation,
         detail::make_error(ErrorCategory::invalid_state,
                            "send_and_wait cannot run from inside an update callback"));
   }
-  // on_finished is guaranteed exactly once per accepted turn, so it alone decides
-  // when this loop stops.
+  // on_finished runs exactly once for each accepted turn, unless a callback or tool
+  // disconnects the turn.
   std::optional<Result<Completion>> outcome;
   auto turn_result = send_turn(
       conversation, std::move(user_message_text),
@@ -342,17 +342,26 @@ Result<Completion> Harness::wait_for_turn(Conversation& conversation,
   // the turn first. The turn keeps running and still commits its history.
   auto turn = std::move(*turn_result);
   try {
-    while (!outcome) {
+    while (true) {
       static_cast<void>(update());
-      if (!outcome) {
-        impl_->events_->wait_for_data();
+      if (outcome) {
+        return std::move(*outcome);
       }
+      const auto* const route = impl_->pump_.find_route(turn.id());
+      if (route == nullptr || route->disconnected()) {
+        return std::unexpected(Error{
+            .category = ErrorCategory::invalid_state,
+            .message = "the turn was disconnected during the wait, so its outcome is "
+                       "not reported",
+            .turn_id = turn.id(),
+        });
+      }
+      impl_->events_->wait_for_data();
     }
   } catch (...) {
     static_cast<void>(turn.disconnect());
     throw;
   }
-  return std::move(*outcome);
 }
 
 UpdateStats Harness::update(const UpdateOptions options) {

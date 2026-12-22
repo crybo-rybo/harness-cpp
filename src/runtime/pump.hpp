@@ -54,6 +54,7 @@ public:
   [[nodiscard]] bool disconnect() noexcept;
 
   void detach() noexcept;
+  [[nodiscard]] bool disconnected() const noexcept;
   [[nodiscard]] bool terminal() const noexcept;
   [[nodiscard]] bool finished() const noexcept;
   void retire() noexcept;

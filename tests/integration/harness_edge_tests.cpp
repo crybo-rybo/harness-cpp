@@ -370,26 +370,57 @@ TEST_CASE("stream correlation wins over transport correlation") {
 }
 
 TEST_CASE("send_and_wait disconnects its turn when another turn's callback throws") {
+  auto held = scripted_response(anthropic_text_stream("second"));
+  held.match = "waited for";
+  held.hold = true;
   auto fixture = make_harness_fixture(
-      test_config(), {scripted_response(anthropic_text_stream("first")),
-                      scripted_response(anthropic_text_stream("second"))});
-  // The throwing turn is accepted first, so its delta is delivered inside the
-  // wait below and unwinds send_and_wait before its own turn terminates.
+      test_config(), {held, scripted_response(anthropic_text_stream("first"))});
+  // The held answer keeps the waited turn running until the other one's delta has
+  // unwound send_and_wait.
   auto first = unwrap(fixture.harness.send(
-      fixture.conversation, "first",
+      fixture.conversation, "throwing",
       {
           .on_text_delta =
               [](std::string_view) { throw std::runtime_error("host callback"); },
       }));
   auto second = harnesscpp::Conversation::create();
 
-  REQUIRE_THROWS_AS(fixture.harness.send_and_wait(second, "second"),
+  REQUIRE_THROWS_AS(fixture.harness.send_and_wait(second, "waited for"),
                     std::runtime_error);
+  CHECK(second.busy());
 
   // The abandoned turn keeps running and commits, but nothing reaches the stack
   // frame that send_and_wait left behind.
+  fixture.server.release("waited for");
   REQUIRE(pump_until(fixture.harness, [&second] { return !second.busy(); }));
   CHECK(second.message_count() == 2);
+}
+
+TEST_CASE("send_and_wait returns when a tool handler disconnects its turn") {
+  auto fixture = make_harness_fixture(
+      test_config(),
+      {scripted_response(anthropic_tool_stream(
+           {{.id = "call-1", .name = "coverage_tool", .arguments = "{}"}})),
+       scripted_response(completed_stream)});
+  auto& harness = fixture.harness;
+  std::optional<harnesscpp::TurnId> disconnected;
+  REQUIRE(harness.tools().add_dynamic(
+      tool(),
+      [&](const harnesscpp::ToolCallContext& context,
+          const schemacpp::Json&) -> harnesscpp::Result<schemacpp::Json> {
+        disconnected = context.turn_id;
+        CHECK(harness.disconnect(context.turn_id));
+        return schemacpp::Json{.text = "{}"};
+      }));
+
+  const auto outcome = harness.send_and_wait(fixture.conversation, "disconnect me");
+
+  REQUIRE_FALSE(outcome);
+  CHECK(outcome.error().category == harnesscpp::ErrorCategory::invalid_state);
+  CHECK(outcome.error().turn_id == disconnected);
+  // Only the reporting stopped: the turn still runs its second request and commits.
+  REQUIRE(pump_until(harness, [&] { return !fixture.conversation.busy(); }));
+  CHECK(fixture.conversation.message_count() == 4);
 }
 
 // A retained Turn handle keeps identity and status, not the host state the
