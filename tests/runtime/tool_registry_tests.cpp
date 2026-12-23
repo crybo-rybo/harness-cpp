@@ -55,7 +55,7 @@ entries(harnesscpp::ToolRegistry& registry) {
 
 } // namespace
 
-TEST_CASE("tool registration accepts only JSON object schemas and canonicalizes them") {
+TEST_CASE("tool registration accepts only JSON object schemas and keeps their order") {
   harnesscpp::ToolRegistry registry;
 
   auto status =
@@ -81,7 +81,7 @@ TEST_CASE("tool registration accepts only JSON object schemas and canonicalizes 
   REQUIRE(registered.size() == 1);
   CHECK(
       registered.front()->definition.input_schema.text ==
-      R"({"properties":{"city":{"description":"Place","type":"string"}},"required":["city"],"type":"object"})");
+      R"({"type":"object","required":["city"],"properties":{"city":{"type":"string","description":"Place"}}})");
   CHECK(static_cast<bool>(registered.front()->handler));
 }
 
@@ -192,7 +192,7 @@ TEST_CASE("a standalone registry exports its manifest without a Harness or its "
   REQUIRE(manifest);
   CHECK(
       manifest->text ==
-      R"({"tools":[{"description":"Get a forecast","input_schema":{"properties":{"city":{"description":"Place","type":"string"}},"required":["city"],"type":"object"},"name":"forecast"},{"description":"Get a forecast","input_schema":{"type":"object"},"name":"another"}],"version":1})");
+      R"({"tools":[{"description":"Get a forecast","input_schema":{"type":"object","required":["city"],"properties":{"city":{"type":"string","description":"Place"}}},"name":"forecast"},{"description":"Get a forecast","input_schema":{"type":"object"},"name":"another"}],"version":1})");
   const auto repeated = tools.to_json();
   REQUIRE(repeated);
   CHECK(repeated->text == manifest->text);

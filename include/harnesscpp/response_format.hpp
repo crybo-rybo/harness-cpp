@@ -49,7 +49,9 @@ namespace detail {
 /// SFINAE-friendly form of the same check.
 /// @tparam Answer Complete reflected answer aggregate satisfying
 /// schemacpp::ToolArguments, since an answer is always a JSON object.
-/// @tparam Mode Use compact to share repeated object schemas in local $defs.
+/// @tparam Mode Use strict for a schema that Claude and OpenAI both enforce as it
+/// stands, which sets ResponseFormat::strict, and compact to share repeated object
+/// schemas in local $defs.
 /// @param options What answer decoding accepts beyond strict rules; strict by
 /// default. Does not change the generated schema.
 /// @return The response format.
@@ -90,6 +92,7 @@ keeping_response_format(std::shared_ptr<std::optional<AcceptedAnswer<Answer>>> a
         }
         return {};
       },
+      .strict = Mode == schemacpp::SchemaMode::strict,
   };
 }
 

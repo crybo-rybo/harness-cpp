@@ -14,7 +14,7 @@ Each link is relative to this checkout.
 - [Provider configuration](docs/providers.md): dialects, URLs, required capabilities and the extra request of a typed turn with tools.
 - [Architecture](docs/architecture.md): call update() on the host thread after asynchronous send().
 - [Cookbook](docs/cookbook.md): build examples and inspect schemas offline.
-- [schemacpp integration](docs/schemacpp.md): dependency setup, canonical JSON, duplicate keys and Base64 byte limits.
+- [schema-cpp integration](docs/schemacpp.md): dependency setup, upgrading, canonical JSON, duplicate keys and Base64 byte limits.
 
 ## Compiled examples
 

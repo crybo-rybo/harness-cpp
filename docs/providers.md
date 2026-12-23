@@ -71,10 +71,15 @@ The library adds the authorization header. Keep credentials out of source code.
    request. Some of these servers, Ollama among them, stop calling tools when a request
    also carries a response format, so the answer is asked for after the last tool call,
    in a request without tools.
-5. OpenAI's own strict mode needs every member of the answer to be required. Leave off
-   default initializers, as in the README. Other schemas are sent without
-   `strict`, and the model can then miss the schema and need a correction.
-6. If you cap calls with `max_tool_calls_per_turn`, a follow-up can send `tool_choice`
+5. OpenAI's own strict mode needs every member of the answer to be required. Use
+   `schemacpp::SchemaMode::strict`, or leave off default initializers, as in the
+   README. Other schemas are sent without `strict`, and the model can then miss the
+   schema and need a correction.
+6. For a tool registered with `schemacpp::SchemaMode::strict`, the server must accept
+   `"strict":true` on a tool. Claude and OpenAI hold the model to the schema. Another
+   server may ignore the member or refuse the request. See
+   [strict schemas](guide.md#have-the-provider-enforce-a-schema).
+7. If you cap calls with `max_tool_calls_per_turn`, a follow-up can send `tool_choice`
    set to `none`. Confirm your endpoint accepts it.
 
 If the server rejects a request, print `harnesscpp::describe(error)`. It includes the

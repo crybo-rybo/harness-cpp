@@ -1,5 +1,6 @@
 #include "runtime_test_support.hpp"
 
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 
@@ -112,10 +113,12 @@ TEST_CASE("tool dispatch drops an oversized model_message for the fixed diagnost
 }
 
 TEST_CASE("tool dispatch contains standard and non-standard handler exceptions") {
-  const auto check_exception = [](harnesscpp::ToolHandler handler) {
+  std::optional<harnesscpp::Error> reported;
+  const auto check_exception = [&reported](harnesscpp::ToolHandler handler) {
     const harnesscpp::detail::ToolSnapshot tools{
         registered_tool("forecast", std::move(handler))};
-    const auto result = harnesscpp::detail::dispatch_tool(tools, tool_call(), {}, 1024);
+    const auto result =
+        harnesscpp::detail::dispatch_tool(tools, tool_call(), {}, 1024, &reported);
     REQUIRE(result);
     CHECK(result->is_error);
     CHECK(result->result.text == R"({"error":"tool handler returned an error"})");
@@ -125,10 +128,17 @@ TEST_CASE("tool dispatch contains standard and non-standard handler exceptions")
     check_exception([](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
       throw std::runtime_error{"secret exception message"};
     });
+    // The host learns what was thrown; the model never does.
+    REQUIRE(reported);
+    CHECK(reported->category == harnesscpp::ErrorCategory::tool);
+    CHECK(reported->tool_stage == schemacpp::ErrorStage::exception);
+    CHECK(reported->message == "uncaught exception: secret exception message");
+    CHECK(reported->model_message.empty());
   }
   SECTION("non-standard exception") {
     check_exception(
         [](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> { throw 7; });
+    CHECK_FALSE(reported);
   }
 }
 

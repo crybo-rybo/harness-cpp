@@ -19,7 +19,7 @@ using namespace harnesscpp::test_fixtures;
 // The schema Claude is sent, compared as bytes, since the order of an object's
 // properties matters to the model.
 [[nodiscard]] std::string reduced(const std::string_view schema) {
-  const auto result = claude_answer_schema(json_view(schema));
+  const auto result = claude_answer_schema({.text = std::string{schema}});
   if (!result) {
     return result.error().message;
   }
@@ -42,7 +42,7 @@ using namespace harnesscpp::test_fixtures;
 }
 
 [[nodiscard]] bool strict(const std::string_view schema) {
-  return openai_accepts_strict(json_view(schema));
+  return openai_accepts_strict({.text = std::string{schema}});
 }
 
 } // namespace
@@ -105,6 +105,25 @@ TEST_CASE("Claude's schema closes every object and lists required properties fir
       R"({"required":["who"],"type":"object","properties":{"who":{"required":["name"],"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false},"note":{"type":"string"}},"additionalProperties":false})");
 }
 
+TEST_CASE("Claude's schema keeps the author's order within each group of properties") {
+  // Neither group is in alphabetical order.
+  struct Finding {
+    std::string reason;
+    std::optional<std::string> source{};
+    bool confirmed;
+    std::optional<std::string> note{};
+  };
+  const auto text = reduced(schemacpp::input_schema_v<Finding>);
+  const auto at = [&text](const std::string_view name) {
+    const auto found = text.find("\"" + std::string{name} + "\":{");
+    REQUIRE(found != std::string::npos);
+    return found;
+  };
+  CHECK(at("reason") < at("confirmed"));
+  CHECK(at("confirmed") < at("source"));
+  CHECK(at("source") < at("note"));
+}
+
 TEST_CASE("alternatives and tuples become anyOf") {
   // The API takes no other constraint in the same node.
   CHECK(
@@ -157,7 +176,7 @@ TEST_CASE("a schema Claude cannot answer is refused with the path at fault") {
   CHECK(reduced_property(R"({"$ref":"https://example.test/s"})") ==
         at("$.p", " has a $ref to something other than one of its definitions"));
 
-  const auto refused = claude_answer_schema(json_view(R"({"type":"object"})"));
+  const auto refused = claude_answer_schema({.text = R"({"type":"object"})"});
   REQUIRE_FALSE(refused);
   CHECK(refused.error().category == ErrorCategory::invalid_argument);
 }
@@ -177,6 +196,8 @@ TEST_CASE("strict is sent only for a schema OpenAI accepts it with") {
   CHECK(strict(schemacpp::input_schema_v<Order>));
   // OpenAI wants every property required.
   CHECK_FALSE(strict(schemacpp::input_schema_v<OptionalNote>));
+  // schemacpp's strict form of the same type requires both.
+  CHECK(strict(schemacpp::input_schema_v<OptionalNote, schemacpp::SchemaMode::strict>));
 
   const auto property = [](const std::string_view schema) {
     return strict(R"({"type":"object","properties":{"p":)" + std::string{schema} +

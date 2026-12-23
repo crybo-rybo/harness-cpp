@@ -75,9 +75,11 @@ struct ToolCall {
   /// The error the handler returned, when it returned one. Its `message` is the
   /// host-side diagnostic the model never sees. For a reflected tool whose
   /// arguments failed to decode, or failed a constraint or validator, its
-  /// `issues` list each problem as data. Empty for a successful call, a refusal,
-  /// an unknown tool, a handler that threw, and a handler result that was not
-  /// JSON.
+  /// `issues` list each problem as data. A handler that threw a std::exception is
+  /// reported here too, with its what() in `message` and
+  /// schemacpp::ErrorStage::exception as `tool_stage`. Empty for a successful call,
+  /// a refusal, an unknown tool, a handler that threw anything else, and a handler
+  /// result that was not JSON.
   std::optional<Error> error{};
   /// One-based tool round within the turn that issued this call.
   std::uint32_t round{};
@@ -171,7 +173,8 @@ struct ResponseFormat {
   /// OpenAI-compatible dialect sends it; the schema's own descriptions reach every
   /// model.
   std::string description{};
-  /// JSON Schema object describing the answer.
+  /// JSON Schema object describing the answer. Its property order reaches the model,
+  /// which generally answers in that order.
   ///
   /// Claude accepts fewer keywords than JSON Schema has. A bound such as `minimum` is
   /// sent to it as a sentence in the description instead. A schema with an object whose
@@ -182,6 +185,11 @@ struct ResponseFormat {
   /// any JSON object, since harness-cpp does not implement general JSON Schema
   /// validation.
   AnswerValidator validate{};
+  /// Says that `schema` already keeps to what Claude's structured outputs and OpenAI's
+  /// strict mode accept, as one generated with schemacpp::SchemaMode::strict does. It
+  /// is then sent as it is. When false, harness-cpp rewrites what Claude would refuse
+  /// and asks OpenAI for strict mode only if the schema qualifies.
+  bool strict{false};
 };
 
 /// Limits one Harness::update() pump invocation.

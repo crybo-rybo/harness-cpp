@@ -10,7 +10,7 @@ endif()
 
 # Compile and run the public JSON helpers without the reflection target's flags.
 add_executable(json_consumer json.cpp)
-target_link_libraries(json_consumer PRIVATE schemacpp::json)
+target_link_libraries(json_consumer PRIVATE schema-cpp::json)
 set_target_properties(
   json_consumer
   PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF

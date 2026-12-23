@@ -228,10 +228,13 @@ TurnMachine::on_model_completed(ModelResponse response,
   }
   if (response.schema_enforcement_failed) {
     if (!answer_format_) {
-      return fail_response(ErrorCategory::protocol,
-                           "the provider reported a schema enforcement failure in a "
-                           "turn without an answer format",
-                           std::move(response.provider_request_id));
+      // Text of this response may have reached the host, so it is not asked for again.
+      return finish_error(correlate(Error{
+          .category = ErrorCategory::protocol,
+          .message = "the model's output did not match a tool's strict schema",
+          .provider_detail = "anthropic:schema_enforcement_failed",
+          .provider_request_id = std::move(response.provider_request_id),
+      }));
     }
     // Nothing the response holds can be sent back.
     return repeat_request(std::move(response.provider_request_id), observed_at);

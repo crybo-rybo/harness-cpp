@@ -4,9 +4,11 @@
 #include <iostream>
 #include <string>
 
+// The model is shown the members in this order and generally fills them in it, so a
+// reason declared first is worked out before the verdict.
 struct Verdict {
-  [[= schemacpp::description{"Is the claim true?"}]] bool supported;
   [[= schemacpp::description{"One sentence explaining why"}]] std::string reason;
+  [[= schemacpp::description{"Is the claim true?"}]] bool supported;
 };
 
 int main() {

@@ -51,10 +51,11 @@ struct[[= schemacpp::skip_null]] OpenAiMessage {
   std::optional<std::vector<OpenAiToolCall>> tool_calls;
 };
 
-struct OpenAiToolFunction {
+struct[[= schemacpp::skip_null]] OpenAiToolFunction {
   std::string_view name;
   std::string_view description;
   const schemacpp::Json& parameters;
+  StrictFlag strict;
 };
 
 struct OpenAiTool {
@@ -70,7 +71,7 @@ struct[[= schemacpp::skip_null]] OpenAiJsonSchema {
   std::string_view name;
   std::optional<std::string_view> description;
   const schemacpp::Json& schema;
-  std::optional<schemacpp::literal<true>> strict;
+  StrictFlag strict;
 };
 
 struct OpenAiResponseFormat {
@@ -245,6 +246,7 @@ using JoinedText = std::deque<std::string>;
                     .name = tool.name,
                     .description = tool.description,
                     .parameters = tool.input_schema,
+                    .strict = strict_flag(tool.strict),
                 },
         });
       });
@@ -259,8 +261,7 @@ using JoinedText = std::deque<std::string>;
                                  ? std::nullopt
                                  : std::optional<std::string_view>{format.description},
               .schema = format.wire_schema,
-              .strict = format.strict ? std::optional{schemacpp::literal<true>{}}
-                                      : std::nullopt,
+              .strict = strict_flag(format.strict),
           },
   };
 }
@@ -611,12 +612,12 @@ public:
   // Ollama, for one, stops calling tools when a request carries both a response format
   // and tools, and invents the answer instead. A server gives no sign of which way it
   // behaves, so no request of this dialect carries both.
-  [[nodiscard]] Result<AnswerFormat>
-  answer_format(const schemacpp::JsonView& schema) const override {
+  [[nodiscard]] Result<AnswerFormat> answer_format(const schemacpp::Json& schema,
+                                                   const bool strict) const override {
     return AnswerFormat{
-        .schema = schema.to_json(),
-        .wire_schema = schema.to_json(),
-        .strict = openai_accepts_strict(schema),
+        .schema = schema,
+        .wire_schema = schema,
+        .strict = strict || openai_accepts_strict(schema),
         .beside_tools = false,
     };
   }
