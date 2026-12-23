@@ -79,7 +79,7 @@ in `reply->text`.
 You can [refuse a call before the function runs](docs/guide.md#refuse-or-limit-tool-calls).
 
 You don't have to write a JSON schema for the tool.
-[schemacpp](https://github.com/crybo-rybo/schemacpp) derives it from the
+[schema-cpp](https://github.com/crybo-rybo/schema-cpp) derives it from the
 function signature using C++26 static reflection (P2996).
 
 ## Get the answer as a C++ struct
@@ -201,7 +201,7 @@ ollama pull qwen2.5:7b
 
 The public API requires GCC 16.2+ for reflection, CMake 3.30+ and libcurl 7.84+.
 The CMake target supplies the compiler flags and the
-[schemacpp 0.11.0](https://github.com/crybo-rybo/schemacpp/releases/tag/v0.11.0)
+[schema-cpp 0.12.0](https://github.com/crybo-rybo/schema-cpp/releases/tag/v0.12.0)
 dependency. See [dependency setup](docs/schemacpp.md#dependency-setup) for
 installed packages.
 

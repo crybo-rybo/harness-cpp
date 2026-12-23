@@ -1,4 +1,4 @@
-# Exercise the installed harness-cpp and schemacpp packages without any source includes.
+# Exercise the installed harness-cpp and schema-cpp packages without any source includes.
 function(run)
   execute_process(
     COMMAND ${ARGV}
@@ -21,7 +21,7 @@ file(
 )
 set(dependency_dir_flag "")
 if(DEPENDENCY_DIR)
-  set(dependency_dir_flag "-Dschemacpp_DIR=${DEPENDENCY_DIR}")
+  set(dependency_dir_flag "-Dschema-cpp_DIR=${DEPENDENCY_DIR}")
 endif()
 run("${CMAKE_COMMAND}" --install "${HARNESSCPP_BINARY_DIR}" --prefix "${prefix}" --config "${CONFIG}")
 

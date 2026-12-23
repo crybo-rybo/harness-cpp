@@ -77,13 +77,18 @@ namespace garden {
 
 } // namespace garden
 
-// A C++ call can leave out only its last arguments, so each defaulted parameter
-// after the first requires the one before it.
+// Several arguments that may be left out are the members of a struct, so that each is
+// independent and the schema states its default.
 namespace planting {
 
+struct PlantArguments {
+  std::int32_t rows{1};
+  std::int32_t per_row{4};
+};
+
 [[= schemacpp::tool{"Plant seeds"}]] inline std::int32_t
-    plant(std::int32_t rows = 1, std::int32_t per_row = 4) {
-  return rows * per_row;
+    plant(PlantArguments arguments) {
+  return arguments.rows * arguments.per_row;
 }
 
 } // namespace planting
@@ -426,19 +431,61 @@ TEST_CASE("a namespace registers every annotated function in declaration order")
   check_call(registry, "stride_east", R"({"tiles":5})", R"({"x":5,"y":2})");
 }
 
-TEST_CASE("a tool with several defaulted parameters states their order in its schema") {
+TEST_CASE("a tool states its defaulted arguments in declaration order") {
   harnesscpp::ToolRegistry registry;
   REQUIRE(registry.add<^^registration::planting::plant>());
   CHECK(
       schema_of(registry, "plant") ==
-      std::string{
-          R"({"additionalProperties":false,"dependentRequired":{"per_row":["rows"]},"properties":{"per_row":)"} +
-          std::string{int32_schema} + R"(,"rows":)" + std::string{int32_schema} +
-          R"(},"required":[],"type":"object"})");
+      R"({"additionalProperties":false,"properties":{"rows":{"default":1,"type":"integer"},"per_row":{"default":4,"type":"integer"}},"required":[],"type":"object"})");
   check_call(registry, "plant", "{}", "4");
   check_call(registry, "plant", R"({"rows":2})", "8");
   check_call(registry, "plant", R"({"per_row":3,"rows":2})", "6");
-  CHECK_FALSE(call(registry, "plant", R"({"per_row":3})"));
+  check_call(registry, "plant", R"({"per_row":3})", "3");
+}
+
+TEST_CASE(
+    "strict schemas ask the provider to enforce them in every registration form") {
+  using registration::planting::PlantArguments;
+  using schemacpp::SchemaMode::strict;
+  const auto strict_flags = [](harnesscpp::ToolRegistry& registry) {
+    std::vector<bool> flags;
+    for (const auto& tool :
+         *harnesscpp::detail::ToolRegistryAccess::snapshot(registry).schemas) {
+      flags.push_back(tool.strict);
+    }
+    return flags;
+  };
+  const auto multiply = [](PlantArguments arguments) {
+    return arguments.rows * arguments.per_row;
+  };
+
+  harnesscpp::ToolRegistry registry;
+  REQUIRE(registry.add<^^registration::planting, strict>());
+  REQUIRE(registry.add<PlantArguments, strict>({.name = "copy"}, multiply));
+  REQUIRE(registry.add<strict>(registration::Navigator{}));
+  REQUIRE(registry.add<strict>(std::make_shared<registration::Counter>()));
+  CHECK(strict_flags(registry) == std::vector<bool>(registry.size(), true));
+
+  // Declaration order survives registration, and a default moves to the description.
+  constexpr auto expected = schemacpp::input_schema_v<PlantArguments, strict>;
+  CHECK(expected.find("rows") < expected.find("per_row"));
+  for (const auto name : {"plant", "copy"}) {
+    CHECK(schema_of(registry, name) == expected);
+    check_call(registry, name, R"({"rows":2,"per_row":3})", "6");
+  }
+
+  // Nothing else turns it on: not the other modes, and not tools bound elsewhere,
+  // whose mode a BoundTool does not record. A dynamic tool sets it by hand.
+  harnesscpp::ToolRegistry others;
+  REQUIRE(others.add<^^registration::planting>());
+  REQUIRE(others.add<^^registration::endpoint, schemacpp::SchemaMode::compact>());
+  REQUIRE(others.add(schemacpp::bind<^^registration::grid::offset, strict>()));
+  REQUIRE(others.add_dynamic(
+      {.name = "dynamic", .input_schema = {.text = "{}"}, .strict = true},
+      [](schemacpp::Json arguments) -> harnesscpp::Result<schemacpp::Json> {
+        return arguments;
+      }));
+  CHECK(strict_flags(others) == std::vector<bool>{false, false, false, true});
 }
 
 TEST_CASE("a shared toolbox binds every tool to the object the host still holds") {
@@ -742,7 +789,7 @@ TEST_CASE("a pre-bound tool gets a canonical schema and keeps its handler's erro
   };
   REQUIRE(registry.add(std::move(inspect)));
   CHECK(schema_of(registry, "inspect") ==
-        R"({"properties":{"n":{"type":"integer"}},"type":"object"})");
+        R"({"type":"object","properties":{"n":{"type":"integer"}}})");
   check_call(registry, "inspect", R"({"n":7})", "14");
   const auto bad_inspect = call(registry, "inspect", R"({"n":"oops"})");
   REQUIRE_FALSE(bad_inspect);
