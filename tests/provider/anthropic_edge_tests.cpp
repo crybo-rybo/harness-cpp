@@ -140,6 +140,22 @@ TEST_CASE("Anthropic finish and usage decoding covers every wire variant") {
   REQUIRE_FALSE(apply_usage(R"({"usage":{"input_tokens":"7"}})", usage));
   REQUIRE_FALSE(apply_usage(R"({"usage":{"output_tokens":"9"}})", usage));
 }
+TEST_CASE("Anthropic discards a response that could not match a strict schema") {
+  const auto adapter = anthropic_adapter();
+  constexpr std::string_view stopped =
+      R"({"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"}})";
+  // The strict call may be left out, or its block may still be open.
+  ProviderDecodeState absent;
+  start_anthropic_message(*adapter, absent);
+  auto open = tool_state(*adapter);
+  for (auto* state : {&absent, &open}) {
+    const auto result = decode(*adapter, "message_delta", stopped, *state);
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ErrorCategory::protocol);
+    CHECK(result.error().message == "Anthropic response did not match a strict schema");
+    CHECK(result.error().provider_detail == "anthropic:schema_enforcement_failed");
+  }
+}
 TEST_CASE("Anthropic endpoint normalization appends the Messages path once") {
   const auto adapter = anthropic_adapter();
   constexpr std::array cases{
