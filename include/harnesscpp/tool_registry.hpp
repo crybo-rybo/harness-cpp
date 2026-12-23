@@ -77,7 +77,9 @@ void take_tools(Source&& source, std::vector<PreBoundTool>& batch) {
   } else if constexpr (is_bound_tool_v<Source>) {
     batch.emplace_back(std::move(source));
   } else {
-    for (auto& tool : std::exchange(source, {})) {
+    auto moved = std::exchange(source, {});
+    batch.reserve(batch.size() + moved.size());
+    for (auto& tool : moved) {
       batch.emplace_back(std::move(tool));
     }
   }
