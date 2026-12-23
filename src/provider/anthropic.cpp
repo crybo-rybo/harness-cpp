@@ -51,10 +51,11 @@ struct AnthropicMessage {
   std::vector<AnthropicBlock> content;
 };
 
-struct AnthropicTool {
+struct[[= schemacpp::skip_null]] AnthropicTool {
   std::string_view name;
   std::string_view description;
   const schemacpp::Json& input_schema;
+  StrictFlag strict;
 };
 
 // `{"type":"any"}` requires the model to call one of the offered tools on a
@@ -128,6 +129,7 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
             .name = tool.name,
             .description = tool.description,
             .input_schema = tool.input_schema,
+            .strict = strict_flag(tool),
         });
       });
 }
@@ -535,6 +537,13 @@ void apply_refusal_details(AnthropicStopDetails& details, ModelRefusal& refusal)
 }
 
 [[nodiscard]] Status handle(AnthropicMessageDelta& event, EventContext& context) {
+  // Claude could not write output that fits a strict schema. The response, whose last
+  // block may still be open, is to be discarded, so this precedes the lifecycle check.
+  if (event.delta.stop_reason == "schema_enforcement_failed") {
+    return std::unexpected(provider_error(
+        ErrorCategory::protocol, "Anthropic response did not match a strict schema",
+        "anthropic:schema_enforcement_failed", context.payload));
+  }
   if (!context.decode.message_started || context.decode.active_content_index ||
       context.decode.finish_observed) {
     return err(ErrorCategory::protocol,

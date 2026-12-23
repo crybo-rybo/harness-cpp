@@ -223,8 +223,8 @@ TEST_CASE("Conversation::from_json reports which part of the document it rejecte
       {R"({"messages":[],"system_prompt":0,"version":1})",
        "Conversation document at $.system_prompt must be a string"},
       {document(R"([{"content":[],"role":"system"}])"),
-       "Conversation document at $.messages[0].role is not a declared enumerator; "
-       "must be one of: user, assistant"},
+       "Conversation document at $.messages[0].role must be one of: user, "
+       "assistant"},
       {document(
            R"([{"content":[{"arguments":{},"id":"","name":"tool","type":"tool_call"}],"role":"assistant"}])"),
        "Tool-call block field 'id' must not be empty"},

@@ -97,22 +97,25 @@ struct LookupResult {
 }
 
 // A typed turn: the request forces a tool call, the model answers through the
-// response tool, and ask<T>() decodes the answer.
-[[nodiscard]] int run_typed_answer(harnesscpp::Harness& harness) {
+// response tool, and ask<T>() decodes the answer. In strict mode the server must also
+// accept the schema and the "strict" member.
+template <schemacpp::SchemaMode Mode>
+[[nodiscard]] int run_typed_answer(harnesscpp::Harness& harness,
+                                   const std::string_view step) {
   auto conversation = harnesscpp::Conversation::create({
       .system_prompt = "You are a deterministic protocol conformance agent. Answer "
                        "by calling the respond tool with the requested fields.",
   });
-  auto answered = harness.ask<SmokeAnswer>(
+  auto answered = harness.ask<SmokeAnswer, Mode>(
       conversation, "Set token to E2E_SMOKE_OK and sum to the sum of 2 and 3.");
   if (!answered) {
-    return report_error("Harness::ask", answered.error());
+    return report_error(step, answered.error());
   }
   if (answered->value.token != expected_answer || answered->value.sum != 5) {
-    return report_failure("Typed answer",
+    return report_failure(step,
                           "unexpected answer " + answered->completion.structured->text);
   }
-  std::cout << "Typed answer passed after " << answered->completion.answer_attempt_count
+  std::cout << step << " passed after " << answered->completion.answer_attempt_count
             << " attempt(s).\n";
   return 0;
 }
@@ -209,9 +212,15 @@ struct LookupResult {
   }
   auto harness = std::move(*created);
 
-  // The typed turn runs first, while the registry is empty, so the only tool the
+  // The typed turns run first, while the registry is empty, so the only tool the
   // model sees is the response tool.
-  if (const int status = run_typed_answer(harness); status != 0) {
+  using enum schemacpp::SchemaMode;
+  if (const int status = run_typed_answer<standard>(harness, "Typed answer");
+      status != 0) {
+    return status;
+  }
+  if (const int status = run_typed_answer<strict>(harness, "Strict typed answer");
+      status != 0) {
     return status;
   }
 

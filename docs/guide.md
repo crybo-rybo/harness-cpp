@@ -8,6 +8,7 @@ The headers under
 - [Choose a model](#choose-a-model)
 - [Declare tools](#declare-tools)
 - [Process JSON records and receive bytes](#process-json-records-and-receive-bytes)
+- [Have the provider enforce a schema](#have-the-provider-enforce-a-schema)
 - [Refuse or limit tool calls](#refuse-or-limit-tool-calls)
 - [Get a typed answer](#get-a-typed-answer)
 - [Run in a main loop](#run-in-a-main-loop)
@@ -34,7 +35,7 @@ before anything its tools and callbacks refer to.
 
 `harnesscpp::` is the conversation with the model. `schemacpp::` is C++ types as JSON:
 the annotations, and what a tool returns. `<harnesscpp/harnesscpp.hpp>` includes both. The
-[schemacpp v0.11.0 guide](https://github.com/crybo-rybo/schemacpp/blob/v0.11.0/docs/guide.md)
+[schema-cpp v0.12.0 guide](https://github.com/crybo-rybo/schema-cpp/blob/v0.12.0/docs/guide.md)
 lists every supported type and annotation.
 
 ## Choose a model
@@ -113,10 +114,7 @@ schemacpp::Status water(
 
 Take one struct instead when the model should see the defaults, which the schema
 shows for a member's initializer but not for a default argument, or when a tool
-has several optional arguments: a C++ call can leave out only its last
-arguments, so a tool with two optional parameters rejects a call that gives the
-second without the first. Its schema tells the model so, with
-`"dependentRequired"`.
+has several optional arguments: a second default argument does not compile.
 
 ```cpp
 struct WaterArguments {
@@ -161,6 +159,11 @@ auto added = tools.add<WaterArguments>(metadata, handler);
 `add_dynamic()` takes a hand-written JSON schema and a JSON handler, for tools
 that have no C++ type at all. See
 [tool_registry.hpp](../include/harnesscpp/tool_registry.hpp).
+
+A schema lists parameters and members in the order you declare them, and models
+generally fill them in that order. Declare what the model should settle first,
+such as a reason, before what depends on it, and declare optional members last.
+A schema you write yourself for `add_dynamic()` keeps its order too.
 
 `tools.to_json()` exports each tool's input schema. By default, repeated
 subobjects appear inline. With a provider that accepts local `$defs` and
@@ -212,6 +215,40 @@ canonical arguments. See [raw JSON and duplicate keys](schemacpp.md#raw-json-and
 for the difference, and [bytes and size limits](schemacpp.md#bytes-and-size-limits)
 for decoded-size checks and encoded byte budgets.
 
+## Have the provider enforce a schema
+
+Claude and OpenAI can hold a model to a schema while it writes a tool call. Use
+`schemacpp::SchemaMode::strict` for a tool or a typed answer:
+
+```cpp
+using schemacpp::SchemaMode::strict;
+
+auto added = tools.add<^^water, strict>();
+auto answer = harness.ask<Verdict, strict>(conversation, question);
+```
+
+harness-cpp then sends a schema in the form both providers take, with
+`"strict":true` beside it. `add<Args, strict>(metadata, handler)`,
+`add<strict>(toolbox)`, `send<Answer, strict>()` and
+`response_format<Answer, strict>()` do the same.
+
+- Every member is required. A default and a rule without a usable keyword, such as
+  a `range`, move into the description. Your C++ type still checks every call, so
+  a value out of range goes back to the model as before.
+- A type that has no strict form does not compile, and the error names the member.
+  Maps, `Json`, tuples and recursive types are such types, and so is a parameter
+  with a default argument.
+- Providers limit the strict tools and optional members in a request. See the
+  [schema-cpp guide](https://github.com/crybo-rybo/schema-cpp/blob/v0.12.0/docs/guide.md#strict-schemas).
+- If Claude cannot match the schema, the turn fails with `protocol` and
+  `provider_detail` is `anthropic:schema_enforcement_failed`. None of that
+  response's tools run. You can send the message again.
+
+For a schema you wrote yourself, set `ToolDefinition::strict` or
+`ResponseFormat::strict`. A tool bound with `schemacpp::bind` and then moved into
+the registry is sent without `"strict":true`, because a `BoundTool` does not record
+its mode. Register the function itself instead.
+
 ## Refuse or limit tool calls
 
 A tool refuses a call by returning an error. The model reads the text, and the
@@ -249,8 +286,9 @@ cancelled.
 
 ```cpp
 struct Verdict {
-  [[= schemacpp::description{"Is the claim true?"}]] bool supported;
+  // Declared first, so the model gives its reason before its verdict
   [[= schemacpp::description{"One sentence explaining why"}]] std::string reason;
+  [[= schemacpp::description{"Is the claim true?"}]] bool supported;
 };
 
 const std::string question = "Is the moon made of cheese?";
@@ -435,7 +473,9 @@ delivered some text. Sending the same request again is unlikely to help.
 In `on_tool_call`, inspect `call.error->tool_stage` when `call.error` is present.
 For a reflected tool, `schemacpp::ErrorStage::arguments` identifies bad arguments.
 A handler or supplier can also report issues about its own data. Keep these
-diagnostics on the host. Use `schemacpp::json_pointer(issue.path)` to locate a
+diagnostics on the host. A tool that throws a `std::exception` reports
+`schemacpp::ErrorStage::exception` with the exception's text in `message`, and the
+model reads only a fixed error. Use `schemacpp::json_pointer(issue.path)` to locate a
 field, `issue.unknown_key` for an unexpected name, and `issue.from_default`
 to identify an initializer. `issues_truncated` signals additional problems.
 Parser errors can include `json_location` with a zero-based byte offset and

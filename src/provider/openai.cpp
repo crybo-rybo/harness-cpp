@@ -50,10 +50,11 @@ struct[[= schemacpp::skip_null]] OpenAiMessage {
   std::optional<std::vector<OpenAiToolCall>> tool_calls;
 };
 
-struct OpenAiToolFunction {
+struct[[= schemacpp::skip_null]] OpenAiToolFunction {
   std::string_view name;
   std::string_view description;
   const schemacpp::Json& parameters;
+  StrictFlag strict;
 };
 
 struct OpenAiTool {
@@ -232,6 +233,7 @@ using JoinedText = std::deque<std::string>;
                     .name = tool.name,
                     .description = tool.description,
                     .parameters = tool.input_schema,
+                    .strict = strict_flag(tool),
                 },
         });
       });

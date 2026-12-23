@@ -202,7 +202,7 @@ TEST_CASE("reflected tool calls and ask use canonical raw fields after a correct
   CHECK(requests[2].body.contains("$.metadata must be an object"));
 
   answer.value.metadata.text = "[]";
-  const auto invalid_object = schemacpp::encode_checked(answer.value);
+  const auto invalid_object = schemacpp::encode(answer.value, {.validate = true});
   REQUIRE_FALSE(invalid_object);
   REQUIRE(invalid_object.error().issues.size() == 1);
   CHECK(invalid_object.error().issues[0].kind == schemacpp::IssueKind::wrong_type);
@@ -210,7 +210,7 @@ TEST_CASE("reflected tool calls and ask use canonical raw fields after a correct
 
   answer.value.metadata.text = canonical->metadata.text;
   answer.value.records.text = "{}";
-  const auto invalid_array = schemacpp::encode_checked(answer.value);
+  const auto invalid_array = schemacpp::encode(answer.value, {.validate = true});
   REQUIRE_FALSE(invalid_array);
   REQUIRE(invalid_array.error().issues.size() == 1);
   CHECK(invalid_array.error().issues[0].kind == schemacpp::IssueKind::wrong_type);
@@ -726,13 +726,12 @@ TEST_CASE("send_structured rejects a response format that cannot be offered") {
   CHECK(harness.ask<Verdict>(conversation, "Is the moon made of cheese?"));
 }
 
-TEST_CASE(
-    "hand-written tool and response schemas reach the model as canonical objects") {
+TEST_CASE("hand-written tool and response schemas reach the model in their own order") {
   const schemacpp::Json schema{.text = R"({ "type":"object", "properties": {
     "parts":{"type":"array","items":{"type":"string","contentEncoding":"base64"}}
   } })"};
   constexpr std::string_view expected =
-      R"({"properties":{"parts":{"items":{"contentEncoding":"base64","type":"string"},"type":"array"}},"type":"object"})";
+      R"({"type":"object","properties":{"parts":{"type":"array","items":{"type":"string","contentEncoding":"base64"}}}})";
 
   auto server = start_server();
   server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
@@ -765,7 +764,42 @@ TEST_CASE(
   REQUIRE(upload);
   REQUIRE(respond_schema);
   CHECK(upload->source() == expected);
-  CHECK(respond_schema->source() == R"({"required":["parts"],"type":"object"})");
+  CHECK(respond_schema->source() == R"({"type":"object","required":["parts"]})");
+}
+
+TEST_CASE("a strict typed answer is sent for enforcement and still validated") {
+  using schemacpp::SchemaMode::strict;
+  // The provider does not enforce the bound on confidence, so a call that fits the
+  // schema can still be wrong.
+  constexpr std::string_view out_of_range =
+      R"({"supported":false,"reason":"It is rock.","confidence":9})";
+  constexpr std::string_view in_range =
+      R"({"supported":false,"reason":"It is rock.","confidence":4})";
+  auto server = start_server();
+  server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
+      {respond("toolu_1", out_of_range)}, "msg_1")));
+  server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
+      {respond("toolu_2", in_range)}, "msg_2")));
+  auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
+  REQUIRE(harness.tools().add<LookupArguments>({.name = "lookup"},
+                                               [](LookupArguments) { return 1; }));
+  auto conversation = harnesscpp::Conversation::create();
+
+  const auto answered = unwrap(
+      harness.ask<CheckedVerdict, strict>(conversation, "Is the moon made of cheese?"));
+
+  CHECK(answered.value.confidence == 4);
+  CHECK(answered.completion.answer_attempt_count == 2);
+  const auto requests = server.requests();
+  REQUIRE(requests.size() == 2);
+  CHECK(contains(requests[1].body, "$.confidence must be at most 5"));
+  const auto body = schemacpp::JsonView::parse(requests.front().body);
+  REQUIRE(body);
+  CHECK_FALSE(body->at_pointer("/tools/0/strict"));
+  REQUIRE(body->at_pointer("/tools/1/strict"));
+  CHECK(body->at_pointer("/tools/1/strict")->boolean() == true);
+  CHECK(body->at_pointer("/tools/1/input_schema")->source() ==
+        schemacpp::input_schema_v<CheckedVerdict, strict>);
 }
 
 TEST_CASE("ask<T> honors DecodeOptions without changing the response schema") {
