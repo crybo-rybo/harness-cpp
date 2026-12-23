@@ -67,10 +67,11 @@ class ProviderAdapter {
 public:
   virtual ~ProviderAdapter() = default;
 
-  // How this dialect sends the host's answer schema, or why it cannot. The caller adds
-  // the format's name and description.
+  // How this dialect sends the host's answer schema, a JSON object without whitespace,
+  // or why it cannot. A `strict` one follows the dialect's rules already, so it goes
+  // out as it is. The caller adds the format's name and description.
   [[nodiscard]] virtual Result<AnswerFormat>
-  answer_format(const schemacpp::JsonView& schema) const = 0;
+  answer_format(const schemacpp::Json& schema, bool strict) const = 0;
 
   [[nodiscard]] virtual Result<TransportRequest>
   make_request(const Config& config, const ModelRequest& request) const = 0;

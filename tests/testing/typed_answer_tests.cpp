@@ -111,7 +111,7 @@ void add_lookup(HarnessFixture& fixture) {
   return "\n\nReply with only a JSON object, without any other text or a code fence. "
          "It "
          "must match this JSON Schema:\n" +
-         canonical(schemacpp::input_schema_v<Verdict>);
+         std::string{schemacpp::input_schema_v<Verdict>};
 }
 
 // A typed turn commits its question and its answer as plain text, so any later
@@ -155,7 +155,7 @@ TEST_CASE("Claude is asked for the answer's schema beside the tools") {
               "tools":[{"name":"lookup","description":"Look a topic up","input_schema":
                 {"type":"object","properties":{"topic":{"type":"string","default":""}},"required":[],"additionalProperties":false}}],
               "output_config":{"format":{"type":"json_schema","schema":
-                {"type":"object","additionalProperties":false,"required":["confidence","reason","supported"],"properties":{
+                {"type":"object","additionalProperties":false,"required":["supported","reason","confidence"],"properties":{
                   "supported":{"type":"boolean","description":"Is the claim true?"},
                   "reason":{"type":"string"},
                   "confidence":{"type":"integer","description":"Must be at most 5. Must be at least 1."}}}}}})"));
@@ -188,7 +188,7 @@ TEST_CASE("an OpenAI-compatible server without tools is asked for the answer at 
           schemacpp::escape_json_string(std::string{question} + shown_schema()) +
           R"(}],
               "response_format":{"type":"json_schema","json_schema":{"name":"verdict","description":"The final verdict","strict":true,"schema":
-                {"type":"object","additionalProperties":false,"required":["confidence","reason","supported"],"properties":{
+                {"type":"object","additionalProperties":false,"required":["supported","reason","confidence"],"properties":{
                   "supported":{"type":"boolean","description":"Is the claim true?"},
                   "reason":{"type":"string"},
                   "confidence":{"type":"integer","minimum":1,"maximum":5}}}}}})"));
@@ -282,7 +282,7 @@ TEST_CASE("a rejected answer goes back with its reasons and the schema") {
         "$.confidence must be at most 5\n\n"
         "Reply with only the corrected JSON object, without any other text or a code "
         "fence. It must match this JSON Schema:\n" +
-            canonical(schemacpp::input_schema_v<Verdict>));
+            std::string{schemacpp::input_schema_v<Verdict>});
   // It quotes the schema already, so the request that ends with it adds none.
   CHECK(text_at(body(fixture, 1), "/messages/2" + std::string{text}) ==
         text_at(last, "/messages/2" + std::string{text}));
@@ -372,6 +372,82 @@ TEST_CASE("Claude's schema enforcement failure asks again and runs none of its c
   CHECK(answered.completion.tool_call_count == 0);
   CHECK(body(fixture, 0).source() == body(fixture, 1).source());
   check_committed_answer(fixture.conversation);
+}
+
+TEST_CASE("a strict answer's schema is sent as it is and still validated") {
+  using schemacpp::SchemaMode::strict;
+  struct Code {
+    [[= schemacpp::pattern{"^[a-z]+$"}]] std::string word;
+    [[= schemacpp::range{.min = 1, .max = 5}]] std::int32_t count{1};
+  };
+  // The provider does not enforce the bound on count, so an answer that fits the schema
+  // can still be wrong.
+  constexpr std::string_view out_of_range = R"({"word":"moon","count":9})";
+  constexpr std::string_view in_range = R"({"word":"moon","count":4})";
+  const auto dialect =
+      GENERATE(ProviderDialect::anthropic, ProviderDialect::openai_compatible);
+  auto fixture = replying(dialect, {out_of_range, in_range});
+
+  const auto answered = unwrap(
+      fixture.harness.ask<Code, strict>(fixture.conversation, std::string{question}));
+
+  CHECK(answered.value.count == 4);
+  CHECK(answered.completion.answer_attempt_count == 2);
+  const auto sent = body(fixture, 0)
+                        .at_pointer(dialect == ProviderDialect::anthropic
+                                        ? "/output_config/format/schema"
+                                        : "/response_format/json_schema/schema");
+  REQUIRE(sent);
+  CHECK(sent->source() == schemacpp::input_schema_v<Code, strict>);
+  CHECK(sent->source().contains(R"("pattern")"));
+  if (dialect == ProviderDialect::openai_compatible) {
+    CHECK(
+        body(fixture, 0).at_pointer("/response_format/json_schema/strict")->boolean() ==
+        true);
+  }
+}
+
+TEST_CASE("a hand-written answer schema keeps its order, also in a correction") {
+  constexpr std::string_view written =
+      R"({ "type": "object", "required": ["why", "answer"], "additionalProperties": false,
+           "properties": {"why": {"type":"string"}, "answer": {"type":"boolean"}} })";
+  constexpr std::string_view compact =
+      R"({"type":"object","required":["why","answer"],"additionalProperties":false,"properties":{"why":{"type":"string"},"answer":{"type":"boolean"}}})";
+  auto fixture = replying(ProviderDialect::openai_compatible,
+                          {"Yes.", R"({"why":"It is rock.","answer":false})"});
+
+  static_cast<void>(unwrap(fixture.harness.send_and_wait_structured(
+      fixture.conversation, std::string{question},
+      {.schema = schemacpp::Json{.text = std::string{written}}})));
+
+  const auto sent = body(fixture, 0).at_pointer("/response_format/json_schema/schema");
+  REQUIRE(sent);
+  CHECK(sent->source() == compact);
+  CHECK(text_at(body(fixture, 1), "/messages/2/content").ends_with(compact));
+}
+
+TEST_CASE("a strict tool Claude could not call fails a plain turn without running") {
+  auto fixture = make_harness_fixture(
+      config_for(ProviderDialect::anthropic),
+      {scripted_response(anthropic_tool_stream(
+          {{.id = "toolu_1", .name = "lookup", .arguments = R"({"topic":"moon"})"}},
+          "msg_failed", "schema_enforcement_failed"))});
+  bool ran = false;
+  REQUIRE(fixture.harness.tools().add<LookupArguments, schemacpp::SchemaMode::strict>(
+      {.name = "lookup"}, [&ran](LookupArguments) {
+        ran = true;
+        return 1;
+      }));
+
+  const auto done =
+      fixture.harness.send_and_wait(fixture.conversation, std::string{question});
+
+  REQUIRE_FALSE(done);
+  CHECK(done.error().category == ErrorCategory::protocol);
+  CHECK(done.error().provider_detail == "anthropic:schema_enforcement_failed");
+  CHECK_FALSE(ran);
+  CHECK(fixture.conversation.empty());
+  CHECK(body(fixture, 0).at_pointer("/tools/0/strict"));
 }
 
 TEST_CASE("a cut or refused answer ends the turn with its cause") {

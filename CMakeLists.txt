@@ -83,7 +83,7 @@ if(PROJECT_IS_TOP_LEVEL)
   file(
     GENERATE
     OUTPUT "${PROJECT_BINARY_DIR}/schemacpp-json-includes.txt"
-    CONTENT "$<JOIN:$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:schemacpp::json,INTERFACE_INCLUDE_DIRECTORIES>>,\n>\n"
+    CONTENT "$<JOIN:$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:schema-cpp::json,INTERFACE_INCLUDE_DIRECTORIES>>,\n>\n"
   )
 endif()
 
@@ -119,7 +119,7 @@ endif()
 # and the transport seam with its libcurl implementation, which is everything
 # that parses untrusted bytes apart from schemacpp's JSON core. It is compiled as
 # C++23 without -freflection, so plain clang-tidy can analyze it
-# (scripts/lint.sh). It never links harnesscpp or schemacpp::schemacpp, so their
+# (scripts/lint.sh). It never links harnesscpp or schema-cpp::schema-cpp, so their
 # PUBLIC C++26 and -freflection cannot reach it; it links only schemacpp's C++23
 # JSON core. src/kernel/kernel.hpp states the include boundary.
 add_library(
@@ -155,7 +155,7 @@ target_include_directories(
 # through $<TARGET_OBJECTS:...> instead and declares those dependencies itself.
 target_link_libraries(
   harnesscpp_kernel
-  PUBLIC schemacpp::json CURL::libcurl Threads::Threads
+  PUBLIC schema-cpp::json CURL::libcurl Threads::Threads
   PRIVATE harnesscpp_project_options
 )
 
@@ -204,7 +204,7 @@ target_include_directories(
 )
 target_link_libraries(
   harnesscpp
-  PUBLIC schemacpp::schemacpp
+  PUBLIC schema-cpp::schema-cpp
   PRIVATE
     CURL::libcurl
     Threads::Threads

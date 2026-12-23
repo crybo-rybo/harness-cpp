@@ -25,8 +25,8 @@ constexpr std::string_view throwing_prompt = "throw";
 // a lack of memory would, and any other with an ordinary error.
 class FailingAdapter final : public ProviderAdapter {
 public:
-  [[nodiscard]] harnesscpp::Result<AnswerFormat>
-  answer_format(const schemacpp::JsonView&) const override {
+  [[nodiscard]] harnesscpp::Result<AnswerFormat> answer_format(const schemacpp::Json&,
+                                                               bool) const override {
     return std::unexpected(harnesscpp::Error{});
   }
 

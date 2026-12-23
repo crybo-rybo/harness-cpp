@@ -14,11 +14,11 @@ namespace harnesscpp::detail {
 // its node's description, where the model still reads it. A schema whose values cannot
 // all be written down, such as an object with free keys, is refused with an
 // invalid_argument error that names the path: the API would take it and Claude could
-// then only answer `{}`.
+// then only answer `{}`. `schema` must hold a JSON object.
 [[nodiscard]] Result<schemacpp::Json>
-claude_answer_schema(const schemacpp::JsonView& schema);
+claude_answer_schema(const schemacpp::Json& schema);
 
-// Whether OpenAI accepts the schema with `strict: true`.
-[[nodiscard]] bool openai_accepts_strict(const schemacpp::JsonView& schema);
+// Whether OpenAI accepts the schema, a JSON object, with `strict: true`.
+[[nodiscard]] bool openai_accepts_strict(const schemacpp::Json& schema);
 
 } // namespace harnesscpp::detail

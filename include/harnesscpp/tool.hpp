@@ -17,8 +17,17 @@ struct ToolDefinition {
   std::string name{};
   /// Human-readable description exposed to the model.
   std::string description{};
-  /// JSON Schema object describing the tool's arguments.
+  /// JSON Schema object describing the tool's arguments. It is sent as written but
+  /// for the whitespace between tokens, because models generally write arguments in
+  /// the order the schema lists them.
   schemacpp::Json input_schema{};
+  /// Asks the provider to hold the model to `input_schema` as it writes a call, by
+  /// sending `"strict":true`. Claude and OpenAI take only part of JSON Schema in this
+  /// mode and refuse a request whose schema uses the rest, so set it only for a schema
+  /// written to their rules. Other servers may ignore or refuse the member, which is
+  /// left out when this is false. ToolRegistry::add() sets it for
+  /// schemacpp::SchemaMode::strict.
+  bool strict{false};
 };
 
 /// Provider-visible name and description of a tool registered with

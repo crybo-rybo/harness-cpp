@@ -76,11 +76,9 @@ prepare_response(std::optional<ResponseFormat> requested,
         ErrorCategory::invalid_argument,
         "response format name must be 1 to 64 letters, digits, '_' or '-'"));
   }
-  return detail::parse_json_object(requested->schema.text,
-                                   ErrorCategory::invalid_argument,
-                                   "response format schema must be a valid JSON object")
-      .and_then([&provider](const schemacpp::JsonView& schema) {
-        return provider.answer_format(schema);
+  return detail::compact_schema(requested->schema.text, "response format schema")
+      .and_then([&](const schemacpp::Json& schema) {
+        return provider.answer_format(schema, requested->strict);
       })
       .transform([&requested](detail::AnswerFormat format) {
         format.name = std::move(requested->name);

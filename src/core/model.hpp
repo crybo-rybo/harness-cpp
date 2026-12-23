@@ -27,7 +27,7 @@ using SchemaSnapshot = std::shared_ptr<const std::vector<ToolDefinition>>;
 struct AnswerFormat {
   std::string name{};
   std::string description{};
-  // The host's schema as canonical JSON, which a correction quotes to the model.
+  // The host's schema in its own order, which a correction quotes to the model.
   schemacpp::Json schema{};
   // The schema as the dialect sends it.
   schemacpp::Json wire_schema{};
@@ -108,8 +108,8 @@ struct ModelResponse {
   // Engaged when the response is a refusal, whatever content came before it. The
   // turn then fails, so no FinishReason stands for it.
   std::optional<ModelRefusal> refusal{};
-  // The provider gave up on making the reply match the answer format. Nothing in the
-  // response may be used, its tool calls included.
+  // Claude gave up on making its output match the answer format or a strict tool's
+  // schema. Nothing in the response may be used, its tool calls included.
   bool schema_enforcement_failed{};
   Usage usage{};
   std::string provider_request_id{};

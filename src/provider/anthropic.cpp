@@ -64,10 +64,11 @@ struct AnthropicMessage {
   std::vector<AnthropicBlock> content;
 };
 
-struct AnthropicTool {
+struct[[= schemacpp::skip_null]] AnthropicTool {
   std::string_view name;
   std::string_view description;
   const schemacpp::Json& input_schema;
+  StrictFlag strict;
 };
 
 // `{"type":"none"}` disables further calls once a turn spends its call budget.
@@ -185,6 +186,7 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
             .name = tool.name,
             .description = tool.description,
             .input_schema = tool.input_schema,
+            .strict = strict_flag(tool.strict),
         });
       });
 }
@@ -671,15 +673,16 @@ void apply_refusal_details(AnthropicStopDetails& details, ModelRefusal& refusal)
 
 class AnthropicAdapter final : public ProviderAdapter {
 public:
-  [[nodiscard]] Result<AnswerFormat>
-  answer_format(const schemacpp::JsonView& schema) const override {
-    return claude_answer_schema(schema).transform([&schema](schemacpp::Json reduced) {
-      return AnswerFormat{
-          .schema = schema.to_json(),
-          .wire_schema = std::move(reduced),
-          .beside_tools = true,
-      };
-    });
+  [[nodiscard]] Result<AnswerFormat> answer_format(const schemacpp::Json& schema,
+                                                   const bool strict) const override {
+    return (strict ? Result<schemacpp::Json>{schema} : claude_answer_schema(schema))
+        .transform([&schema](schemacpp::Json wire_schema) {
+          return AnswerFormat{
+              .schema = schema,
+              .wire_schema = std::move(wire_schema),
+              .beside_tools = true,
+          };
+        });
   }
 
   [[nodiscard]] Result<TransportRequest>

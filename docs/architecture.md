@@ -27,7 +27,7 @@ sequenceDiagram
 
 ## Who does what
 
-- [schemacpp](https://github.com/crybo-rybo/schemacpp) reflects your function
+- [schema-cpp](https://github.com/crybo-rybo/schema-cpp) reflects your function
   signatures and structs, generates schemas, decodes arguments and encodes
   results. Annotations belong to `schemacpp::`.
 - [ToolRegistry](../include/harnesscpp/tool_registry.hpp) controls which functions

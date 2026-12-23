@@ -93,11 +93,11 @@ add_test(
 # Install to an isolated prefix and build a consumer using only exported targets.
 # This catches accidental dependencies on fetched source/build paths.
 if(PROJECT_IS_TOP_LEVEL)
-  # A fetched schemacpp leaves schemacpp_DIR NOTFOUND; the consumer then finds
+  # A fetched schema-cpp leaves schema-cpp_DIR NOTFOUND; the consumer then finds
   # the copy that was installed into the stage prefix.
   set(schemacpp_package_dir "")
-  if(schemacpp_DIR)
-    set(schemacpp_package_dir "${schemacpp_DIR}")
+  if(schema-cpp_DIR)
+    set(schemacpp_package_dir "${schema-cpp_DIR}")
   endif()
   add_test(
     NAME package-smoke
@@ -373,7 +373,7 @@ function(
       "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
       "-DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_fail/${SOURCE_NAME}"
       "-DPROJECT_INCLUDE_DIR=${PROJECT_SOURCE_DIR}/include"
-      "-DDEPENDENCY_INCLUDE_DIRS=$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:schemacpp::schemacpp,INTERFACE_INCLUDE_DIRECTORIES>>"
+      "-DDEPENDENCY_INCLUDE_DIRS=$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:schema-cpp::schema-cpp,INTERFACE_INCLUDE_DIRECTORIES>>"
       "-DEXPECTED_SUBSTRING=${EXPECTED_SUBSTRING}"
       -P "${PROJECT_SOURCE_DIR}/cmake/ExpectCompileFailure.cmake"
   )
@@ -416,4 +416,10 @@ harnesscpp_add_compile_fail_test(
   scalar-answer
   scalar_answer.cpp
   "int does not satisfy schemacpp::ToolArguments: int is not a plain aggregate"
+)
+# A type that the providers' strict modes cannot describe names the member at fault.
+harnesscpp_add_compile_fail_test(
+  strict-answer
+  strict_answer.cpp
+  "Inventory has no strict schema: Inventory::counts"
 )
