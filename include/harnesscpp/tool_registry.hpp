@@ -101,6 +101,8 @@ template <typename Passed> consteval std::string_view owned_toolbox_diagnostic()
 /// such function of a namespace, a toolbox object whose annotated member functions
 /// become tools bound to it, or pre-bound schemacpp::BoundTool values, batches, and
 /// schemacpp::ToolSet objects.
+/// A tool registered with schemacpp::SchemaMode::strict also asks the provider to hold
+/// the model to its schema; see ToolDefinition::strict.
 /// add_dynamic() is the escape hatch for tools known only at
 /// runtime, such as bridged or scripted ones: a hand-written JSON schema and a handler
 /// that takes and returns JSON.
@@ -163,7 +165,8 @@ public:
   /// the output schema it infers is ignored, as for any pre-bound tool.
   /// @tparam Args Complete reflected argument aggregate satisfying
   /// schemacpp::ToolArguments.
-  /// @tparam Mode Schema mode for the tool.
+  /// @tparam Mode Schema mode for the tool. Use strict for a provider that enforces
+  /// `"strict":true`, and compact to share repeated object schemas in local $defs.
   /// @tparam Handler Move-constructible callable, invocable when const, satisfying
   /// schemacpp::ToolHandlerFor<Handler, Args, ToolCallContext>.
   /// @param metadata Provider-visible tool name and description.
@@ -283,8 +286,11 @@ public:
   /// (including one that takes const schemacpp::JsonView&). Its input_schema
   /// must be a valid JSON object and its handler must be non-empty; any
   /// BoundTool::output_schema is ignored, and any schemacpp::Error the handler
-  /// returns reaches dispatch as ErrorCategory::tool. The tool is consumed
-  /// whether or not registration succeeds.
+  /// returns reaches dispatch as ErrorCategory::tool. A BoundTool does not record the
+  /// schema mode it was bound with, so a tool bound elsewhere in
+  /// schemacpp::SchemaMode::strict is sent without `"strict":true`; bind it through
+  /// this registry to send it. The tool is consumed whether or not registration
+  /// succeeds.
   /// @param tool Bound tool to adopt, passed as an rvalue.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry.
@@ -408,13 +414,21 @@ public:
   /// handlers or contact a provider, and needs no Harness: a registry built on
   /// its own exports the same manifest a Harness-owned one would. Later
   /// registrations appear only in subsequent exports, independently of any
-  /// in-flight turn's frozen tool set. Object keys are emitted in lexical order.
-  /// @return Canonical JSON, or ErrorCategory::invalid_state if the registry is
-  /// inactive or its manifest cannot be encoded.
+  /// in-flight turn's frozen tool set. The manifest's own keys are emitted in lexical
+  /// order; each input_schema keeps the order it is sent to the model in, which for a
+  /// generated one is declaration order.
+  /// @return The manifest on one line, or ErrorCategory::invalid_state if the registry
+  /// is inactive or its manifest cannot be encoded.
   [[nodiscard]] Result<schemacpp::Json> to_json() const;
 
 private:
   class Impl;
+
+  // Registers tools that this class bound itself, whose schema mode it knows.
+  [[nodiscard]] Status add_generated(schemacpp::BoundTool<ToolCallContext> tool,
+                                     bool strict);
+  [[nodiscard]] Status
+  add_generated(std::vector<schemacpp::BoundTool<ToolCallContext>> tools, bool strict);
 
   std::unique_ptr<Impl> impl_;
 
@@ -430,8 +444,10 @@ Status ToolRegistry::add(ToolMetadata metadata, Handler&& handler,
   if constexpr (!problem.empty()) {
     return {};
   } else {
-    return add(schemacpp::make_tool<Args, Mode, ToolCallContext>(
-        metadata.name, metadata.description, std::forward<Handler>(handler), options));
+    return add_generated(schemacpp::make_tool<Args, Mode, ToolCallContext>(
+                             metadata.name, metadata.description,
+                             std::forward<Handler>(handler), options),
+                         Mode == schemacpp::SchemaMode::strict);
   }
 }
 
@@ -444,7 +460,8 @@ Status ToolRegistry::add(schemacpp::DecodeOptions options) {
   if constexpr (!problem.empty()) {
     return {};
   } else {
-    return add(schemacpp::bind<Entity, Mode, ToolCallContext, Tools>(options));
+    return add_generated(schemacpp::bind<Entity, Mode, ToolCallContext, Tools>(options),
+                         Mode == schemacpp::SchemaMode::strict);
   }
 }
 
@@ -463,8 +480,9 @@ Status ToolRegistry::add(std::shared_ptr<Toolbox> toolbox,
           .message = "toolbox must not be null",
       });
     }
-    return add(schemacpp::bind<Mode, ToolCallContext, Toolbox, Tools>(
-        std::move(toolbox), options));
+    return add_generated(schemacpp::bind<Mode, ToolCallContext, Toolbox, Tools>(
+                             std::move(toolbox), options),
+                         Mode == schemacpp::SchemaMode::strict);
   }
 }
 

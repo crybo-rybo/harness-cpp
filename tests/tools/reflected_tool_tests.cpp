@@ -134,7 +134,7 @@ TEST_CASE("raw JSON fields have the same open shapes in tool and answer schemas"
   const auto root = schemacpp::JsonView::parse(*manifest);
   REQUIRE(root);
   constexpr std::string_view schema =
-      R"({"additionalProperties":false,"properties":{"extra":{},"metadata":{"type":"object"},"records":{"type":"array"}},"required":["extra","metadata","records"],"type":"object"})";
+      R"({"additionalProperties":false,"properties":{"metadata":{"type":"object"},"records":{"type":"array"},"extra":{}},"required":["metadata","records","extra"],"type":"object"})";
   for (const auto path : {"/tools/0/input_schema", "/tools/1/input_schema"}) {
     const auto input = root->at_pointer(path);
     REQUIRE(input);

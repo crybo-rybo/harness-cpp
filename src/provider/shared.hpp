@@ -81,6 +81,14 @@ template <class Encode>
   return {};
 }
 
+// `"strict":true` on a tool that asks for it. The member is left out otherwise, since
+// not every compatible server knows it.
+using StrictFlag = std::optional<schemacpp::literal<true>>;
+
+[[nodiscard]] constexpr StrictFlag strict_flag(const ToolDefinition& tool) noexcept {
+  return tool.strict ? StrictFlag{std::in_place} : std::nullopt;
+}
+
 // The registered tools, then a typed turn's response tool, as the dialect's wire
 // tools. `append` checks one tool and appends its wire form. A request without
 // tools yields nullopt rather than an empty list.
