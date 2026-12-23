@@ -40,8 +40,9 @@ template <typename Fn>
                                                    std::string_view message,
                                                    std::size_t max_result_bytes);
 
-// Runs the call's handler. When the handler returns an error and
-// `handler_error` is not null, the error is also kept there for the host.
+// Runs the call's handler. When the handler returns an error or throws a
+// std::exception and `handler_error` is not null, the error is also kept there for
+// the host.
 [[nodiscard]] Result<ToolResultBlock>
 dispatch_tool(const ToolSnapshot& snapshot, const ToolCallBlock& call,
               const ToolCallContext& context, std::size_t max_result_bytes,

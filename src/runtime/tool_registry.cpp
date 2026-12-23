@@ -51,13 +51,7 @@ struct ToolManifest {
       detail::make_error(ErrorCategory::invalid_argument, std::move(message)));
 }
 
-// The OpenAI request nests each tool schema four levels down
-// (tools[].function.parameters), one level deeper than ToolRegistry::to_json()
-// and Anthropic requests. Enforcing the strictest bound here rejects schemas
-// that no request could encode while the caller can still fix them.
-constexpr std::size_t max_tool_schema_depth = schemacpp::max_json_depth - 4;
-
-// Checks one entry on its own and canonicalizes its schema in place.
+// Checks one entry on its own and compacts its schema in place.
 [[nodiscard]] Status validate_entry(detail::RegisteredTool& entry) {
   if (entry.definition.name.empty()) {
     return invalid("tool name must not be empty");
@@ -65,29 +59,23 @@ constexpr std::size_t max_tool_schema_depth = schemacpp::max_json_depth - 4;
   if (!entry.handler) {
     return invalid("tool handler must not be empty");
   }
-  auto schema = detail::parse_json_object(
-      entry.definition.input_schema.text, ErrorCategory::invalid_argument,
-      "tool input schema must be a valid JSON object");
-  if (!schema) {
-    return std::unexpected(std::move(schema.error()));
-  }
-  if (schema->depth() > max_tool_schema_depth) {
-    return invalid("tool input schema nests arrays and objects too deeply");
-  }
-  entry.definition.input_schema = schema->to_json();
-  return {};
+  return detail::compact_schema(entry.definition.input_schema.text, "tool input schema")
+      .transform([&entry](schemacpp::Json schema) {
+        entry.definition.input_schema = std::move(schema);
+      });
 }
 
 // Lowers one pre-bound schemacpp tool into a RegisteredTool.
 template <typename Context>
 [[nodiscard]] detail::RegisteredTool
-to_registered_tool(schemacpp::BoundTool<Context> tool) {
+to_registered_tool(schemacpp::BoundTool<Context> tool, const bool strict) {
   return detail::RegisteredTool{
       .definition =
           ToolDefinition{
               .name = std::move(tool.name),
               .description = std::move(tool.description),
               .input_schema = std::move(tool.input_schema),
+              .strict = strict,
           },
       .handler = detail::adapt_handler(std::move(tool.invoke)),
   };
@@ -175,12 +163,14 @@ Status ToolRegistry::add_dynamic(ToolDefinition definition,
   return add_entries(impl_.get(), std::span{&entry, 1});
 }
 
-Status ToolRegistry::add_batch(std::vector<detail::PreBoundTool> batch) {
+Status ToolRegistry::add_batch(std::vector<detail::PreBoundTool> batch,
+                               const bool strict) {
   std::vector<detail::RegisteredTool> entries;
   entries.reserve(batch.size());
   for (auto& source : batch) {
     entries.push_back(std::visit(
-        [](auto& tool) { return to_registered_tool(std::move(tool)); }, source));
+        [strict](auto& tool) { return to_registered_tool(std::move(tool), strict); },
+        source));
   }
   return add_entries(impl_.get(), entries);
 }
@@ -222,8 +212,8 @@ Result<schemacpp::Json> ToolRegistry::to_json() const {
         .input_schema = definition.input_schema,
     });
   }
-  // validate_entry canonicalizes every schema before registration. Verbatim
-  // still checks JSON syntax and depth inside the manifest.
+  // validate_entry compacts every schema before registration. Verbatim still
+  // checks JSON syntax and depth inside the manifest.
   auto encoded =
       schemacpp::encode(manifest, {.json = schemacpp::JsonSpelling::verbatim});
   if (!encoded) {

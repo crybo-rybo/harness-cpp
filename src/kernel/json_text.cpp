@@ -4,6 +4,7 @@
 
 #include "kernel/error.hpp"
 
+#include <cstddef>
 #include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
@@ -11,6 +12,12 @@
 
 namespace harnesscpp::detail {
 namespace {
+
+// The OpenAI request nests each tool schema four levels down
+// (tools[].function.parameters), one level deeper than ToolRegistry::to_json()
+// and Anthropic requests. Enforcing the strictest bound where a schema enters
+// rejects one that no request could encode while the caller can still fix it.
+constexpr std::size_t max_schema_depth = schemacpp::max_json_depth - 4;
 
 // The caller's failure, followed by why and where `input` stopped being JSON. This
 // reads the text again, which only a rejection pays for.
@@ -78,11 +85,21 @@ parse_json_object(const std::string_view text, const ErrorCategory category,
   return std::move(*view);
 }
 
-Result<schemacpp::Json>
-canonicalize_json_object(const schemacpp::Json& json, const ErrorCategory category,
-                         const std::string_view failure_message) {
-  return parse_json_object(json.text, category, failure_message)
-      .transform([](const schemacpp::JsonView& view) { return view.to_json(); });
+Result<schemacpp::Json> compact_schema(const std::string_view text,
+                                       const std::string_view subject) {
+  const auto schema =
+      parse_json_object(text, ErrorCategory::invalid_argument,
+                        std::string{subject}.append(" must be a valid JSON object"));
+  if (!schema) {
+    return std::unexpected(schema.error());
+  }
+  if (schema->depth() > max_schema_depth) {
+    return std::unexpected(make_error(
+        ErrorCategory::invalid_argument,
+        std::string{subject}.append(" nests arrays and objects too deeply")));
+  }
+  // compact_json() accepts whatever parse() does, so the text is always there.
+  return schemacpp::Json{.text = schemacpp::compact_json(text).value_or("{}")};
 }
 
 schemacpp::Json make_json_error_object(const std::string_view message) {

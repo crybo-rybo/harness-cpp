@@ -1,6 +1,7 @@
 #include "provider/answer_schema.hpp"
 
 #include "kernel/error.hpp"
+#include "kernel/json_text.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace harnesscpp::detail {
 namespace {
@@ -34,6 +36,18 @@ template <typename Node>
          std::ranges::any_of(required->elements(), [name](const auto& element) {
            return element.string() == name;
          });
+}
+
+// An object's members in the order of its text. JsonView sorts them by name, but every
+// value still points at its place in the one text they were all parsed from.
+template <typename Node> [[nodiscard]] auto members_as_written(const Node& object) {
+  std::vector<std::pair<std::string_view, schemacpp::JsonRef>> members;
+  for (const auto [name, value] : object.members()) {
+    members.emplace_back(name, value);
+  }
+  std::ranges::sort(members, std::ranges::less{},
+                    [](const auto& member) { return member.second.source().data(); });
+  return members;
 }
 
 struct ObjectText {
@@ -259,7 +273,8 @@ private:
   }
 
   // Claude writes properties in schema order and cannot go back to an optional one it
-  // passed, so the required ones come first.
+  // passed, so the required ones come first. Within each group the author's order
+  // holds, such as a reason before the verdict it leads to.
   template <typename Node>
   [[nodiscard]] Status add_properties(ObjectText& reduced, const Node& schema,
                                       const std::string& path) {
@@ -271,12 +286,15 @@ private:
                           "express; name the keys, or use an array of objects that "
                           "each hold a key and a value");
     }
+    if (!properties) {
+      reduced.add("properties", "{}");
+      reduced.add("additionalProperties", "false");
+      return {};
+    }
     ObjectText members;
+    const auto written = members_as_written(*properties);
     for (const auto required : {true, false}) {
-      if (!properties) {
-        break;
-      }
-      for (const auto [name, property] : properties->members()) {
+      for (const auto& [name, property] : written) {
         if (requires_member(schema, name) != required) {
           continue;
         }
@@ -392,12 +410,17 @@ template <typename Node> [[nodiscard]] bool strict_node(const Node& schema) {
 
 } // namespace
 
-Result<schemacpp::Json> claude_answer_schema(const schemacpp::JsonView& schema) {
-  return ClaudeSchema{schema}.reduce();
+Result<schemacpp::Json> claude_answer_schema(const schemacpp::Json& schema) {
+  return parse_json_object(schema.text, ErrorCategory::invalid_argument,
+                           "response format schema must be a valid JSON object")
+      .and_then(
+          [](const schemacpp::JsonView& view) { return ClaudeSchema{view}.reduce(); });
 }
 
-bool openai_accepts_strict(const schemacpp::JsonView& schema) {
-  return has_type(schema, "object") && !schema.find("anyOf") && strict_node(schema);
+bool openai_accepts_strict(const schemacpp::Json& schema) {
+  const auto view = schemacpp::JsonView::parse(schema);
+  return view && has_type(*view, "object") && !view->find("anyOf") &&
+         strict_node(*view);
 }
 
 } // namespace harnesscpp::detail

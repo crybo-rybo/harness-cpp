@@ -70,8 +70,8 @@ private:
 
   [[nodiscard]] std::optional<Result<ToolResultBlock>>
   admit(const ToolCallEvent& event);
-  // `handler_error` receives the error a handler returned, or what was wrong with the
-  // call's arguments, for the observer.
+  // `handler_error` receives the error a handler returned or threw, or what was wrong
+  // with the call's arguments, for the observer.
   [[nodiscard]] std::optional<Result<ToolResultBlock>>
   produce(const ToolCallEvent& event, std::optional<Error>& handler_error);
   void dispatch(ToolCallEvent& event);
