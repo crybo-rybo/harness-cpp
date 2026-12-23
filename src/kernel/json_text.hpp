@@ -40,10 +40,13 @@ parse_json_object(std::string_view text, ErrorCategory category,
                   std::string_view failure_message,
                   schemacpp::JsonParseOptions options = {});
 
-// Requires an object and rewrites it with schemacpp::JsonView::to_json().
-[[nodiscard]] Result<schemacpp::Json>
-canonicalize_json_object(const schemacpp::Json& json, ErrorCategory category,
-                         std::string_view failure_message);
+// The text of a tool's or answer's JSON Schema without the whitespace between its
+// tokens. The root must be an object that every request can nest. Nothing else is
+// rewritten: a model generally writes its output in the order the schema lists the
+// properties, so sorting the keys, as JsonView::to_json() does, would undo the order
+// in which their author declared them.
+[[nodiscard]] Result<schemacpp::Json> compact_schema(std::string_view text,
+                                                     std::string_view subject);
 
 // `{"error":<message>}`, with the message quoted by schemacpp::escape_json_string.
 [[nodiscard]] schemacpp::Json make_json_error_object(std::string_view message);
