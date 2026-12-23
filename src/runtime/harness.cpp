@@ -77,9 +77,7 @@ prepare_response(std::optional<ResponseFormat> format, const ToolRegistry& tools
                                               "response format name \"" + format->name +
                                                   "\" is a registered tool"));
   }
-  auto schema = detail::canonicalize_json_object(
-      format->schema, ErrorCategory::invalid_argument,
-      "response format schema must be a valid JSON object");
+  auto schema = detail::compact_schema(format->schema.text, "response format schema");
   if (!schema) {
     return std::unexpected(std::move(schema.error()));
   }
@@ -91,6 +89,7 @@ prepare_response(std::optional<ResponseFormat> format, const ToolRegistry& tools
           .name = std::move(format->name),
           .description = std::move(description),
           .input_schema = std::move(*schema),
+          .strict = format->strict,
       }),
       .validate = std::move(format->validate),
   };

@@ -22,7 +22,7 @@ using namespace harnesscpp::test_fixtures;
 // Every embedded payload below is spelled exactly as harness-cpp's own codec would
 // have written it, because that is what reaches an adapter in production: the
 // turn machine canonicalizes tool-call arguments, dispatch canonicalizes
-// results, and registration canonicalizes schemas.
+// results, and registration drops whitespace from schemas.
 constexpr auto weather_arguments =
     std::string_view{R"({"city":"Paris","options":{"units":"metric","verbose":true}})"};
 constexpr auto almanac_arguments =
@@ -207,6 +207,27 @@ TEST_CASE("request encoders offer a response tool last and require a tool call")
   CHECK(
       openai.find("tools")->at(2)->to_json().text ==
       R"({"function":{"description":"Give the \"final\" answer","name":"respond","parameters":{"type":"object"}},"type":"function"})");
+}
+
+TEST_CASE("request encoders mark only strict tools, where each dialect expects it") {
+  auto request = tool_history_request();
+  request.response_tool = std::make_shared<const ToolDefinition>(ToolDefinition{
+      .name = "respond",
+      .input_schema = schemacpp::Json{.text = R"({"type":"object"})"},
+      .strict = true,
+  });
+
+  const auto anthropic = json_view(encoded_body(anthropic_config(), request));
+  CHECK_FALSE(anthropic.at_pointer("/tools/0/strict"));
+  CHECK(anthropic.at_pointer("/tools/2")->source() ==
+        R"({"description":"","input_schema":{"type":"object"},"name":"respond",)"
+        R"("strict":true})");
+
+  const auto openai = json_view(encoded_body(openai_config(), request));
+  CHECK_FALSE(openai.at_pointer("/tools/0/function/strict"));
+  CHECK(openai.at_pointer("/tools/2/function")->source() ==
+        R"({"description":"","name":"respond","parameters":{"type":"object"},)"
+        R"("strict":true})");
 }
 
 TEST_CASE("request encoders emit tool_choice none only when tools are offered on an "

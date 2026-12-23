@@ -8,6 +8,7 @@
 #include "kernel/json_text.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
 #include <harnesscpp/error.hpp>
 #include <schemacpp/json.hpp>
 #include <string>
@@ -52,9 +53,6 @@ TEST_CASE("the JSON text helpers give the core's verdict under the caller's "
     REQUIRE(validated_object.has_value() == object);
     const auto parsed = harnesscpp::detail::parse_json_object(input, category, failure);
     REQUIRE(parsed.has_value() == object);
-    const auto canonical_object =
-        harnesscpp::detail::canonicalize_json_object(text, category, failure);
-    REQUIRE(canonical_object.has_value() == object);
 
     std::string message{failure};
     if (!valid) {
@@ -62,14 +60,36 @@ TEST_CASE("the JSON text helpers give the core's verdict under the caller's "
       check_rejection(validated.error(), message);
     }
     if (object) {
-      CHECK(canonical_object->text == view->to_json().text);
-      CHECK(parsed->to_json().text == canonical_object->text);
+      CHECK(parsed->to_json().text == view->to_json().text);
     } else {
       check_rejection(parsed.error(), message);
       check_rejection(validated_object.error(), message);
-      check_rejection(canonical_object.error(), message);
     }
   }
+}
+
+TEST_CASE("compact_schema drops whitespace and keeps the author's order and spelling") {
+  using harnesscpp::detail::compact_schema;
+  const auto schema = compact_schema(
+      R"({ "type" : "object", "properties": { "z": {"maximum": 1.50}, "a": {} } })",
+      "test schema");
+  REQUIRE(schema);
+  CHECK(schema->text ==
+        R"({"type":"object","properties":{"z":{"maximum":1.50},"a":{}}})");
+
+  const auto array = compact_schema("[]", "test schema");
+  REQUIRE_FALSE(array);
+  CHECK(array.error().category == harnesscpp::ErrorCategory::invalid_argument);
+  CHECK(array.error().message == "test schema must be a valid JSON object");
+
+  const auto nested = [](const std::size_t depth) {
+    return R"({"example":)" + std::string(depth, '[') + std::string(depth, ']') + "}";
+  };
+  constexpr auto limit = schemacpp::max_json_depth - 5;
+  CHECK(compact_schema(nested(limit), "test schema"));
+  const auto deep = compact_schema(nested(limit + 1), "test schema");
+  REQUIRE_FALSE(deep);
+  CHECK(deep.error().message == "test schema nests arrays and objects too deeply");
 }
 
 TEST_CASE("a JSON text rejection locates the fault and repeats none of the text") {
