@@ -58,7 +58,11 @@ The library adds the authorization header. Keep credentials out of source code.
 3. For `ask<T>()`, the server must support required tool choice (`any` for
    Anthropic or `required` for Chat Completions). A text-only response fails
    the turn. The library validates the answer against your C++ type.
-4. If you cap calls with `max_tool_calls_per_turn`, an untyped follow-up
+4. For `schemacpp::SchemaMode::strict`, the server must accept `"strict":true` on
+   a tool. Claude and OpenAI hold the model to the schema. Another server may
+   ignore the member or refuse the request. See
+   [strict schemas](guide.md#have-the-provider-enforce-a-schema).
+5. If you cap calls with `max_tool_calls_per_turn`, an untyped follow-up
    can send `tool_choice` set to `none`. Confirm your endpoint accepts it.
 
 If the server rejects a request, print `harnesscpp::describe(error)`. It includes the

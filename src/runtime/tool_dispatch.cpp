@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <exception>
 #include <schemacpp/error.hpp>
 #include <schemacpp/json.hpp>
 #include <string>
@@ -66,12 +67,27 @@ successful_result(const ToolCallBlock& call, const schemacpp::Json& value,
   return schemacpp::unknown_tool_error(requested, names).model_message;
 }
 
+// What the host is told when a handler throws, staged as schemacpp::ToolSet::invoke
+// stages it. The empty model_message keeps the exception's text from the model.
+[[nodiscard]] Error handler_exception(const std::exception& thrown) {
+  auto error = make_error(ErrorCategory::tool,
+                          std::string{"uncaught exception: "}.append(thrown.what()));
+  error.tool_stage = schemacpp::ErrorStage::exception;
+  return error;
+}
+
 [[nodiscard]] Result<ToolResultBlock>
 dispatch_tool_handler(DispatchedToolHandler& handler, const ToolCallBlock& call,
                       const ToolCallContext& context,
                       const std::size_t max_result_bytes,
                       std::optional<Error>* const handler_error) {
-  auto invoked = invoke_host_callable([&] { return handler(context, call.arguments); });
+  auto invoked = invoke_host_callable([&]() -> Result<schemacpp::Json> {
+    try {
+      return handler(context, call.arguments);
+    } catch (const std::exception& thrown) {
+      return std::unexpected(handler_exception(thrown));
+    }
+  });
   if (!invoked) {
     return error_result(call, handler_failed_message, max_result_bytes);
   }

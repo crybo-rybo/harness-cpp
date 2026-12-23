@@ -74,9 +74,9 @@ target_link_libraries(app PRIVATE harness-cpp::harness-cpp)
 ```
 
 Configure your project with `-DCMAKE_PREFIX_PATH="$HOME/.local/harness-cpp"`.
-If schemacpp was already installed elsewhere, include its prefix as well.
+If schema-cpp was already installed elsewhere, include its prefix as well.
 Set `HARNESSCPP_FETCH_SCHEMACPP=OFF` when building harness-cpp to require
-an existing schemacpp package or parent targets. Set
+an existing schema-cpp package or parent targets. Set
 `HARNESSCPP_BUILD_TESTING_SUPPORT=OFF` to omit the scripted server.
 
 Existing projects can still use `find_package(harnesscpp CONFIG REQUIRED)`,
