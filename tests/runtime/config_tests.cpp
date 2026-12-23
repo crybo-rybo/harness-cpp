@@ -288,6 +288,12 @@ TEST_CASE("configuration rejects each invalid field with its own message") {
   }
 }
 
+TEST_CASE("configuration accepts the default resource limits") {
+  auto config = valid_config();
+  config.limits = harnesscpp::ResourceLimits{};
+  CHECK(harnesscpp::detail::validate_config(config));
+}
+
 TEST_CASE("configuration rejects a zero value for every resource limit") {
   struct LimitCase {
     std::string_view name{};
