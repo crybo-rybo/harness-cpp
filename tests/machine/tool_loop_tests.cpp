@@ -190,7 +190,8 @@ TEST_CASE("tool-round cap fails before publishing any call from excess round") {
   CHECK(machine.phase() == MachinePhase::terminal);
 }
 
-TEST_CASE("the calls in a response decide the round, whatever its finish reason") {
+TEST_CASE("tool calls start a round regardless of finish reason, but tool_use "
+          "without calls fails") {
   using harnesscpp::FinishReason;
 
   SECTION("calls without a tool-use finish start a round") {
@@ -204,20 +205,37 @@ TEST_CASE("the calls in a response decide the round, whatever its finish reason"
     }
   }
 
-  SECTION("text with a tool-use finish and no call completes the turn") {
-    auto machine = make_machine();
-    begin(machine);
-    const auto action =
-        machine.on_model_completed(tool_response({TextBlock{.text = "none"}}), at(0ms));
-    const auto& completion = expect_action<CompletionEvent>(action);
-    CHECK(completion.finish_reason == FinishReason::completed);
-    CHECK(completion.tool_round_count == 0);
+  SECTION("a tool-use finish without calls is a protocol failure") {
+    check_rejected_response(tool_response({TextBlock{.text = "none"}}),
+                            harnesscpp::ErrorCategory::protocol);
   }
 
   SECTION("neither text nor a call is a protocol failure") {
     check_rejected_response(tool_response({TextBlock{}}),
                             harnesscpp::ErrorCategory::protocol);
   }
+}
+
+TEST_CASE("complete round-limit policy rejects malformed tool arguments instead of "
+          "fabricating empty objects") {
+  auto tools = tool_policy();
+  tools.max_rounds = 0;
+  tools.limit_policy = harnesscpp::ToolRoundLimitPolicy::complete;
+  auto machine = make_machine(retry_policy(), tools);
+  begin(machine);
+
+  const auto action =
+      machine.on_model_completed(tool_response({
+                                     tool_call("call-good", "first", R"({"x":1})"),
+                                     tool_call("call-bad", "second", "{broken"),
+                                 }),
+                                 at(0ms));
+  const auto& error = expect_action<ErrorEvent>(action).error;
+  CHECK(error.category == harnesscpp::ErrorCategory::protocol);
+  CHECK(error.message.starts_with("the arguments must be one JSON object: "));
+  CHECK(error.provider_request_id == "tool-request");
+  CHECK(error.json_location.has_value());
+  CHECK(machine.phase() == MachinePhase::terminal);
 }
 
 TEST_CASE("assistant responses cannot contain tool results") {

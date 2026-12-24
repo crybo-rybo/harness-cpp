@@ -83,7 +83,7 @@ struct ModelRequest {
   bool disable_tools{false};
   // The Conversation's own as of send time, or the Harness's where it sets none.
   std::string model{};
-  SamplingConfig sampling{};
+  SamplingConfig sampling{.max_tokens = 4096};
 
   [[nodiscard]] std::size_t message_count() const noexcept {
     return (history ? history->size() : 0U) + messages.size();
@@ -111,6 +111,7 @@ struct ModelResponse {
   // Claude gave up on making its output match the answer format or a strict tool's
   // schema. Nothing in the response may be used, its tool calls included.
   bool schema_enforcement_failed{};
+  std::string schema_enforcement_message{};
   Usage usage{};
   std::string provider_request_id{};
 };

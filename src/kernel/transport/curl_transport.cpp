@@ -5,19 +5,29 @@
 #include "kernel/error.hpp"
 
 #include <algorithm>
+#include <arpa/inet.h>
+#include <array>
+#include <atomic>
+#include <cassert>
 #include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <curl/curl.h>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <netdb.h>
 #include <optional>
 #include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -44,7 +54,60 @@ struct HeaderListDeleter {
 
 using HeaderList = std::unique_ptr<curl_slist, HeaderListDeleter>;
 
+struct CurlUrlDeleter {
+  void operator()(CURLU* url) const noexcept { curl_url_cleanup(url); }
+};
+
+using CurlUrl = std::unique_ptr<CURLU, CurlUrlDeleter>;
+
+struct CurlStringDeleter {
+  void operator()(char* value) const noexcept { curl_free(value); }
+};
+
+using CurlString = std::unique_ptr<char, CurlStringDeleter>;
+
+struct AddrInfoDeleter {
+  void operator()(addrinfo* info) const noexcept { freeaddrinfo(info); }
+};
+
+using AddrInfoList = std::unique_ptr<addrinfo, AddrInfoDeleter>;
+
 } // namespace
+
+struct MultiWake final {
+  std::mutex mutex{};
+  CURLM* multi{};
+
+  explicit MultiWake(CURLM* handle) noexcept : multi(handle) {}
+
+  void wake() noexcept {
+    const std::scoped_lock lock{mutex};
+    if (multi != nullptr) {
+      static_cast<void>(curl_multi_wakeup(multi));
+    }
+  }
+
+  void detach() noexcept {
+    const std::scoped_lock lock{mutex};
+    multi = nullptr;
+  }
+};
+
+struct ResolveTarget {
+  std::string host{};
+  std::string port{};
+};
+
+struct DnsLookup {
+  std::vector<std::string> addresses{};
+  bool done{false};
+};
+
+struct PendingDns {
+  ResolveTarget target{};
+  std::chrono::steady_clock::time_point deadline{};
+  std::shared_ptr<DnsLookup> lookup{};
+};
 
 // Never moved while its easy handle exists, because the handle points into it.
 struct CurlTransfer {
@@ -65,6 +128,8 @@ struct CurlTransfer {
   TransportRequest request{};
   BodyChunkSink body_sink{};
   HeaderList headers{};
+  HeaderList resolve_list{};
+  std::optional<PendingDns> dns{};
   std::size_t received_bytes{};
   std::int32_t status_code{};
   std::string provider_request_id{};
@@ -132,14 +197,35 @@ error_token(const schemacpp::JsonView& document) noexcept {
   return {};
 }
 
+[[nodiscard]] std::string
+detail_from_document(const schemacpp::JsonView& document,
+                     const std::string_view provider_namespace) {
+  if (provider_namespace.empty()) {
+    return {};
+  }
+  const auto token = error_token(document);
+  if (token.empty()) {
+    return {};
+  }
+  return transport_policy::sanitize_provider_detail(std::string{provider_namespace} +
+                                                    ":" + std::string{token});
+}
+
 // The explanation in a retained error body. A server that is not a model API, which
-// a wrong base_url reaches, answers in plain text or with a web page; only the text
-// says anything in one line.
-[[nodiscard]] std::string body_message(const std::string_view body) {
-  if (const auto document = schemacpp::JsonView::parse(body)) {
+// a wrong base_url reaches, answers in plain text or with a web page, and a JSON
+// body past the retention cap arrives truncated; only plain text says anything in
+// one line.
+[[nodiscard]] std::string body_message(const std::string_view body,
+                                       const schemacpp::JsonView* document) {
+  if (document != nullptr) {
     return transport_policy::provider_message(*document);
   }
-  return std::string{trim(body).starts_with('<') ? std::string_view{} : body};
+  const auto trimmed = trim(body);
+  if (trimmed.empty() || trimmed.starts_with('<') || trimmed.starts_with('{') ||
+      trimmed.starts_with('[')) {
+    return {};
+  }
+  return std::string{body};
 }
 
 // Header and body bytes count against the same budget.
@@ -338,6 +424,151 @@ idle_timeout_seconds(const std::chrono::milliseconds value) noexcept {
                       seconds, static_cast<Rep>(std::numeric_limits<long>::max()))));
 }
 
+[[nodiscard]] CurlString curl_url_part(CURLU* url, const CURLUPart part,
+                                       const unsigned int flags = 0) noexcept {
+  char* raw = nullptr;
+  if (curl_url_get(url, part, &raw, flags) != CURLUE_OK) {
+    return nullptr;
+  }
+  return CurlString{raw};
+}
+
+[[nodiscard]] bool is_ip_literal(const std::string& host) noexcept {
+  if (host.empty() || host.front() == '[') {
+    return true;
+  }
+  in_addr ipv4{};
+  in6_addr ipv6{};
+  return inet_pton(AF_INET, host.c_str(), &ipv4) == 1 ||
+         inet_pton(AF_INET6, host.c_str(), &ipv6) == 1;
+}
+
+[[nodiscard]] bool has_env_proxy(const std::string_view scheme) noexcept {
+  const auto non_empty = [](const char* name) noexcept {
+    const CurlString value{curl_getenv(name)};
+    return value != nullptr && value.get()[0] != '\0';
+  };
+  if (non_empty("all_proxy") || non_empty("ALL_PROXY")) {
+    return true;
+  }
+  if (scheme == "https") {
+    return non_empty("https_proxy") || non_empty("HTTPS_PROXY");
+  }
+  return non_empty("http_proxy") || non_empty("HTTP_PROXY");
+}
+
+[[nodiscard]] std::string lowercase_ascii(std::string value) noexcept {
+  for (char& character : value) {
+    character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+  }
+  return value;
+}
+
+// Extracts the non-literal host and port for direct HTTP(S) transfers so
+// DnsResolver can bound and deduplicate getaddrinfo() calls. Malformed URLs,
+// unsupported schemes, IP literals, and proxied requests pass through to libcurl.
+[[nodiscard]] std::optional<ResolveTarget>
+extract_resolve_target(const TransportRequest& request) {
+  if (!request.proxy.empty()) {
+    return std::nullopt;
+  }
+  const CurlUrl url{curl_url()};
+  if (!url ||
+      curl_url_set(url.get(), CURLUPART_URL, request.url.c_str(), 0) != CURLUE_OK) {
+    return std::nullopt;
+  }
+  const auto scheme = curl_url_part(url.get(), CURLUPART_SCHEME);
+  const auto host = curl_url_part(url.get(), CURLUPART_HOST);
+  const auto port = curl_url_part(url.get(), CURLUPART_PORT, CURLU_DEFAULT_PORT);
+  if (!scheme || !host || !port) {
+    return std::nullopt;
+  }
+  const std::string_view scheme_view{scheme.get()};
+  if ((scheme_view != "http" && scheme_view != "https") || has_env_proxy(scheme_view)) {
+    return std::nullopt;
+  }
+  std::string host_name{host.get()};
+  if (is_ip_literal(host_name) || host_name.find(':') != std::string::npos) {
+    return std::nullopt;
+  }
+  return ResolveTarget{
+      .host = lowercase_ascii(std::move(host_name)),
+      .port = std::string{port.get()},
+  };
+}
+
+[[nodiscard]] std::optional<std::string> format_address(const addrinfo& entry) {
+  std::array<char, INET6_ADDRSTRLEN> buffer{};
+  if (entry.ai_family == AF_INET && entry.ai_addrlen >= sizeof(sockaddr_in)) {
+    sockaddr_in address{};
+    std::memcpy(&address, entry.ai_addr, sizeof(address));
+    if (inet_ntop(AF_INET, &address.sin_addr, buffer.data(),
+                  static_cast<socklen_t>(buffer.size())) != nullptr) {
+      return std::string{buffer.data()};
+    }
+  } else if (entry.ai_family == AF_INET6 && entry.ai_addrlen >= sizeof(sockaddr_in6)) {
+    sockaddr_in6 address{};
+    std::memcpy(&address, entry.ai_addr, sizeof(address));
+    if (inet_ntop(AF_INET6, &address.sin6_addr, buffer.data(),
+                  static_cast<socklen_t>(buffer.size())) != nullptr) {
+      return "[" + std::string{buffer.data()} + "]";
+    }
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] std::vector<std::string> system_host_lookup(const std::string_view host) {
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* raw = nullptr;
+  const std::string host_name{host};
+  if (getaddrinfo(host_name.c_str(), nullptr, &hints, &raw) != 0 || raw == nullptr) {
+    return {};
+  }
+  const AddrInfoList list{raw};
+  std::vector<std::string> addresses;
+  for (const addrinfo* cursor = list.get(); cursor != nullptr;
+       cursor = cursor->ai_next) {
+    if (auto formatted = format_address(*cursor);
+        formatted && std::ranges::find(addresses, *formatted) == addresses.end()) {
+      addresses.push_back(std::move(*formatted));
+    }
+  }
+  return addresses;
+}
+
+// Prefix '+' inserts a normal TTL-bounded cache entry into libcurl rather than
+// pinning the resolved addresses for the lifetime of the multi handle.
+[[nodiscard]] Result<HeaderList>
+build_resolve_list(const ResolveTarget& target,
+                   const std::vector<std::string>& addresses) {
+  std::string entry = "+" + target.host + ":" + target.port + ":";
+  for (std::size_t index = 0; index < addresses.size(); ++index) {
+    if (index > 0) {
+      entry.push_back(',');
+    }
+    entry.append(addresses[index]);
+  }
+  HeaderList list{curl_slist_append(nullptr, entry.c_str())};
+  if (!list) {
+    return std::unexpected(make_error(ErrorCategory::resource_limit,
+                                      "host resolution list allocation failed"));
+  }
+  return list;
+}
+
+[[nodiscard]] std::chrono::steady_clock::time_point
+dns_deadline(const TransportTimeouts& timeouts) noexcept {
+  constexpr auto max_wait = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::hours{24 * 365});
+  auto bound = std::min(timeouts.connect, max_wait);
+  if (timeouts.transfer && *timeouts.transfer < bound) {
+    bound = *timeouts.transfer;
+  }
+  return std::chrono::steady_clock::now() + bound;
+}
+
 [[nodiscard]] Status configure_easy(CurlTransfer& transfer) {
   auto* const easy = transfer.easy.get();
   const auto& request = transfer.request;
@@ -352,6 +583,9 @@ idle_timeout_seconds(const std::chrono::milliseconds value) noexcept {
   set_opt(CURLOPT_POSTFIELDS, request.body.data());
   set_opt(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
   set_opt(CURLOPT_HTTPHEADER, transfer.headers.get());
+  if (transfer.resolve_list) {
+    set_opt(CURLOPT_RESOLVE, transfer.resolve_list.get());
+  }
   set_opt(CURLOPT_NOSIGNAL, 1L);
   set_opt(CURLOPT_MAXFILESIZE_LARGE,
           static_cast<curl_off_t>(request.limits.max_response_bytes));
@@ -383,9 +617,8 @@ idle_timeout_seconds(const std::chrono::milliseconds value) noexcept {
   }
 #if CURL_AT_LEAST_VERSION(7, 87, 0)
   // getaddrinfo cannot be interrupted and can take many seconds without a network.
-  // By default a cancelled transfer waits for it; with this option libcurl detaches
-  // the resolver thread, which frees its own state when it returns. Older versions
-  // still wait, so a refusal of the option is not an error.
+  // Direct HTTP(S) transfers pre-resolve through DnsResolver; this option remains
+  // as a fallback for proxied transfers where libcurl still resolves the proxy host.
   static_cast<void>(curl_easy_setopt(easy, CURLOPT_QUICK_EXIT, 1L));
 #endif
   return {};
@@ -428,12 +661,17 @@ idle_timeout_seconds(const std::chrono::milliseconds value) noexcept {
 }
 
 [[nodiscard]] int
-wait_milliseconds(const std::chrono::steady_clock::time_point deadline) {
+wait_milliseconds(const std::chrono::steady_clock::time_point deadline) noexcept {
+  if (deadline == std::chrono::steady_clock::time_point::max()) {
+    return static_cast<int>(longest_wait.count());
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (deadline <= now) {
+    return 0;
+  }
   // Rounded up, so that a wait never ends just short of the deadline.
-  const auto left = std::chrono::ceil<std::chrono::milliseconds>(
-      deadline - std::chrono::steady_clock::now());
-  return static_cast<int>(
-      std::clamp(left, std::chrono::milliseconds::zero(), longest_wait).count());
+  const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
+  return static_cast<int>(std::min(left, longest_wait).count());
 }
 
 } // namespace
@@ -517,12 +755,21 @@ Error http_error(const std::int32_t status, const std::string& request_id) {
   return error;
 }
 
+// `body` and `provider_namespace` are the adjacent views transport.hpp declares.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 Error http_error(const std::int32_t status, const std::string& request_id,
                  const std::string_view body,
                  const std::string_view provider_namespace) {
+  // NOLINTEND(bugprone-easily-swappable-parameters)
   auto error = http_error(status, request_id);
-  error.provider_detail = http_error_detail(body, provider_namespace);
-  error.provider_message = body_message(body);
+  if (body.empty()) {
+    return error;
+  }
+  const auto document = schemacpp::JsonView::parse(body);
+  if (document) {
+    error.provider_detail = detail_from_document(*document, provider_namespace);
+  }
+  error.provider_message = body_message(body, document ? &*document : nullptr);
   return error;
 }
 
@@ -532,15 +779,7 @@ std::string http_error_detail(const std::string_view body,
     return {};
   }
   const auto document = schemacpp::JsonView::parse(body);
-  if (!document) {
-    return {};
-  }
-  const auto token = error_token(*document);
-  if (token.empty()) {
-    return {};
-  }
-  return sanitize_provider_detail(std::string{provider_namespace} + ":" +
-                                  std::string{token});
+  return document ? detail_from_document(*document, provider_namespace) : std::string{};
 }
 
 std::string provider_message(const schemacpp::JsonView& payload) {
@@ -653,16 +892,186 @@ Status curl_global_status() {
   return state.status;
 }
 
-CurlTransport::CurlTransport()
-    : multi_(curl_global_status() ? curl_multi_init() : nullptr) {
+// Single-flight, concurrency-bounded DNS lookup coordinator.
+// Repeated cancellations against the same stalled host share a single in-flight
+// lookup, and cancellations across distinct stalled hosts never exceed
+// `max_concurrent` active resolver threads.
+struct DnsResolver final {
+  enum class PollState : std::uint8_t { pending, ready, failed };
+
+  struct PollResult {
+    PollState state{PollState::pending};
+    std::vector<std::string> addresses{};
+  };
+
+  std::atomic<std::size_t> refs{1};
+  HostLookup lookup_fn;
+  std::size_t max_concurrent;
+  std::mutex mutex_{};
+  std::unordered_map<std::string, std::shared_ptr<DnsLookup>> in_flight_{};
+  std::vector<std::weak_ptr<MultiWake>> waiters_{};
+
+  DnsResolver(HostLookup lookup, const std::size_t max_concurrent_lookups)
+      : lookup_fn(std::move(lookup)),
+        max_concurrent(std::max<std::size_t>(max_concurrent_lookups, 1)) {}
+
+  [[nodiscard]] DnsResolverHandle retain() noexcept {
+    refs.fetch_add(1, std::memory_order_relaxed);
+    return DnsResolverHandle{this};
+  }
+
+  void release() noexcept {
+    if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      delete this;
+    }
+  }
+
+  void register_waiter(const std::shared_ptr<MultiWake>& waiter) {
+    if (!waiter) {
+      return;
+    }
+    const std::scoped_lock lock{mutex_};
+    std::erase_if(waiters_, [](const auto& existing) { return existing.expired(); });
+    waiters_.push_back(waiter);
+  }
+
+  void unregister_waiter(const MultiWake* target) noexcept {
+    const std::scoped_lock lock{mutex_};
+    std::erase_if(waiters_, [target](const auto& existing) {
+      const auto locked = existing.lock();
+      return !locked || locked.get() == target;
+    });
+  }
+
+  [[nodiscard]] std::shared_ptr<DnsLookup>
+  start_lookup_locked(const std::string& host) {
+    auto lookup = std::make_shared<DnsLookup>();
+    const auto [entry, inserted] = in_flight_.emplace(host, lookup);
+    if (!inserted) {
+      return entry->second;
+    }
+    try {
+      std::thread([self = retain(), host, lookup]() mutable noexcept {
+        std::vector<std::string> addresses;
+        try {
+          addresses = self->lookup_fn(host);
+        } catch (...) {
+          addresses.clear();
+        }
+        std::vector<std::shared_ptr<MultiWake>> to_wake;
+        {
+          const std::scoped_lock lock{self->mutex_};
+          lookup->addresses = std::move(addresses);
+          lookup->done = true;
+          if (const auto active = self->in_flight_.find(host);
+              active != self->in_flight_.end() && active->second == lookup) {
+            self->in_flight_.erase(active);
+          }
+          // Release our handle under mutex_ so every read, write, and destruction
+          // of DnsLookup is totally ordered by mutex_.
+          lookup.reset();
+          try {
+            to_wake.reserve(self->waiters_.size());
+            std::erase_if(self->waiters_, [&to_wake](const auto& weak) {
+              if (auto locked = weak.lock()) {
+                to_wake.push_back(std::move(locked));
+                return false;
+              }
+              return true;
+            });
+          } catch (...) {
+            to_wake.clear();
+          }
+        }
+        for (const auto& waiter : to_wake) {
+          waiter->wake();
+        }
+      }).detach();
+    } catch (...) {
+      in_flight_.erase(entry);
+      return nullptr;
+    }
+    return lookup;
+  }
+
+  // Non-blockingly attaches `lookup` to an in-flight lookup for `host`, starting
+  // one if a concurrency slot is available, and reports whether it has finished.
+  [[nodiscard]] PollResult poll(const std::string& host,
+                                std::shared_ptr<DnsLookup>& lookup) {
+    const std::scoped_lock lock{mutex_};
+    if (!lookup) {
+      if (const auto found = in_flight_.find(host); found != in_flight_.end()) {
+        lookup = found->second;
+      } else if (in_flight_.size() < max_concurrent) {
+        lookup = start_lookup_locked(host);
+        if (!lookup) {
+          return {.state = PollState::failed};
+        }
+      } else {
+        return {.state = PollState::pending};
+      }
+    }
+    if (!lookup->done) {
+      return {.state = PollState::pending};
+    }
+    auto addresses = lookup->addresses;
+    lookup.reset();
+    if (addresses.empty()) {
+      return {.state = PollState::failed};
+    }
+    return {.state = PollState::ready, .addresses = std::move(addresses)};
+  }
+};
+
+void DnsResolverDeleter::operator()(DnsResolver* resolver) const noexcept {
+  if (resolver != nullptr) {
+    resolver->release();
+  }
+}
+
+namespace {
+
+[[nodiscard]] DnsResolverHandle default_dns_resolver() {
+  // Immortal (initial refcount 1 is never released) so a detached getaddrinfo
+  // thread returning during static teardown never touches a destroyed mutex.
+  static auto* const instance =
+      new DnsResolver(system_host_lookup, default_max_concurrent_dns_lookups);
+  return instance->retain();
+}
+
+} // namespace
+
+CurlTransport::CurlTransport() : CurlTransport(default_dns_resolver()) {}
+
+CurlTransport::CurlTransport(HostLookup lookup,
+                             const std::size_t max_concurrent_lookups)
+    : CurlTransport(DnsResolverHandle{
+          new DnsResolver(lookup ? std::move(lookup) : HostLookup{system_host_lookup},
+                          max_concurrent_lookups)}) {}
+
+CurlTransport::CurlTransport(DnsResolverHandle resolver)
+    : multi_(curl_global_status() ? curl_multi_init() : nullptr),
+      wake_handle_(multi_ != nullptr ? std::make_shared<MultiWake>(multi_) : nullptr),
+      resolver_(std::move(resolver)) {
+  if (multi_ != nullptr) {
 #if CURL_AT_LEAST_VERSION(8, 20, 0)
-  // Resolver threads belong to the multi handle from this version on, so its cleanup
-  // needs the same permission not to wait for them that each transfer has.
-  static_cast<void>(curl_multi_setopt(multi_, CURLMOPT_QUICK_EXIT, 1L));
+    // Resolver threads belong to the multi handle from this version on, so its cleanup
+    // needs the same permission not to wait for them that each transfer has.
+    static_cast<void>(curl_multi_setopt(multi_, CURLMOPT_QUICK_EXIT, 1L));
 #endif
+    if (resolver_) {
+      resolver_->register_waiter(wake_handle_);
+    }
+  }
 }
 
 CurlTransport::~CurlTransport() {
+  if (wake_handle_) {
+    wake_handle_->detach();
+  }
+  if (resolver_) {
+    resolver_->unregister_waiter(wake_handle_.get());
+  }
   transfers_.clear();
   if (multi_ != nullptr) {
     static_cast<void>(curl_multi_cleanup(multi_));
@@ -675,17 +1084,109 @@ Status CurlTransport::status() const {
   }
   // Every command reaches the worker through a wake, and libcurl creates the handle
   // even when it could not open the pipe that carries one. A spare wake does no harm.
-  if (curl_multi_wakeup(multi_) != CURLM_OK) {
+  if (multi_ == nullptr || curl_multi_wakeup(multi_) != CURLM_OK) {
     return std::unexpected(
         make_error(ErrorCategory::network, "libcurl multi handle creation failed"));
   }
   return {};
 }
 
+Status CurlTransport::attach_to_multi(CurlTransfer& transfer) {
+  transfer.easy.reset(curl_easy_init());
+  if (!transfer.easy) {
+    return std::unexpected(
+        make_error(ErrorCategory::network, "libcurl request initialization failed"));
+  }
+  if (auto status = configure_easy(transfer); !status) {
+    return status;
+  }
+  if (curl_multi_add_handle(multi_, transfer.easy.get()) != CURLM_OK) {
+    return std::unexpected(
+        make_error(ErrorCategory::network, "libcurl transfer setup failed", true));
+  }
+  transfer.multi = multi_;
+  return {};
+}
+
+void CurlTransport::advance_pending_dns(
+    std::vector<FinishedTransfer>& finished,
+    std::chrono::steady_clock::time_point& earliest_deadline) {
+  const auto now = std::chrono::steady_clock::now();
+  for (auto it = transfers_.begin(); it != transfers_.end();) {
+    auto& transfer = **it;
+    if (!transfer.dns) {
+      ++it;
+      continue;
+    }
+    const auto polled =
+        resolver_->poll(transfer.dns->target.host, transfer.dns->lookup);
+    if (polled.state == DnsResolver::PollState::pending) {
+      if (now >= transfer.dns->deadline) {
+        finished.push_back({
+            .turn_id = transfer.turn_id,
+            .result = std::unexpected(
+                make_error(ErrorCategory::network, "transfer timed out", true)),
+        });
+        it = transfers_.erase(it);
+        continue;
+      }
+      earliest_deadline = std::min(earliest_deadline, transfer.dns->deadline);
+      ++it;
+      continue;
+    }
+    if (polled.state == DnsResolver::PollState::failed) {
+      finished.push_back({
+          .turn_id = transfer.turn_id,
+          .result = std::unexpected(
+              make_error(ErrorCategory::network, "network transfer failed", true)),
+      });
+      it = transfers_.erase(it);
+      continue;
+    }
+    auto resolve_list = build_resolve_list(transfer.dns->target, polled.addresses);
+    transfer.dns.reset();
+    if (!resolve_list) {
+      finished.push_back({
+          .turn_id = transfer.turn_id,
+          .result = std::unexpected(std::move(resolve_list.error())),
+      });
+      it = transfers_.erase(it);
+      continue;
+    }
+    transfer.resolve_list = std::move(*resolve_list);
+    if (auto status = attach_to_multi(transfer); !status) {
+      finished.push_back({
+          .turn_id = transfer.turn_id,
+          .result = std::unexpected(std::move(status.error())),
+      });
+      it = transfers_.erase(it);
+      continue;
+    }
+    ++it;
+  }
+}
+
+void CurlTransport::fail_all_transfers(std::vector<FinishedTransfer>& finished) {
+  for (const auto& transfer : transfers_) {
+    auto error =
+        make_error(ErrorCategory::network, "libcurl transfer driver failed", true);
+    error.provider_request_id = transfer->provider_request_id;
+    finished.push_back({transfer->turn_id, std::unexpected(std::move(error))});
+  }
+  transfers_.clear();
+}
+
 Status CurlTransport::start(const TurnId turn_id, TransportRequest request,
                             BodyChunkSink body_sink) {
+  assert(std::ranges::none_of(transfers_, [turn_id](const auto& existing) {
+    return existing->turn_id == turn_id;
+  }));
   if (auto status = transport_policy::validate_request(request, body_sink); !status) {
     return status;
+  }
+  if (multi_ == nullptr) {
+    return std::unexpected(
+        make_error(ErrorCategory::network, "libcurl multi handle creation failed"));
   }
   auto headers = build_headers(request.headers);
   if (!headers) {
@@ -696,19 +1197,33 @@ Status CurlTransport::start(const TurnId turn_id, TransportRequest request,
   transfer->request = std::move(request);
   transfer->body_sink = std::move(body_sink);
   transfer->headers = std::move(*headers);
-  transfer->easy.reset(curl_easy_init());
-  if (!transfer->easy) {
-    return std::unexpected(
-        make_error(ErrorCategory::network, "libcurl request initialization failed"));
+  if (auto target = extract_resolve_target(transfer->request)) {
+    PendingDns pending{
+        .target = std::move(*target),
+        .deadline = dns_deadline(transfer->request.timeouts),
+    };
+    const auto polled = resolver_->poll(pending.target.host, pending.lookup);
+    if (polled.state == DnsResolver::PollState::failed) {
+      return std::unexpected(
+          make_error(ErrorCategory::network, "network transfer failed", true));
+    }
+    if (polled.state == DnsResolver::PollState::ready) {
+      auto resolve_list = build_resolve_list(pending.target, polled.addresses);
+      if (!resolve_list) {
+        return std::unexpected(std::move(resolve_list.error()));
+      }
+      transfer->resolve_list = std::move(*resolve_list);
+      if (auto status = attach_to_multi(*transfer); !status) {
+        return status;
+      }
+    } else {
+      transfer->dns = std::move(pending);
+    }
+  } else {
+    if (auto status = attach_to_multi(*transfer); !status) {
+      return status;
+    }
   }
-  if (auto status = configure_easy(*transfer); !status) {
-    return status;
-  }
-  if (curl_multi_add_handle(multi_, transfer->easy.get()) != CURLM_OK) {
-    return std::unexpected(
-        make_error(ErrorCategory::network, "libcurl transfer setup failed", true));
-  }
-  transfer->multi = multi_;
   transfers_.push_back(std::move(transfer));
   return {};
 }
@@ -724,37 +1239,53 @@ std::size_t CurlTransport::in_flight() const noexcept { return transfers_.size()
 std::vector<FinishedTransfer>
 CurlTransport::poll(const std::chrono::steady_clock::time_point deadline) {
   std::vector<FinishedTransfer> finished;
-  int count = 0;
-  if (curl_multi_poll(multi_, nullptr, 0, wait_milliseconds(deadline), nullptr) !=
-          CURLM_OK ||
-      curl_multi_perform(multi_, &count) != CURLM_OK) {
-    // No single transfer is to blame, and none of them can go on.
-    for (const auto& transfer : transfers_) {
-      auto error =
-          make_error(ErrorCategory::network, "libcurl transfer driver failed", true);
-      error.provider_request_id = transfer->provider_request_id;
-      finished.push_back({transfer->turn_id, std::unexpected(std::move(error))});
+  auto effective_deadline = deadline;
+  advance_pending_dns(finished, effective_deadline);
+
+  const bool has_multi_transfers = std::ranges::any_of(
+      transfers_, [](const auto& transfer) { return transfer->multi != nullptr; });
+  if (has_multi_transfers) {
+    int count = 0;
+    if (curl_multi_perform(multi_, &count) != CURLM_OK) {
+      fail_all_transfers(finished);
+      return finished;
     }
-    transfers_.clear();
+    while (const auto* message = curl_multi_info_read(multi_, &count)) {
+      const auto ended =
+          std::ranges::find(transfers_, message->easy_handle,
+                            [](const auto& transfer) { return transfer->easy.get(); });
+      if (message->msg != CURLMSG_DONE || ended == transfers_.end()) {
+        continue;
+      }
+      finished.push_back({
+          .turn_id = (*ended)->turn_id,
+          .result = finish_transfer(**ended, message->data.result),
+      });
+      // Last, because libcurl frees the message with the transfer.
+      transfers_.erase(ended);
+    }
+  }
+
+  if (!finished.empty()) {
     return finished;
   }
-  while (const auto* message = curl_multi_info_read(multi_, &count)) {
-    const auto ended =
-        std::ranges::find(transfers_, message->easy_handle,
-                          [](const auto& transfer) { return transfer->easy.get(); });
-    if (message->msg != CURLMSG_DONE || ended == transfers_.end()) {
-      continue;
+
+  if (curl_multi_poll(multi_, nullptr, 0, wait_milliseconds(effective_deadline),
+                      nullptr) != CURLM_OK) {
+    if (transfers_.empty()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{10});
+      return {};
     }
-    finished.push_back({
-        .turn_id = (*ended)->turn_id,
-        .result = finish_transfer(**ended, message->data.result),
-    });
-    // Last, because libcurl frees the message with the transfer.
-    transfers_.erase(ended);
+    fail_all_transfers(finished);
+    return finished;
   }
-  return finished;
+  return {};
 }
 
-void CurlTransport::wake() noexcept { static_cast<void>(curl_multi_wakeup(multi_)); }
+void CurlTransport::wake() noexcept {
+  if (multi_ != nullptr) {
+    static_cast<void>(curl_multi_wakeup(multi_));
+  }
+}
 
 } // namespace harnesscpp::detail

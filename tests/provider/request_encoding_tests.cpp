@@ -151,7 +151,7 @@ TEST_CASE("request encoders omit the options a request leaves unset") {
   CHECK(
       canonical(encoded_body(openai_config(), request)) ==
       canonical(
-          R"({"max_tokens":16,"messages":[{"content":"","role":"user"}],"model":"chat-model","stream":true,"stream_options":{"include_usage":true}})"));
+          R"({"max_completion_tokens":16,"messages":[{"content":"","role":"user"}],"model":"chat-model","stream":true,"stream_options":{"include_usage":true}})"));
 }
 
 TEST_CASE("request encoders serialize temperature canonically when set and omit it "
@@ -259,7 +259,7 @@ namespace {
 
 // A payload placed where each adapter embeds one, so the rejection contract can
 // be asserted per field: schemas and arguments must be objects, results any JSON.
-enum class Embedded { schema, arguments, result };
+enum class Embedded { schema, answer_schema, arguments, result };
 
 [[nodiscard]] ModelRequest request_embedding(const Embedded where,
                                              const std::string_view text) {
@@ -267,9 +267,18 @@ enum class Embedded { schema, arguments, result };
   auto schema = std::string{R"({"type":"object"})"};
   auto arguments = std::string{R"({"a":1})"};
   auto result = std::string{R"({"ok":true})"};
-  (where == Embedded::schema      ? schema
-   : where == Embedded::arguments ? arguments
-                                  : result) = std::string{text};
+  if (where == Embedded::schema) {
+    schema = std::string{text};
+  } else if (where == Embedded::answer_schema) {
+    request.answer_format = std::make_shared<const AnswerFormat>(AnswerFormat{
+        .name = "answer",
+        .wire_schema = schemacpp::Json{.text = std::string{text}},
+    });
+  } else if (where == Embedded::arguments) {
+    arguments = std::string{text};
+  } else {
+    result = std::string{text};
+  }
   request.tools = std::make_shared<const std::vector<ToolDefinition>>(
       std::vector<ToolDefinition>{ToolDefinition{
           .name = "lookup",
@@ -318,12 +327,18 @@ TEST_CASE(
     "request encoders preserve embedded JSON and spell sampling numbers canonically") {
   constexpr std::string_view schema = R"({ "z": 1.00, "a": true })";
   auto request = request_embedding(Embedded::schema, schema);
+  request.answer_format = std::make_shared<const AnswerFormat>(AnswerFormat{
+      .name = "answer",
+      .wire_schema = schemacpp::Json{.text = std::string{schema}},
+  });
   request.sampling.temperature = 1e-7;
   request.sampling.top_p = 1e-5;
   for (const auto& config : {anthropic_config(), openai_config()}) {
     INFO(config.model);
     const auto body = encoded_body(config, request);
-    CHECK(body.contains(schema));
+    const auto first = body.find(schema);
+    REQUIRE(first != std::string::npos);
+    CHECK(body.find(schema, first + schema.size()) != std::string::npos);
     CHECK(body.contains(R"("temperature":1E-7)"));
     CHECK(body.contains(R"("top_p":1E-5)"));
   }
@@ -352,6 +367,8 @@ TEST_CASE("request encoders validate embedded JSON before splicing it") {
     for (const auto& item : cases) {
       INFO(config.model << ": " << item.name);
       CHECK(encodes(config, request_embedding(Embedded::schema, item.text)) ==
+            item.object_accepted);
+      CHECK(encodes(config, request_embedding(Embedded::answer_schema, item.text)) ==
             item.object_accepted);
       CHECK(encodes(config, request_embedding(Embedded::arguments, item.text)) ==
             item.object_accepted);

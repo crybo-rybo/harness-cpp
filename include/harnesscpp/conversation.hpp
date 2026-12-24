@@ -15,9 +15,11 @@ namespace harnesscpp {
 
 /// What the host configures for one Conversation.
 ///
-/// `model`, `sampling` and `tools` each replace the Harness's own for this
-/// conversation, and one left unset falls back to it, so characters with different
-/// models and tools share one Harness. Harness::send() checks them for its dialect.
+/// `model` and `tools` each replace the Harness's own for this conversation when set;
+/// `sampling` overrides individual fields of Config::sampling, leaving unset fields
+/// to inherit from the Harness. Whatever is left unset falls back to the Harness, so
+/// characters with different models, sampling and tools share one Harness.
+/// Harness::send() checks them for its dialect.
 ///
 /// Move-only, because a ToolRegistry is.
 struct ConversationConfig {
@@ -26,8 +28,13 @@ struct ConversationConfig {
   std::string system_prompt{};
   /// Model identifier used instead of Config::model.
   std::optional<std::string> model{};
-  /// Sampling parameters used instead of Config::sampling. They replace it as a
-  /// whole: a member left at its default here does not take the Harness's value.
+  /// Per-field sampling overrides on top of Config::sampling.
+  ///
+  /// Each field set here overrides the corresponding field of Config::sampling; any
+  /// field left unset inherits the Harness's value. Setting only
+  /// `SamplingConfig{.temperature = 0.8}`, for example, keeps Config::sampling's
+  /// `max_tokens`, `top_p` and `seed` on both Anthropic and OpenAI-compatible
+  /// dialects.
   std::optional<SamplingConfig> sampling{};
   /// Tools offered instead of Harness::tools(). An empty registry offers none.
   ///
@@ -112,15 +119,18 @@ public:
   /// @return Committed turn count.
   [[nodiscard]] std::size_t turn_count() const noexcept;
 
-  /// Drops the oldest turns, so that at most `count` remain.
+  /// Keeps from the opening user message of the `count`-th turn from the end,
+  /// dropping earlier messages.
   ///
   /// Only whole turns go, which keeps every tool call beside its result and the rest
-  /// of the history valid to send. The system prompt stays. With `count` turns or
-  /// fewer nothing changes.
+  /// of the history valid to send. The system prompt stays. If a history restored via
+  /// from_json() has leading non-user messages ahead of the kept turns, those leading
+  /// messages are dropped as well; with fewer than `count` turns nothing changes, and
+  /// `keep_last_turns(0)` clears all messages.
   ///
   /// A turn that is still running is not affected: it keeps the history it was sent
   /// with, and commits after the turns kept here.
-  /// @param count Committed turns to keep; zero clears the history.
+  /// @param count Committed turns to keep; zero clears all messages.
   void keep_last_turns(std::size_t count);
 
   /// Returns the bytes that count against ResourceLimits::max_conversation_bytes:

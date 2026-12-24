@@ -5,12 +5,15 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <curl/curl.h>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/testing/scripted_server.hpp>
 #include <harnesscpp/turn_id.hpp>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -119,6 +122,66 @@ struct Outcome {
   outcome.result = perform_with(request, append_to(outcome.body));
   return outcome;
 }
+
+// Replaces the loopback IP literal in a scripted server URL with a hostname so
+// CurlTransport exercises host resolution and CURLOPT_RESOLVE.
+[[nodiscard]] std::string hostname_url(const ScriptedServer& server,
+                                       const std::string_view host) {
+  auto url = server.url();
+  const auto pos = url.find("127.0.0.1");
+  REQUIRE(pos != std::string::npos);
+  url.replace(pos, std::string_view{"127.0.0.1"}.size(), host);
+  return url;
+}
+
+// Deterministic fake host lookup that blocks until released and tracks how many
+// concurrent lookups ran. Its destructor unblocks and drains every active call.
+struct StalledLookup {
+  std::mutex mutex{};
+  std::condition_variable cv{};
+  bool released{false};
+  std::size_t started{0};
+  std::size_t active{0};
+  std::size_t peak_active{0};
+  std::vector<std::string> addresses{"127.0.0.1"};
+
+  ~StalledLookup() { release_and_drain(); }
+
+  std::vector<std::string> operator()(const std::string_view) {
+    std::unique_lock lock{mutex};
+    ++started;
+    ++active;
+    peak_active = std::max(peak_active, active);
+    cv.notify_all();
+    cv.wait(lock, [this] { return released; });
+    --active;
+    const auto result = addresses;
+    cv.notify_all();
+    return result;
+  }
+
+  void wait_for_started(const std::size_t count) {
+    std::unique_lock lock{mutex};
+    cv.wait(lock, [this, count] { return started >= count; });
+  }
+
+  void release_and_drain() {
+    std::unique_lock lock{mutex};
+    released = true;
+    cv.notify_all();
+    cv.wait(lock, [this] { return active == 0; });
+  }
+
+  [[nodiscard]] std::size_t started_count() {
+    const std::scoped_lock lock{mutex};
+    return started;
+  }
+
+  [[nodiscard]] std::size_t peak_active_count() {
+    const std::scoped_lock lock{mutex};
+    return peak_active;
+  }
+};
 
 } // namespace
 
@@ -452,13 +515,18 @@ TEST_CASE("curl transport fails a held response after the total transfer bound")
 TEST_CASE("a cancelled transfer ends unreported while another one completes") {
   auto server = ScriptedServer::create();
   REQUIRE(server);
-  server->enqueue({.body_chunks = {"one"}, .hold = true});
-  server->enqueue({.body_chunks = {"two"}, .hold = true});
+  server->enqueue({.match = "one", .body_chunks = {"one"}, .hold = true});
+  server->enqueue({.match = "two", .body_chunks = {"two"}, .hold = true});
   CurlTransport transport;
   std::string first_body;
   std::string second_body;
-  REQUIRE(transport.start(first_turn, request(server->url()), append_to(first_body)));
-  REQUIRE(transport.start(second_turn, request(server->url()), append_to(second_body)));
+  auto first_request = request(server->url());
+  first_request.body = "one";
+  auto second_request = request(server->url());
+  second_request.body = "two";
+  REQUIRE(transport.start(first_turn, std::move(first_request), append_to(first_body)));
+  REQUIRE(
+      transport.start(second_turn, std::move(second_request), append_to(second_body)));
   CHECK(transport.in_flight() == 2);
   while (server->requests().size() < 2) {
     REQUIRE(
@@ -468,16 +536,14 @@ TEST_CASE("a cancelled transfer ends unreported while another one completes") {
 
   transport.cancel(first_turn);
   CHECK(transport.in_flight() == 1);
-  // The cancelled request may take one before the server sees that its client left.
-  server->release();
-  server->release();
+  server->release("two");
   const auto finished = next_finished(transport);
 
   CHECK(finished.turn_id == second_turn);
   CHECK(finished.result);
   CHECK(transport.in_flight() == 0);
   CHECK(first_body.empty());
-  CHECK_FALSE(second_body.empty());
+  CHECK(second_body == "two");
 }
 
 TEST_CASE("a wake that comes before the wait still ends it") {
@@ -755,4 +821,154 @@ TEST_CASE("curl transport rejects malformed fields and oversized trailer ids") {
     CHECK(outcome.result.error().category == ErrorCategory::protocol);
     CHECK_FALSE(outcome.result.error().retryable);
   }
+}
+
+TEST_CASE("repeated cancellations against a stalled host share one DNS lookup") {
+  using namespace std::chrono_literals;
+  const auto server = serve({.body_chunks = {R"({"text":"resolved"})"}});
+  const auto url = hostname_url(server, "slow.example") + "/v1/messages";
+
+  StalledLookup lookup;
+  CurlTransport transport{
+      [&lookup](const std::string_view host) { return lookup(host); }, 2};
+
+  // Eight consecutive cancellations against the same stalled host must share the
+  // single in-flight lookup rather than spawning eight detached resolver threads.
+  for (std::size_t round = 0; round < 8; ++round) {
+    CAPTURE(round);
+    std::string body;
+    REQUIRE(transport.start(first_turn, request(url), append_to(body)));
+    CHECK(transport.in_flight() == 1);
+    lookup.wait_for_started(1);
+    const auto started = std::chrono::steady_clock::now();
+    transport.cancel(first_turn);
+    CHECK(std::chrono::steady_clock::now() - started < 500ms);
+    CHECK(transport.in_flight() == 0);
+  }
+  CHECK(lookup.started_count() == 1);
+  CHECK(lookup.peak_active_count() == 1);
+
+  // An uncancelled request while the lookup is still stalled hits the connect
+  // timeout without starting a second lookup.
+  auto short_req = request(url);
+  short_req.timeouts.connect = 30ms;
+  {
+    std::string body;
+    const auto timed_out = perform_on(transport, short_req, append_to(body));
+    REQUIRE_FALSE(timed_out);
+    CHECK(timed_out.error().category == ErrorCategory::network);
+    CHECK(timed_out.error().retryable);
+    CHECK(timed_out.error().message == "transfer timed out");
+  }
+  CHECK(lookup.started_count() == 1);
+
+  // Once the stalled lookup finishes, a subsequent request resolves cleanly and
+  // connects through CURLOPT_RESOLVE.
+  lookup.release_and_drain();
+  std::string body;
+  const auto completed = perform_on(transport, request(url), append_to(body));
+
+  REQUIRE(completed);
+  CHECK(completed->status_code == 200);
+  CHECK(body == R"({"text":"resolved"})");
+  CHECK(lookup.started_count() == 2);
+  CHECK(only_request(server).target == "/v1/messages");
+}
+
+TEST_CASE(
+    "repeated cancellations across distinct hosts respect the DNS concurrency cap") {
+  using namespace std::chrono_literals;
+  const auto server = serve({.body_chunks = {R"({"text":"recovered"})"}});
+
+  StalledLookup lookup;
+  constexpr std::size_t cap = 2;
+  CurlTransport transport{
+      [&lookup](const std::string_view host) { return lookup(host); }, cap};
+
+  // Fill both resolver slots with distinct stalled hosts and cancel promptly.
+  for (std::size_t slot = 0; slot < cap; ++slot) {
+    const auto url = "http://slow-" + std::to_string(slot) + ".example:1/";
+    std::string body;
+    REQUIRE(transport.start(first_turn, request(url), append_to(body)));
+    lookup.wait_for_started(slot + 1);
+    const auto started = std::chrono::steady_clock::now();
+    transport.cancel(first_turn);
+    CHECK(std::chrono::steady_clock::now() - started < 500ms);
+    CHECK(transport.in_flight() == 0);
+  }
+  CHECK(lookup.started_count() == cap);
+  CHECK(lookup.peak_active_count() == cap);
+
+  // Additional distinct hosts cannot spawn more resolver threads while the cap is
+  // full: an uncancelled transfer times out cleanly, and cancelled transfers abort
+  // immediately without increasing the active lookup count.
+  auto capped_req = request("http://slow-2.example:1/");
+  capped_req.timeouts.connect = 30ms;
+  {
+    std::string body;
+    const auto timed_out = perform_on(transport, capped_req, append_to(body));
+    REQUIRE_FALSE(timed_out);
+    CHECK(timed_out.error().category == ErrorCategory::network);
+    CHECK(timed_out.error().message == "transfer timed out");
+  }
+  for (std::size_t extra = 3; extra < 8; ++extra) {
+    const auto url = "http://slow-" + std::to_string(extra) + ".example:1/";
+    std::string body;
+    REQUIRE(transport.start(first_turn, request(url), append_to(body)));
+    const auto started = std::chrono::steady_clock::now();
+    transport.cancel(first_turn);
+    CHECK(std::chrono::steady_clock::now() - started < 500ms);
+    CHECK(transport.in_flight() == 0);
+  }
+  CHECK(lookup.started_count() == cap);
+  CHECK(lookup.peak_active_count() == cap);
+
+  // Once the stalled lookups finish, slots recover and new hosts resolve normally.
+  lookup.release_and_drain();
+  std::string body;
+  const auto recovered = perform_on(
+      transport, request(hostname_url(server, "recovered.example")), append_to(body));
+  REQUIRE(recovered);
+  CHECK(recovered->status_code == 200);
+  CHECK(body == R"({"text":"recovered"})");
+  CHECK(lookup.started_count() == cap + 1);
+}
+
+TEST_CASE("curl transport reports an empty DNS result as a retryable network error") {
+  CurlTransport transport{
+      [](const std::string_view) -> std::vector<std::string> { return {}; }, 2};
+  std::string body;
+
+  const auto result =
+      perform_on(transport, request("http://missing.example:1/"), append_to(body));
+  REQUIRE_FALSE(result);
+  CHECK(result.error().category == ErrorCategory::network);
+  CHECK(result.error().retryable);
+  CHECK(result.error().message == "network transfer failed");
+}
+
+TEST_CASE("a stalled DNS lookup does not block another transfer") {
+  const auto server = serve({.body_chunks = {R"({"text":"fast"})"}});
+  StalledLookup lookup;
+  CurlTransport transport{
+      [&lookup](const std::string_view host) { return lookup(host); }, 2};
+
+  std::string slow_body;
+  std::string fast_body;
+  REQUIRE(transport.start(first_turn, request("http://slow.example:1/"),
+                          append_to(slow_body)));
+  lookup.wait_for_started(1);
+  REQUIRE(transport.start(second_turn, request(server.url()), append_to(fast_body)));
+  CHECK(transport.in_flight() == 2);
+
+  const auto finished = next_finished(transport);
+  CHECK(finished.turn_id == second_turn);
+  REQUIRE(finished.result);
+  CHECK(finished.result->status_code == 200);
+  CHECK(fast_body == R"({"text":"fast"})");
+  CHECK(transport.in_flight() == 1);
+
+  transport.cancel(first_turn);
+  CHECK(transport.in_flight() == 0);
+  lookup.release_and_drain();
 }

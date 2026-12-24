@@ -197,8 +197,14 @@ TEST_CASE("a typed turn without a valid answer fails at the round limit under ei
       check_out_of_rounds(machine.on_model_completed(tool_response(), at(2ms)));
     }
     SECTION("an enforcement failure") {
-      check_out_of_rounds(
-          machine.on_model_completed({.schema_enforcement_failed = true}, at(2ms)));
+      const auto failed = machine.on_model_completed(
+          {.schema_enforcement_failed = true,
+           .schema_enforcement_message = "required property missing"},
+          at(2ms));
+      check_out_of_rounds(failed);
+      const auto& err = expect_action<ErrorEvent>(failed).error;
+      CHECK(err.provider_detail == "anthropic:schema_enforcement_failed");
+      CHECK(err.provider_message == "required property missing");
     }
     SECTION("an accepted answer still completes") {
       publish_candidate(machine);
@@ -256,10 +262,96 @@ TEST_CASE("an empty reply does not end a typed turn") {
 TEST_CASE("an enforcement failure in an untyped turn is a protocol error") {
   auto machine = make_machine();
   begin(machine);
-  const auto failed =
+  const auto failed = machine.on_model_completed(
+      {.schema_enforcement_failed = true,
+       .schema_enforcement_message = "strict tool input mismatch"},
+      at(1ms));
+  const auto& err = expect_action<ErrorEvent>(failed).error;
+  CHECK(err.category == harnesscpp::ErrorCategory::protocol);
+  CHECK(err.provider_detail == "anthropic:schema_enforcement_failed");
+  CHECK(err.provider_message == "strict tool input mismatch");
+}
+
+TEST_CASE("an enforcement failure while answer is deferred does not count as an "
+          "answer attempt") {
+  auto machine = make_typed_machine(false);
+  begin(machine);
+  const auto repeated =
       machine.on_model_completed({.schema_enforcement_failed = true}, at(1ms));
-  CHECK(expect_action<ErrorEvent>(failed).error.category ==
-        harnesscpp::ErrorCategory::protocol);
+  static_cast<void>(expect_action<IssueModelRequest>(repeated));
+
+  static_cast<void>(expect_action<IssueModelRequest>(
+      machine.on_model_completed(text_response("done"), at(2ms))));
+  publish_candidate(machine);
+  const auto accepted = machine.on_answer_verdict(std::nullopt, at(3ms));
+  const auto& completion = expect_action<CompletionEvent>(accepted);
+  CHECK(completion.answer_attempt_count == 1);
+  CHECK(completion.tool_round_count == 1);
+}
+
+TEST_CASE("a deferred answer transitions to the answer format at max_rounds") {
+  auto tools = tool_policy();
+  tools.max_rounds = 1;
+  auto machine = make_typed_machine(false, tools);
+  begin(machine);
+  static_cast<void>(
+      only_tool_call(machine.on_model_completed(tool_response(), at(1ms))));
+  const auto next = machine.on_tool_result(tool_result("call-1", "{}"), at(2ms));
+  const auto& request = *expect_action<IssueModelRequest>(next).request;
+  CHECK(request.answer_format);
+  CHECK_FALSE(request.tools);
+
+  publish_candidate(machine);
+  const auto accepted = machine.on_answer_verdict(std::nullopt, at(3ms));
+  const auto& completion = expect_action<CompletionEvent>(accepted);
+  REQUIRE(completion.structured);
+  CHECK(completion.tool_round_count == 1);
+  CHECK(completion.answer_attempt_count == 1);
+}
+
+TEST_CASE("a length-cut free-form reply while answer is deferred still asks for the "
+          "answer") {
+  auto machine = make_typed_machine(false);
+  begin(machine);
+  auto cut = text_response("partial prose");
+  cut.finish_reason = FinishReason::length;
+  const auto asked = machine.on_model_completed(std::move(cut), at(1ms));
+  const auto& request = *expect_action<IssueModelRequest>(asked).request;
+  CHECK(request.answer_format);
+  CHECK_FALSE(request.tools);
+}
+
+TEST_CASE("tool calls returned when no tools are available fail with protocol") {
+  SECTION("after offer_answer_format clears tools") {
+    auto machine = make_typed_machine(false);
+    begin(machine);
+    static_cast<void>(expect_action<IssueModelRequest>(
+        machine.on_model_completed(text_response("ready"), at(1ms))));
+    const auto rejected = machine.on_model_completed(tool_response(), at(2ms));
+    const auto& err = expect_action<ErrorEvent>(rejected).error;
+    CHECK(err.category == harnesscpp::ErrorCategory::protocol);
+    CHECK(err.message == "model returned tool calls when no tools were available");
+  }
+  SECTION("on a request with no tools") {
+    auto no_tools = request();
+    no_tools.tools.reset();
+    TurnMachine machine{turn_id, std::move(no_tools), retry_policy(), tool_policy()};
+    begin(machine);
+    const auto rejected = machine.on_model_completed(tool_response(), at(1ms));
+    const auto& err = expect_action<ErrorEvent>(rejected).error;
+    CHECK(err.category == harnesscpp::ErrorCategory::protocol);
+    CHECK(err.message == "model returned tool calls when no tools were available");
+  }
+  SECTION("on a request with disable_tools set without a call-limit backstop") {
+    auto disabled = request();
+    disabled.disable_tools = true;
+    TurnMachine machine{turn_id, std::move(disabled), retry_policy(), tool_policy()};
+    begin(machine);
+    const auto rejected = machine.on_model_completed(tool_response(), at(1ms));
+    const auto& err = expect_action<ErrorEvent>(rejected).error;
+    CHECK(err.category == harnesscpp::ErrorCategory::protocol);
+    CHECK(err.message == "model returned tool calls when no tools were available");
+  }
 }
 
 TEST_CASE("a rejected answer and its correction must fit the exchange budget") {
@@ -300,4 +392,27 @@ TEST_CASE("a rejected answer and its correction must fit the exchange budget") {
       over_thinking.on_model_completed(std::move(response), at(1ms));
   CHECK(expect_action<ErrorEvent>(too_much_thinking).error.category ==
         harnesscpp::ErrorCategory::resource_limit);
+}
+
+TEST_CASE("erased rejected answers refund their exchange bytes before commit") {
+  // Fit one rejected answer + correction, with zero headroom left for the final
+  // answer unless the erased pair is refunded when the final answer is accepted.
+  auto probe = make_typed_machine();
+  begin(probe);
+  const auto& probe_messages =
+      expect_action<IssueModelRequest>(
+          probe.on_model_completed(text_response("Yes."), at(1ms)))
+          .request->messages;
+  const auto rejection_bytes = message_payload_bytes(probe_messages[1]) +
+                               message_payload_bytes(probe_messages[2]);
+
+  auto tools = tool_policy();
+  tools.max_exchange_bytes = rejection_bytes;
+  auto machine = make_typed_machine(true, tools);
+  begin(machine);
+  static_cast<void>(expect_action<IssueModelRequest>(
+      machine.on_model_completed(text_response("Yes."), at(1ms))));
+  publish_candidate(machine);
+  const auto accepted = machine.on_answer_verdict(std::nullopt, at(2ms));
+  REQUIRE(expect_action<CompletionEvent>(accepted).structured);
 }

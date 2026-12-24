@@ -104,19 +104,21 @@ TEST_CASE("OpenAI request carries its endpoint and headers") {
   CHECK(header(*encoded, "authorization") == "Bearer sanitized-key");
 }
 
-TEST_CASE("OpenAI request omits max_tokens when the sampling value is unset") {
+TEST_CASE("OpenAI request omits max_completion_tokens when the sampling value is "
+          "unset") {
   const auto adapter = openai_adapter();
   auto model_request = request();
   model_request.sampling.max_tokens.reset();
 
   const auto encoded = adapter->make_request(openai_config(), model_request);
   REQUIRE(encoded);
+  CHECK(encoded->body.find("max_completion_tokens") == std::string::npos);
   CHECK(encoded->body.find("max_tokens") == std::string::npos);
   CHECK(encoded->body.find(R"("temperature":1.5)") != std::string::npos);
 }
 
-TEST_CASE("OpenAI's own service gets the token limit it knows and no schema in the "
-          "prompt") {
+TEST_CASE("OpenAI request sends max_completion_tokens and leaves messages untouched "
+          "for every base URL") {
   const auto adapter = openai_adapter();
   auto model_request = request();
   model_request.answer_format = std::make_shared<const AnswerFormat>(AnswerFormat{
@@ -124,21 +126,19 @@ TEST_CASE("OpenAI's own service gets the token limit it knows and no schema in t
       .schema = {.text = R"({"type":"object","description":"shown"})"},
       .wire_schema = {.text = R"({"type":"object"})"},
   });
-  constexpr std::array cases{
-      std::pair{"https://api.openai.com/v1", true},
-      std::pair{"https://API.OpenAI.com:443", true},
-      std::pair{"https://unit.openai.azure.com/openai/v1", true},
-      std::pair{"http://localhost:11434/v1", false},
-      std::pair{"https://api.openai.com.example.test", false},
-      std::pair{"https://gateway.test/api.openai.com/v1", false},
+  constexpr std::array bases{
+      "https://api.openai.com/v1",
+      "https://unit.openai.azure.com/openai/v1",
+      "http://localhost:11434/v1",
+      "https://gateway.test/api.openai.com/v1",
   };
-  for (const auto& [base, is_openai] : cases) {
+  for (const auto* const base : bases) {
     INFO(base);
     const auto encoded = adapter->make_request(openai_config(base), model_request);
     REQUIRE(encoded);
-    CHECK(encoded->body.contains(R"("max_completion_tokens":64)") == is_openai);
-    CHECK(encoded->body.contains(R"("max_tokens":64)") != is_openai);
-    CHECK(encoded->body.contains("shown") != is_openai);
+    CHECK(encoded->body.contains(R"("max_completion_tokens":64)"));
+    CHECK_FALSE(encoded->body.contains(R"("max_tokens")"));
+    CHECK_FALSE(encoded->body.contains("shown"));
   }
 }
 
@@ -262,4 +262,34 @@ TEST_CASE("OpenAI request rejects malformed tool boundary fields") {
                                    .description = "lookup",
                                    .input_schema = {.text = R"({"type":"object"})"}}});
   require_invalid_request(openai_config(), invalid);
+}
+
+TEST_CASE("OpenAI answer format honors strict explicitly and sends beside tools") {
+  const auto adapter = openai_adapter();
+  const schemacpp::Json schema{
+      .text =
+          R"({"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false})"};
+
+  for (const bool strict : {false, true}) {
+    auto format = adapter->answer_format(schema, strict);
+    REQUIRE(format);
+    CHECK(format->strict == strict);
+    CHECK(format->beside_tools);
+    format->name = "answer";
+
+    auto model_request = request();
+    model_request.answer_format =
+        std::make_shared<const AnswerFormat>(std::move(*format));
+    const auto encoded = adapter->make_request(openai_config(), model_request);
+    REQUIRE(encoded);
+    const auto body = json_view(encoded->body);
+    CHECK(body.find("tools"));
+    const auto json_schema = body.at_pointer("/response_format/json_schema");
+    REQUIRE(json_schema);
+    if (strict) {
+      CHECK(json_schema->find("strict")->boolean() == true);
+    } else {
+      CHECK_FALSE(json_schema->find("strict"));
+    }
+  }
 }

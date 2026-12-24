@@ -5,13 +5,28 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/turn_id.hpp>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace harnesscpp::detail {
+
+struct DnsResolver;
+
+struct DnsResolverDeleter {
+  void operator()(DnsResolver* resolver) const noexcept;
+};
+
+using DnsResolverHandle = std::unique_ptr<DnsResolver, DnsResolverDeleter>;
+
+using HostLookup = std::function<std::vector<std::string>(std::string_view)>;
+
+inline constexpr std::size_t default_max_concurrent_dns_lookups = 4;
 
 struct CurlRuntimeCapabilities {
   std::uint32_t version_number{};
@@ -37,6 +52,10 @@ namespace curl_error {
 // One transfer in flight, with everything libcurl keeps pointers to.
 struct CurlTransfer;
 
+// Refcounted wake target shared with DnsResolver so a finishing lookup thread
+// can wake poll() without touching a destroyed multi handle.
+struct MultiWake;
+
 // A transfer that ended by itself: the response's metadata, or why it failed.
 struct FinishedTransfer {
   TurnId turn_id{};
@@ -48,6 +67,10 @@ struct FinishedTransfer {
 class CurlTransport final {
 public:
   CurlTransport();
+  // Test seam: injects a host-lookup function and concurrency cap so tests can
+  // stall name resolution deterministically without touching the network.
+  explicit CurlTransport(HostLookup lookup, std::size_t max_concurrent_lookups =
+                                                default_max_concurrent_dns_lookups);
   ~CurlTransport();
 
   CurlTransport(const CurlTransport&) = delete;
@@ -68,8 +91,9 @@ public:
 
   [[nodiscard]] std::size_t in_flight() const noexcept;
 
-  // Waits for the network, for wake() or until the deadline, then moves every transfer
-  // forward and returns those that ended.
+  // Moves every transfer forward and returns any that ended. When none ended, waits
+  // for the network, for wake(), or until the deadline before returning empty so the
+  // caller can handle new commands before driving transfers again.
   [[nodiscard]] std::vector<FinishedTransfer>
   poll(std::chrono::steady_clock::time_point deadline);
 
@@ -78,6 +102,12 @@ public:
   void wake() noexcept;
 
 private:
+  explicit CurlTransport(DnsResolverHandle resolver);
+  [[nodiscard]] Status attach_to_multi(CurlTransfer& transfer);
+  void advance_pending_dns(std::vector<FinishedTransfer>& finished,
+                           std::chrono::steady_clock::time_point& earliest_deadline);
+  void fail_all_transfers(std::vector<FinishedTransfer>& finished);
+
   std::vector<std::unique_ptr<CurlTransfer>> transfers_{};
   // Created with the transport and never replaced, so wake() can read it from any
   // thread. It also holds libcurl's connection cache, which is what lets a retry
@@ -85,6 +115,8 @@ private:
   // libcurl declares CURLM as void, so the handle is held as void* to keep
   // <curl/curl.h> out of this header.
   void* const multi_;
+  std::shared_ptr<MultiWake> wake_handle_{};
+  DnsResolverHandle resolver_;
 };
 
 } // namespace harnesscpp::detail

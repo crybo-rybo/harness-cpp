@@ -2,11 +2,14 @@
 #include "runtime/queue.hpp"
 #include "runtime/worker_messages.hpp"
 
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <latch>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -130,6 +133,37 @@ TEST_CASE("event queue admits or rejects a ToolCallEvent batch atomically") {
   CHECK(queue.push_batch({make_call("c3")}, one_call_bytes * 2));
 }
 
+TEST_CASE("event queue charges and releases ToolCallEvent argument_error bytes") {
+  harnesscpp::detail::EventQueue queue;
+  const auto turn_id = harnesscpp::TurnId{.value = 232};
+  harnesscpp::Error argument_error{
+      .category = harnesscpp::ErrorCategory::tool,
+      .message = "the arguments must be one JSON object",
+      .model_message = "the arguments must be one JSON object",
+  };
+  const auto error_bytes =
+      harnesscpp::detail::event_payload_bytes(harnesscpp::detail::WorkerEvent{
+          harnesscpp::detail::ErrorEvent{.turn_id = turn_id, .error = argument_error}});
+  auto make_bad_call = [&] {
+    return harnesscpp::detail::ToolCallEvent{
+        .turn_id = turn_id,
+        .call = {.id = "c1", .name = "fn", .arguments = {.text = "{}"}},
+        .argument_error = argument_error,
+    };
+  };
+  const auto expected =
+      harnesscpp::detail::content_payload_bytes(make_bad_call().call) + error_bytes;
+  CHECK(harnesscpp::detail::event_payload_bytes(
+            harnesscpp::detail::WorkerEvent{make_bad_call()}) == expected);
+  CHECK_FALSE(queue.push_batch({make_bad_call()}, expected - 1));
+  CHECK(queue.size() == 0);
+  REQUIRE(queue.push_batch({make_bad_call()}, expected));
+  const auto popped = queue.try_pop();
+  REQUIRE(popped);
+  queue.release(*popped);
+  CHECK(queue.push_batch({make_bad_call()}, expected));
+}
+
 TEST_CASE("event queue batch honors a reduced limit after ownership transfers") {
   harnesscpp::detail::EventQueue queue;
   const auto turn_id = harnesscpp::TurnId{.value = 233};
@@ -210,4 +244,27 @@ TEST_CASE("event queue release retains and then clears remaining accounting") {
                                                         .text = std::string(16, 'x')},
                      16));
   queue.release(harnesscpp::TurnId{.value = 999}, 1);
+}
+TEST_CASE("event queue wait_for_data returns for queued and newly pushed data") {
+  harnesscpp::detail::EventQueue queue;
+  REQUIRE(
+      queue.push(harnesscpp::detail::CancelledEvent{.turn_id = {.value = 211}}, 16));
+  queue.wait_for_data();
+  REQUIRE(queue.try_pop());
+
+  std::latch waiter_started{1};
+  std::atomic<bool> unblocked{false};
+  std::jthread waiter{[&] {
+    waiter_started.count_down();
+    queue.wait_for_data();
+    unblocked.store(true, std::memory_order_release);
+  }};
+  waiter_started.wait();
+  REQUIRE(
+      queue.push(harnesscpp::detail::CancelledEvent{.turn_id = {.value = 212}}, 16));
+  waiter.join();
+  CHECK(unblocked.load(std::memory_order_acquire));
+  const auto popped = queue.try_pop();
+  REQUIRE(popped);
+  CHECK(std::get<harnesscpp::detail::CancelledEvent>(*popped).turn_id.value == 212);
 }

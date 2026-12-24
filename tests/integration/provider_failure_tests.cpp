@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 // What a host learns when the provider rejects a request, cuts a response short, or
 // refuses it.
@@ -31,12 +32,14 @@ struct Outcome {
   std::string streamed;
   int handler_calls{};
   std::size_t committed_messages{};
+  std::size_t requests_sent{};
 };
 
-// Runs one turn against a single response, with one tool registered under the name
+// Runs one turn against scripted responses, with one tool registered under the name
 // the scripted calls use.
-[[nodiscard]] Outcome run_turn(harnesscpp::Config config, ScriptedResponse response) {
-  auto fixture = make_harness_fixture(std::move(config), {std::move(response)});
+[[nodiscard]] Outcome run_turn(harnesscpp::Config config,
+                               std::vector<ScriptedResponse> responses) {
+  auto fixture = make_harness_fixture(std::move(config), std::move(responses));
   int handler_calls = 0;
   REQUIRE(fixture.harness.tools().add_dynamic(
       {.name = "save",
@@ -60,7 +63,14 @@ struct Outcome {
   return {.result = std::move(*result),
           .streamed = std::move(streamed),
           .handler_calls = handler_calls,
-          .committed_messages = fixture.conversation.message_count()};
+          .committed_messages = fixture.conversation.message_count(),
+          .requests_sent = fixture.server.requests().size()};
+}
+
+[[nodiscard]] Outcome run_turn(harnesscpp::Config config, ScriptedResponse response) {
+  std::vector<ScriptedResponse> responses;
+  responses.push_back(std::move(response));
+  return run_turn(std::move(config), std::move(responses));
 }
 
 // Runs a turn that must fail and must leave nothing behind.
@@ -99,10 +109,6 @@ struct Outcome {
   return frames::openai_stream_end(frames::openai_chunk_prefix("chatcmpl-test"),
                                    finish_reason, 4, 2);
 }
-
-// Text and the start of a tool call in one delta.
-constexpr std::string_view saving_call =
-    R"({"content":"Saving.","tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"save","arguments":"{\"text\":\"ab"}}]})";
 
 } // namespace
 
@@ -151,6 +157,20 @@ TEST_CASE("a rejected request reports the provider's own explanation") {
     CHECK(error.message == "provider rejected the request");
     CHECK(error.provider_detail == test_case.provider_detail);
     CHECK(error.model_message.empty());
+  }
+
+  // A JSON error body larger than the 8 KiB retention cap arrives truncated; it must
+  // not fall through to the plain-text branch and leak raw JSON framing.
+  for (const std::string& oversized : {
+           R"({"error":{"type":"invalid_request_error","message":")" +
+               std::string(9000, 'a') + R"("}})",
+           " [\n{\"error\":\"" + std::string(9000, 'a') + "\"}]",
+       }) {
+    const auto error = failed_turn(config_for(ProviderDialect::openai_compatible),
+                                   rejection(400, oversized));
+    CHECK(error.category == ErrorCategory::protocol);
+    CHECK(error.provider_message.empty());
+    CHECK(error.provider_detail.empty());
   }
 }
 
@@ -212,9 +232,27 @@ TEST_CASE("the API key never leaves in the provider's words") {
   }
   SECTION("a placeholder key does not garble ordinary words") {
     config.api_key = "x";
-    const auto error =
-        failed_turn(config, rejection(400, error_with_message("max_tokens too large")));
-    CHECK(error.provider_message == "max_tokens too large");
+    const auto error = failed_turn(
+        config,
+        rejection(400, error_with_message("max_tokens context text; bad key x!")));
+    CHECK(error.provider_message == "max_tokens context text; bad key [redacted]!");
+  }
+  SECTION("short keys are redacted on token boundaries and cleared in metadata") {
+    config.api_key = "sk-123";
+    auto short_key_response =
+        rejection(401, error_with_message("key=sk-123 and sk-123"));
+    short_key_response.headers = {{.name = "request-id", .value = "req-sk-123"}};
+    const auto key_error = failed_turn(config, std::move(short_key_response));
+    CHECK(key_error.provider_message == "key=[redacted] and [redacted]");
+    CHECK(key_error.provider_request_id.empty());
+
+    config.api_key = "abc";
+    const auto token_error = failed_turn(
+        config,
+        rejection(
+            401, R"({"error":{"type":"abc_error","message":"invalid api key: abc"}})"));
+    CHECK(token_error.provider_message == "invalid api key: [redacted]");
+    CHECK(token_error.provider_detail.empty());
   }
   SECTION("an error inside the stream") {
     const auto error = failed_turn(
@@ -271,7 +309,10 @@ TEST_CASE("a response cut by the token limit names the limit") {
   }
   SECTION("OpenAI stops inside a tool call") {
     const auto error = failed_turn(
-        openai, scripted_response(openai_delta(saving_call) + openai_end("length")));
+        openai, scripted_response(harnesscpp::testing::openai_text_tool_stream(
+                    "Saving.",
+                    {{.id = "call-1", .name = "save", .arguments = R"({"text":"ab)"}},
+                    "chatcmpl-cut", "length")));
     CHECK(error.category == ErrorCategory::resource_limit);
     CHECK(error.message == cut_call);
   }
@@ -392,10 +433,56 @@ TEST_CASE("a refusal ends the turn as refused and commits nothing") {
     }
   }
   SECTION("an OpenAI content filter stops a tool call, which never runs") {
-    const auto error =
-        failed_turn(openai, scripted_response(openai_delta(saving_call) +
-                                              openai_end("content_filter")));
+    const auto error = failed_turn(
+        openai, scripted_response(harnesscpp::testing::openai_text_tool_stream(
+                    "Saving.", {{.id = "call-1", .name = "save", .arguments = "{}"}},
+                    "chatcmpl-filter", "content_filter")));
     CHECK(error.category == ErrorCategory::refused);
     CHECK(error.provider_detail == "openai:content_filter");
+  }
+  SECTION("an interrupted OpenAI refusal does not retry or commit a later attempt") {
+    openai.retry.max_attempts = 3;
+    ScriptedResponse dropped{
+        .headers = {{.name = "request-id", .value = "req-refused-drop"}},
+        .body_chunks = {openai_delta(R"({"refusal":"I cannot assist with that."})")},
+        .close_after_chunks = 1,
+    };
+    const auto outcome = run_turn(
+        openai, {std::move(dropped),
+                 scripted_response(openai_text_stream("Should never commit."))});
+    REQUIRE_FALSE(outcome.result);
+    CHECK(outcome.requests_sent == 1);
+    CHECK(outcome.committed_messages == 0);
+    const auto& error = outcome.result.error();
+    CHECK(error.category == ErrorCategory::refused);
+    CHECK_FALSE(error.retryable);
+    CHECK(error.attempt == 1);
+    CHECK(error.provider_message == "I cannot assist with that.");
+    CHECK(error.provider_request_id == "req-refused-drop");
+  }
+  SECTION("an interrupted Anthropic refusal does not retry or commit a later attempt") {
+    anthropic.retry.max_attempts = 3;
+    ScriptedResponse dropped{
+        .headers = {{.name = "request-id", .value = "req-anth-drop"}},
+        .body_chunks =
+            {frames::anthropic_message_start("msg_refused", {}, 2) +
+             R"(data: {"type":"message_delta","delta":{"stop_reason":"refusal",)"
+             R"("stop_details":{"category":"cyber","explanation":"Declined."}}})"
+             "\n\n"},
+        .close_after_chunks = 1,
+    };
+    const auto outcome = run_turn(
+        anthropic, {std::move(dropped),
+                    scripted_response(anthropic_text_stream("Should never commit."))});
+    REQUIRE_FALSE(outcome.result);
+    CHECK(outcome.requests_sent == 1);
+    CHECK(outcome.committed_messages == 0);
+    const auto& error = outcome.result.error();
+    CHECK(error.category == ErrorCategory::refused);
+    CHECK_FALSE(error.retryable);
+    CHECK(error.attempt == 1);
+    CHECK(error.provider_detail == "anthropic:cyber");
+    CHECK(error.provider_message == "Declined.");
+    CHECK(error.provider_request_id == "req-anth-drop");
   }
 }

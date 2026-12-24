@@ -2,11 +2,9 @@
 #include "core/provider.hpp"
 #include "kernel/error.hpp"
 #include "kernel/json_text.hpp"
-#include "provider/answer_schema.hpp"
 #include "provider/shared.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <inplace_vector>
@@ -88,7 +86,6 @@ struct[[= schemacpp::skip_null]] OpenAiBody {
   std::optional<OpenAiResponseFormat> response_format;
   std::optional<double> temperature;
   std::optional<double> top_p;
-  std::optional<std::uint32_t> max_tokens;
   std::optional<std::uint32_t> max_completion_tokens;
   std::optional<std::uint32_t> seed;
   std::optional<std::string_view> reasoning_effort;
@@ -262,38 +259,6 @@ struct[[= schemacpp::skip_null]] OpenAiBody {
   };
 }
 
-// Whether the request goes to OpenAI's own service, there or on Azure. It differs from
-// the servers that copy its protocol in two ways: its current models refuse
-// `max_tokens`, the only name most of the others document, and it shows the model the
-// schema of the answer.
-[[nodiscard]] bool openai_service(const std::string_view base_url) {
-  auto authority = base_url.substr(base_url.find("://") + 3);
-  authority = authority.substr(0, authority.find('/'));
-  authority.remove_prefix(authority.rfind('@') + 1);
-  std::string host{authority.substr(0, authority.find(':'))};
-  std::ranges::transform(host, host.begin(), [](const unsigned char byte) {
-    return static_cast<char>(std::tolower(byte));
-  });
-  return host == "api.openai.com" || host.ends_with(".openai.azure.com");
-}
-
-// Servers such as Ollama hold the reply to the schema without showing it to the model,
-// which then never reads a description. The schema goes to the end of the last message,
-// a user text or a tool result. There it leaves the prompt a server cached during the
-// tool rounds intact, and a message of its own would be refused by chat templates such
-// as Mistral's, which allow no user message after another or after a tool result.
-void show_schema(OpenAiMessage& last, const AnswerFormat& format, OwnedText& owned) {
-  const auto content = last.content.value_or("");
-  if (content.ends_with(format.schema.text)) {
-    return; // A correction, which quotes the schema already.
-  }
-  last.content = owned.emplace_back(
-      std::string{content}
-          .append("\n\nReply with only a JSON object, without any other text or a code "
-                  "fence. It must match this JSON Schema:\n")
-          .append(format.schema.text));
-}
-
 [[nodiscard]] Result<std::string> make_request_body(const Config& config,
                                                     const ModelRequest& request) {
   OwnedText owned{};
@@ -316,9 +281,13 @@ void show_schema(OpenAiMessage& last, const AnswerFormat& format, OwnedText& own
     return std::unexpected(std::move(status.error()));
   }
 
-  const auto is_openai = openai_service(config.base_url);
-  if (request.answer_format && !is_openai) {
-    show_schema(messages.back(), *request.answer_format, owned);
+  if (request.answer_format) {
+    if (auto status =
+            embedded_object_root(request.answer_format->wire_schema.text,
+                                 "OpenAI answer schema must be a JSON object");
+        !status) {
+      return std::unexpected(std::move(status.error()));
+    }
   }
 
   return encode_tools<OpenAiTool>(request, append_tool)
@@ -337,8 +306,7 @@ void show_schema(OpenAiMessage& last, const AnswerFormat& format, OwnedText& own
                     : std::nullopt,
             .temperature = sampling.temperature,
             .top_p = sampling.top_p,
-            .max_tokens = is_openai ? std::nullopt : sampling.max_tokens,
-            .max_completion_tokens = is_openai ? sampling.max_tokens : std::nullopt,
+            .max_completion_tokens = sampling.max_tokens,
             .seed = sampling.seed,
             .reasoning_effort = config.reasoning_mode == ReasoningMode::disabled
                                     ? std::optional<std::string_view>{"none"}
@@ -394,8 +362,8 @@ struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiUsage {
       prompt_tokens_details;
 };
 
-// `id` and `object` are checked only beside a choice. Azure opens a stream with a chunk
-// that holds content filter results, no choices, and empty strings here.
+// Empty `id` and `object` are tolerated only when `choices` is empty, as in Azure's
+// opening content-filter chunk; any non-empty value is still validated.
 struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiChunk {
   std::string id{};
   std::string object{};
@@ -594,6 +562,7 @@ struct Decoder {
   }
 
   [[nodiscard]] ModelRefusal& refusal() {
+    state.semantic_output_consumed = true;
     auto& refusal = state.response.refusal;
     return refusal ? *refusal : refusal.emplace();
   }
@@ -612,7 +581,11 @@ struct Decoder {
       return text;
     }
     if (choice.delta.refusal && !choice.delta.refusal->empty()) {
-      refusal().message.append(*choice.delta.refusal);
+      auto& message = refusal().message;
+      if (message.size() < transport_policy::maximum_error_body_bytes) {
+        message.append(std::string_view{*choice.delta.refusal}.substr(
+            0, transport_policy::maximum_error_body_bytes - message.size()));
+      }
     }
     if (choice.delta.tool_calls) {
       for (const auto& fragment : *choice.delta.tool_calls) {
@@ -637,19 +610,26 @@ struct Decoder {
   }
 
   [[nodiscard]] Status apply_chunk(OpenAiChunk& chunk) {
+    if (!chunk.object.empty() && chunk.object != "chat.completion.chunk") {
+      return err(ErrorCategory::protocol,
+                 "OpenAI stream data is not a chat completion chunk");
+    }
+    if (!chunk.id.empty()) {
+      if (decode.chunk_id.empty()) {
+        decode.chunk_id = chunk.id;
+      } else if (decode.chunk_id != chunk.id) {
+        return err(ErrorCategory::protocol,
+                   "OpenAI stream chunk ID changed mid-stream");
+      }
+    }
     if (chunk.choices.empty()) {
       // The usage report that ends a stream, or a chunk with nothing to read.
       apply_usage(chunk.usage, state.response.usage);
       return {};
     }
-    if (chunk.id.empty() || chunk.object != "chat.completion.chunk") {
+    if (chunk.id.empty() || chunk.object.empty()) {
       return err(ErrorCategory::protocol,
                  "OpenAI stream data with a choice is not a chat completion chunk");
-    }
-    if (decode.chunk_id.empty()) {
-      decode.chunk_id = chunk.id;
-    } else if (decode.chunk_id != chunk.id) {
-      return err(ErrorCategory::protocol, "OpenAI stream chunk ID changed mid-stream");
     }
     return apply_choice(chunk);
   }
@@ -657,16 +637,13 @@ struct Decoder {
 
 class OpenAiAdapter final : public ProviderAdapter {
 public:
-  // Ollama, for one, stops calling tools when a request carries both a response format
-  // and tools, and invents the answer instead. A server gives no sign of which way it
-  // behaves, so no request of this dialect carries both.
   [[nodiscard]] Result<AnswerFormat> answer_format(const schemacpp::Json& schema,
                                                    const bool strict) const override {
     return AnswerFormat{
         .schema = schema,
         .wire_schema = schema,
-        .strict = strict || openai_accepts_strict(schema),
-        .beside_tools = false,
+        .strict = strict,
+        .beside_tools = true,
     };
   }
 

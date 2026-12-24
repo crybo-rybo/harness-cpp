@@ -41,10 +41,6 @@ using namespace harnesscpp::test_fixtures;
   return text.substr(from, text.size() - after.size() - from);
 }
 
-[[nodiscard]] bool strict(const std::string_view schema) {
-  return openai_accepts_strict({.text = std::string{schema}});
-}
-
 } // namespace
 
 TEST_CASE("Claude's schema keeps what the API accepts") {
@@ -98,15 +94,13 @@ TEST_CASE("a constraint the API refuses becomes a sentence in the description") 
   }
 }
 
-TEST_CASE("Claude's schema closes every object and lists required properties first") {
+TEST_CASE("Claude's schema closes every object and preserves declared property order") {
   CHECK(
       reduced(
           R"({"type":"object","properties":{"note":{"type":"string"},"who":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"required":["who"]})") ==
-      R"({"required":["who"],"type":"object","properties":{"who":{"required":["name"],"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false},"note":{"type":"string"}},"additionalProperties":false})");
-}
+      R"({"required":["who"],"type":"object","properties":{"note":{"type":"string"},"who":{"required":["name"],"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}},"additionalProperties":false})");
 
-TEST_CASE("Claude's schema keeps the author's order within each group of properties") {
-  // Neither group is in alphabetical order.
+  // Optional fields declared before required ones keep their author order.
   struct Finding {
     std::string reason;
     std::optional<std::string> source{};
@@ -119,9 +113,9 @@ TEST_CASE("Claude's schema keeps the author's order within each group of propert
     REQUIRE(found != std::string::npos);
     return found;
   };
-  CHECK(at("reason") < at("confirmed"));
-  CHECK(at("confirmed") < at("source"));
-  CHECK(at("source") < at("note"));
+  CHECK(at("reason") < at("source"));
+  CHECK(at("source") < at("confirmed"));
+  CHECK(at("confirmed") < at("note"));
 }
 
 TEST_CASE("alternatives and tuples become anyOf") {
@@ -134,13 +128,33 @@ TEST_CASE("alternatives and tuples become anyOf") {
       reduced_property(
           R"({"type":"array","prefixItems":[{"type":"integer"},{"type":"string"}],"items":false})") ==
       R"({"type":"array","items":{"anyOf":[{"type":"integer"},{"type":"string"}]},"description":"The schema also says \"prefixItems\": [{\"type\":\"integer\"},{\"type\":\"string\"}]."})");
+  // Non-false trailing `items` schema is included alongside `prefixItems`.
+  CHECK(
+      reduced_property(
+          R"({"type":"array","prefixItems":[{"type":"integer"},{"type":"string"}],"items":{"type":"boolean"}})") ==
+      R"({"type":"array","items":{"anyOf":[{"type":"integer"},{"type":"string"},{"type":"boolean"}]},"description":"The schema also says \"items\": {\"type\":\"boolean\"}. The schema also says \"prefixItems\": [{\"type\":\"integer\"},{\"type\":\"string\"}]."})");
+  // `items: true` beside `prefixItems` allows any trailing type and is refused.
+  CHECK(reduced_property(
+            R"({"type":"array","prefixItems":[{"type":"integer"}],"items":true})")
+            .starts_with("response format schema at $.p[*] has no type"));
 }
 
-TEST_CASE("definitions are reduced once and dropped when nothing refers to them") {
+TEST_CASE("definitions are reduced once, unescaped per RFC 6901, and dropped when "
+          "unused") {
   CHECK(
       reduced(
           R"({"type":"object","properties":{"a":{"$ref":"#/$defs/Size"},"b":{"$ref":"#/$defs/Size"}},"additionalProperties":false,"$defs":{"Size":{"type":"integer","minimum":1},"Unused":{}}})") ==
       R"({"type":"object","properties":{"a":{"$ref":"#/$defs/Size"},"b":{"$ref":"#/$defs/Size"}},"additionalProperties":false,"$defs":{"Size":{"type":"integer","description":"Must be at least 1."}}})");
+  // RFC 6901 unescaping: ~1 -> /, ~0 -> ~, ~01 -> ~1.
+  CHECK(
+      reduced(
+          R"({"type":"object","properties":{"a":{"$ref":"#/$defs/a~1b"},"b":{"$ref":"#/$defs/c~0d"},"c":{"$ref":"#/$defs/e~01f"}},"additionalProperties":false,"$defs":{"a/b":{"type":"integer"},"c~d":{"type":"string"},"e~1f":{"type":"boolean"}}})") ==
+      R"({"type":"object","properties":{"a":{"$ref":"#/$defs/a~1b"},"b":{"$ref":"#/$defs/c~0d"},"c":{"$ref":"#/$defs/e~01f"}},"additionalProperties":false,"$defs":{"a/b":{"type":"integer"},"c~d":{"type":"string"},"e~1f":{"type":"boolean"}}})");
+  // Metadata beside $ref is kept cleanly without emitting conflicting keywords.
+  CHECK(
+      reduced(
+          R"({"type":"object","properties":{"a":{"$ref":"#/$defs/Size","description":"Count","default":2}},"additionalProperties":false,"$defs":{"Size":{"type":"integer"}}})") ==
+      R"({"type":"object","properties":{"a":{"$ref":"#/$defs/Size","description":"Count. The default is 2."}},"additionalProperties":false,"$defs":{"Size":{"type":"integer"}}})");
 }
 
 TEST_CASE("a schema Claude cannot answer is refused with the path at fault") {
@@ -175,51 +189,70 @@ TEST_CASE("a schema Claude cannot answer is refused with the path at fault") {
         at("$.p", " has a $ref to a definition that does not exist"));
   CHECK(reduced_property(R"({"$ref":"https://example.test/s"})") ==
         at("$.p", " has a $ref to something other than one of its definitions"));
+  CHECK(reduced_property(R"({"$ref":"#/$defs/"})") ==
+        at("$.p", " has a $ref with an empty definition name"));
+  CHECK(reduced_property(R"({"$ref":"#/$defs/bad~2"})") ==
+        at("$.p", " has an invalid $ref JSON Pointer escape"));
+
+  // Non-object root schemas are refused; object-producing unions are accepted.
+  for (
+      const std::string_view root : {
+          R"({"type":"string"})",
+          R"({"type":["object","null"]})",
+          R"({"anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"additionalProperties":false},{"type":"string"}]})",
+          R"({})",
+      }) {
+    CHECK(reduced(root) == at("$", " must describe a JSON object"));
+  }
+  CHECK(claude_answer_schema(
+      {.text =
+           R"({"oneOf":[{"type":"object","properties":{"a":{"type":"string"}},"additionalProperties":false},{"type":"object","properties":{"b":{"type":"integer"}},"additionalProperties":false}]})"}));
+
+  // Empty and non-array anyOf / oneOf / prefixItems are refused cleanly.
+  for (const std::string_view bad_choices : {
+           R"({"anyOf":[]})",
+           R"({"anyOf":{}})",
+           R"({"oneOf":[]})",
+           R"({"oneOf":"integer"})",
+           R"({"type":"array","prefixItems":[]})",
+           R"({"type":"array","prefixItems":{"type":"integer"}})",
+       }) {
+    const auto result = claude_answer_schema(
+        {.text = R"({"type":"object","properties":{"p":)" + std::string{bad_choices} +
+                 R"(},"additionalProperties":false})"});
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ErrorCategory::invalid_argument);
+  }
+
+  // Conflicting structural keywords beside $ref are refused.
+  for (const std::string_view sibling : {
+           R"({"$ref":"#/$defs/S","type":"integer"})",
+           R"({"$ref":"#/$defs/S","required":["a"]})",
+           R"({"$ref":"#/$defs/S","enum":[1]})",
+           R"({"$ref":"#/$defs/S","const":1})",
+           R"({"$ref":"#/$defs/S","properties":{"a":{"type":"integer"}}})",
+           R"({"$ref":"#/$defs/S","anyOf":[{"type":"integer"}]})",
+       }) {
+    const auto schema =
+        R"({"type":"object","properties":{"p":)" + std::string{sibling} +
+        R"(},"additionalProperties":false,"$defs":{"S":{"type":"integer"}}})";
+    CHECK(reduced(schema) ==
+          at("$.p", " combines $ref with conflicting schema keywords"));
+  }
+
+  // Deeply nested prefixItems exceeding the reduced depth limit is refused.
+  std::string deep = R"({"type":"integer"})";
+  for (int i = 0; i < 85; ++i) {
+    deep = R"({"type":"array","prefixItems":[)" + deep + R"(],"items":false})";
+  }
+  const auto deep_result =
+      claude_answer_schema({.text = R"({"type":"object","properties":{"p":)" + deep +
+                                    R"(},"additionalProperties":false})"});
+  REQUIRE_FALSE(deep_result);
+  CHECK(deep_result.error().category == ErrorCategory::invalid_argument);
+  CHECK(deep_result.error().message.contains("too deeply"));
 
   const auto refused = claude_answer_schema({.text = R"({"type":"object"})"});
   REQUIRE_FALSE(refused);
   CHECK(refused.error().category == ErrorCategory::invalid_argument);
-}
-
-TEST_CASE("strict is sent only for a schema OpenAI accepts it with") {
-  struct Line {
-    std::string sku;
-    [[= schemacpp::range{.min = 1, .max = 99}]] int quantity;
-  };
-  struct Order {
-    std::vector<Line> lines;
-  };
-  struct OptionalNote {
-    std::string sku;
-    std::optional<std::string> note{};
-  };
-  CHECK(strict(schemacpp::input_schema_v<Order>));
-  // OpenAI wants every property required.
-  CHECK_FALSE(strict(schemacpp::input_schema_v<OptionalNote>));
-  // schemacpp's strict form of the same type requires both.
-  CHECK(strict(schemacpp::input_schema_v<OptionalNote, schemacpp::SchemaMode::strict>));
-
-  const auto property = [](const std::string_view schema) {
-    return strict(R"({"type":"object","properties":{"p":)" + std::string{schema} +
-                  R"(},"required":["p"],"additionalProperties":false})");
-  };
-  CHECK(property(R"({"anyOf":[{"type":"string","format":"uuid"},{"type":"null"}]})"));
-  CHECK(property(R"({"$ref":"#/$defs/P"})"));
-  for (
-      const std::string_view schema : {
-          R"({"type":"object","properties":{"a":{"type":"null"}},"required":["a"]})",
-          R"({"type":"object","properties":{"a":{"type":"null"}},"additionalProperties":false})",
-          R"({"oneOf":[{"type":"string"},{"type":"null"}]})",
-          R"({"anyOf":[{"type":"string"},{}]})",
-          R"({"type":"string","format":"uri"})",
-          R"({"type":"boolean","default":false})",
-          R"({"type":"array"})",
-          R"({"type":"array","items":{}})",
-          R"({"$ref":"#/$defs/P","description":"beside a reference"})",
-      }) {
-    INFO(schema);
-    CHECK_FALSE(property(schema));
-  }
-  CHECK_FALSE(strict(R"({"anyOf":[{"type":"null"}]})"));
-  CHECK_FALSE(strict(R"({"type":"object"})"));
 }

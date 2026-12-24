@@ -1,4 +1,4 @@
-#include <algorithm>
+#include <cstddef>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/events.hpp>
 #include <meta>
@@ -24,6 +24,33 @@ void append_context(std::string& context, const std::string_view label,
   if (!value.empty()) {
     context.append(context.empty() ? "" : ", ").append(label).append(value);
   }
+}
+
+// Collapses CRLF to one space, replaces other line breaks and tabs with spaces, and
+// drops C0, DEL, and UTF-8 C1 controls (U+0080..U+009F).
+[[nodiscard]] std::string clean_line(const std::string_view text) {
+  std::string clean;
+  clean.reserve(text.size());
+  for (std::size_t index = 0; index < text.size();) {
+    const auto byte = static_cast<unsigned char>(text[index]);
+    if (byte == '\r') {
+      clean.push_back(' ');
+      index += (index + 1 < text.size() && text[index + 1] == '\n') ? 2U : 1U;
+    } else if (byte == '\n' || byte == '\t') {
+      clean.push_back(' ');
+      ++index;
+    } else if (byte < 0x20U || byte == 0x7FU) {
+      ++index;
+    } else if (byte == 0xC2U && index + 1 < text.size() &&
+               static_cast<unsigned char>(text[index + 1]) >= 0x80U &&
+               static_cast<unsigned char>(text[index + 1]) < 0xA0U) {
+      index += 2U;
+    } else {
+      clean.push_back(text[index]);
+      ++index;
+    }
+  }
+  return clean;
 }
 
 } // namespace
@@ -55,13 +82,7 @@ std::string describe(const Error& error) {
   }
   // A decode failure lists one issue per line, and a host can build an Error with any
   // text.
-  std::ranges::replace_if(
-      line,
-      [](const char value) {
-        return static_cast<unsigned char>(value) < 0x20U || value == '\x7f';
-      },
-      ' ');
-  return line;
+  return clean_line(line);
 }
 
 } // namespace harnesscpp
