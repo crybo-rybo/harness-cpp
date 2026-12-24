@@ -1,9 +1,7 @@
 #pragma once
 
-#include "kernel/transport/transport.hpp"
 #include "runtime/worker_messages.hpp"
 
-#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
@@ -15,6 +13,8 @@
 #include <vector>
 
 namespace harnesscpp::detail {
+
+class Transport;
 
 // The bytes an event holds against its turn's queue budget.
 [[nodiscard]] std::size_t event_payload_bytes(const WorkerEvent& event) noexcept;

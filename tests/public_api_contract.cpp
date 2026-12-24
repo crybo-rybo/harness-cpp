@@ -256,10 +256,15 @@ bool errors_describe_themselves_in_one_line() {
       .message = "$.a is required\n$.b is required",
       .provider_request_id = "req_2",
   };
+  const harnesscpp::Error messy{
+      .category = harnesscpp::ErrorCategory::protocol,
+      .message = "line one\r\nline two\x1b[31m\x7f\xC2\x9B caf\xC3\xA9",
+  };
   return describe(full) ==
              "protocol: provider rejected the request (HTTP 404, "
              "openai:not_found_error, request req_1): model \"x\" not found" &&
          describe(partial) == "tool: $.a is required $.b is required (request req_2)" &&
+         describe(messy) == "protocol: line one line two[31m caf\xC3\xA9" &&
          describe(harnesscpp::Error{.category = harnesscpp::ErrorCategory::busy}) ==
              "busy";
 }

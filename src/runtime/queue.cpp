@@ -1,5 +1,7 @@
 #include "runtime/queue.hpp"
 
+#include "kernel/transport/transport.hpp"
+
 #include <algorithm>
 #include <cassert>
 #include <string>
