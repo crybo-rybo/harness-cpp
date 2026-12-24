@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <harnesscpp/conversation.hpp>
 #include <schemacpp/codec.hpp>
 #include <string>
 #include <string_view>
@@ -241,8 +242,18 @@ Status validate_config(const Config& config) {
   return validate_network_options(config);
 }
 
+SamplingConfig merge_sampling(const SamplingConfig& base,
+                              const SamplingConfig& override) noexcept {
+  return SamplingConfig{
+      .temperature = override.temperature ? override.temperature : base.temperature,
+      .top_p = override.top_p ? override.top_p : base.top_p,
+      .max_tokens = override.max_tokens ? override.max_tokens : base.max_tokens,
+      .seed = override.seed ? override.seed : base.seed,
+  };
+}
+
 Status validate_conversation(const ConversationConfig& conversation,
-                             const ProviderDialect dialect) {
+                             const Config& config) {
   if (conversation.model && conversation.model->empty()) {
     return std::unexpected(make_error(ErrorCategory::invalid_argument,
                                       "Conversation model must not be empty"));
@@ -250,7 +261,8 @@ Status validate_conversation(const ConversationConfig& conversation,
   if (!conversation.sampling) {
     return {};
   }
-  return validate_sampling(*conversation.sampling, dialect)
+  return validate_sampling(merge_sampling(config.sampling, *conversation.sampling),
+                           config.dialect)
       .transform_error([](const Error& error) {
         return make_error(ErrorCategory::invalid_argument,
                           "Conversation sampling is invalid: " + error.message);
