@@ -91,8 +91,9 @@ public:
 
   [[nodiscard]] std::size_t in_flight() const noexcept;
 
-  // Waits for the network, for wake() or until the deadline, then moves every transfer
-  // forward and returns those that ended.
+  // Moves every transfer forward and returns any that ended. When none ended, waits
+  // for the network, for wake(), or until the deadline before returning empty so the
+  // caller can handle new commands before driving transfers again.
   [[nodiscard]] std::vector<FinishedTransfer>
   poll(std::chrono::steady_clock::time_point deadline);
 

@@ -515,13 +515,18 @@ TEST_CASE("curl transport fails a held response after the total transfer bound")
 TEST_CASE("a cancelled transfer ends unreported while another one completes") {
   auto server = ScriptedServer::create();
   REQUIRE(server);
-  server->enqueue({.body_chunks = {"one"}, .hold = true});
-  server->enqueue({.body_chunks = {"two"}, .hold = true});
+  server->enqueue({.match = "one", .body_chunks = {"one"}, .hold = true});
+  server->enqueue({.match = "two", .body_chunks = {"two"}, .hold = true});
   CurlTransport transport;
   std::string first_body;
   std::string second_body;
-  REQUIRE(transport.start(first_turn, request(server->url()), append_to(first_body)));
-  REQUIRE(transport.start(second_turn, request(server->url()), append_to(second_body)));
+  auto first_request = request(server->url());
+  first_request.body = "one";
+  auto second_request = request(server->url());
+  second_request.body = "two";
+  REQUIRE(transport.start(first_turn, std::move(first_request), append_to(first_body)));
+  REQUIRE(
+      transport.start(second_turn, std::move(second_request), append_to(second_body)));
   CHECK(transport.in_flight() == 2);
   while (server->requests().size() < 2) {
     REQUIRE(
@@ -531,16 +536,14 @@ TEST_CASE("a cancelled transfer ends unreported while another one completes") {
 
   transport.cancel(first_turn);
   CHECK(transport.in_flight() == 1);
-  // The cancelled request may take one before the server sees that its client left.
-  server->release();
-  server->release();
+  server->release("two");
   const auto finished = next_finished(transport);
 
   CHECK(finished.turn_id == second_turn);
   CHECK(finished.result);
   CHECK(transport.in_flight() == 0);
   CHECK(first_body.empty());
-  CHECK_FALSE(second_body.empty());
+  CHECK(second_body == "two");
 }
 
 TEST_CASE("a wake that comes before the wait still ends it") {
