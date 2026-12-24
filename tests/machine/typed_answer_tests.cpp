@@ -271,9 +271,8 @@ TEST_CASE("a rejected answer and its correction must fit the exchange budget") {
   const auto corrected = unlimited.on_model_completed(response, at(1ms));
   const auto& messages = expect_action<IssueModelRequest>(corrected).request->messages;
   REQUIRE(messages.size() == 3);
-  const auto needed = message_payload_bytes(messages[1]) +
-                      message_payload_bytes(messages[2]) +
-                      thinking_payload_bytes(response.thinking);
+  const auto needed =
+      message_payload_bytes(messages[1]) + message_payload_bytes(messages[2]);
 
   auto tools = tool_policy();
   tools.max_exchange_bytes = needed;
@@ -285,9 +284,20 @@ TEST_CASE("a rejected answer and its correction must fit the exchange budget") {
   tools.max_exchange_bytes = needed - 1;
   auto machine = make_typed_machine(true, tools);
   begin(machine);
-  const auto rejected = machine.on_model_completed(std::move(response), at(1ms));
+  const auto rejected = machine.on_model_completed(response, at(1ms));
   const auto& error = expect_action<ErrorEvent>(rejected).error;
   CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(error.message ==
         "rejected answer exceeds the remaining Conversation byte limit");
+
+  // Thinking on a rejected answer is still bounded independently by max_exchange_bytes.
+  response.thinking = {{.value = ThinkingText{.thinking = std::string(needed + 1, 't'),
+                                              .signature = "sig"}}};
+  tools.max_exchange_bytes = needed;
+  auto over_thinking = make_typed_machine(true, tools);
+  begin(over_thinking);
+  const auto too_much_thinking =
+      over_thinking.on_model_completed(std::move(response), at(1ms));
+  CHECK(expect_action<ErrorEvent>(too_much_thinking).error.category ==
+        harnesscpp::ErrorCategory::resource_limit);
 }

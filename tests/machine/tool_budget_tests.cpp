@@ -141,7 +141,7 @@ TEST_CASE("final completion must fit the remaining exchange budget") {
   CHECK(error.provider_request_id == "final-request");
 }
 
-TEST_CASE("thinking takes up the exchange budget until the turn commits") {
+TEST_CASE("thinking is bounded separately without taking committed exchange bytes") {
   auto response = tool_response();
   response.thinking = {
       {.value = ThinkingText{.thinking = std::string(30, 't'),
@@ -150,32 +150,37 @@ TEST_CASE("thinking takes up the exchange budget until the turn commits") {
   };
   constexpr std::size_t thinking_bytes = 64;
   const auto call_bytes = content_payload_bytes(response.content.front());
-  const auto result = tool_result("call-1", "{}");
+  const auto result = tool_result("call-1", R"({"ok":true})");
+  const auto result_bytes = content_payload_bytes(result);
   auto tools = tool_policy();
 
-  SECTION("a round must fit with its thinking") {
-    tools.max_exchange_bytes = call_bytes + thinking_bytes - 1;
+  SECTION("thinking exceeding the turn budget is rejected before dispatch") {
+    tools.max_exchange_bytes = thinking_bytes - 1;
     auto machine = make_machine(retry_policy(), tools);
     begin(machine);
-    const auto rejected = machine.on_model_completed(std::move(response), at(0ms));
+    const auto rejected = machine.on_model_completed(response, at(0ms));
     CHECK(expect_action<ErrorEvent>(rejected).error.category ==
           harnesscpp::ErrorCategory::resource_limit);
   }
 
-  SECTION("the reply takes the bytes the thinking leaves") {
-    tools.max_exchange_bytes =
-        call_bytes + thinking_bytes + content_payload_bytes(result);
+  SECTION(
+      "large thinking near the limit leaves committed budget for results and reply") {
+    constexpr std::size_t reply_bytes = 32;
+    tools.max_exchange_bytes = call_bytes + result_bytes + reply_bytes;
+    REQUIRE(thinking_bytes <= tools.max_exchange_bytes);
+    REQUIRE(call_bytes + thinking_bytes + result_bytes > tools.max_exchange_bytes);
+
     for (const std::size_t excess : {0, 1}) {
       CAPTURE(excess);
       auto machine = make_machine(retry_policy(), tools);
       begin(machine);
       const auto published = machine.on_model_completed(response, at(0ms));
       CHECK(only_tool_call(published).remaining_exchange_bytes ==
-            content_payload_bytes(result));
+            result_bytes + reply_bytes);
       static_cast<void>(
           expect_action<IssueModelRequest>(machine.on_tool_result(result, at(1ms))));
       const auto finished = machine.on_model_completed(
-          final_response(std::string(thinking_bytes + excess, 'a')), at(2ms));
+          final_response(std::string(reply_bytes + excess, 'a')), at(2ms));
       if (excess == 0) {
         CHECK(expect_action<CompletionEvent>(finished).transcript.size() == 4);
       } else {
@@ -183,6 +188,28 @@ TEST_CASE("thinking takes up the exchange budget until the turn commits") {
               harnesscpp::ErrorCategory::resource_limit);
       }
     }
+  }
+
+  SECTION("large thinking does not block soft-stop completion at the round limit") {
+    const auto dropped = tool_call("call-2", "again");
+    tools.max_rounds = 1;
+    tools.limit_policy = harnesscpp::ToolRoundLimitPolicy::complete;
+    tools.max_exchange_bytes =
+        call_bytes + result_bytes + content_payload_bytes(dropped) + 11;
+    REQUIRE(thinking_bytes <= tools.max_exchange_bytes);
+    REQUIRE(call_bytes + thinking_bytes + result_bytes > tools.max_exchange_bytes);
+
+    auto machine = make_machine(retry_policy(), tools);
+    begin(machine);
+    static_cast<void>(only_tool_call(machine.on_model_completed(response, at(0ms))));
+    static_cast<void>(
+        expect_action<IssueModelRequest>(machine.on_tool_result(result, at(1ms))));
+    const auto stopped = machine.on_model_completed(
+        tool_response({TextBlock{.text = "wrapping up"}, dropped}), at(2ms));
+    const auto& commit = expect_action<CompletionEvent>(stopped);
+    CHECK(commit.finish_reason == harnesscpp::FinishReason::tool_round_limit);
+    CHECK(commit.unexecuted_tool_calls.size() == 1);
+    CHECK(commit.transcript.size() == 4);
   }
 }
 

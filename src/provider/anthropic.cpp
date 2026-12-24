@@ -129,23 +129,18 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
       });
 }
 
-[[nodiscard]] AnthropicBlock encode_thinking(const ThinkingBlock& block) {
+// Anthropic rejects a thinking block without a signature; compatible servers may omit
+// it.
+[[nodiscard]] std::optional<AnthropicBlock>
+encode_thinking(const ThinkingBlock& block) {
   if (const auto* text = std::get_if<ThinkingText>(&block.value)) {
+    if (text->signature.empty()) {
+      return std::nullopt;
+    }
     return AnthropicThinking{.thinking = text->thinking, .signature = text->signature};
   }
   return AnthropicRedactedThinking{.data =
                                        std::get<RedactedThinking>(block.value).data};
-}
-
-// The thinking of one of the turn's own messages. A committed message has none.
-[[nodiscard]] std::span<const ThinkingBlock> thinking_of(const ModelRequest& request,
-                                                         const Message& message) {
-  for (const auto& held : request.thinking) {
-    if (&request.messages[held.message] == &message) {
-      return held.blocks;
-    }
-  }
-  return {};
 }
 
 // The Messages API takes one message per role turn, so consecutive same-role
@@ -162,7 +157,9 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
   const auto append_thinking = [&](const std::size_t position) {
     for (; !thinking.empty() && thinking.front().position == position;
          thinking = thinking.subspan(1)) {
-      content.push_back(encode_thinking(thinking.front()));
+      if (auto wire = encode_thinking(thinking.front())) {
+        content.push_back(std::move(*wire));
+      }
     }
   };
   for (std::size_t index = 0; index < message.content.size(); ++index) {
@@ -196,14 +193,30 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
   OwnedText owned{};
   std::vector<AnthropicMessage> messages{};
   messages.reserve(request.message_count());
-  if (auto status = for_each_request_message(request,
-                                             [&](const Message& message) {
-                                               return append_message(
-                                                   messages, owned, message,
-                                                   thinking_of(request, message));
-                                             });
-      !status) {
-    return std::unexpected(std::move(status.error()));
+  if (request.history) {
+    for (const auto& message : *request.history) {
+      if (auto status = append_message(messages, owned, message, {}); !status) {
+        return std::unexpected(std::move(status.error()));
+      }
+    }
+  }
+  std::size_t thinking_cursor = 0;
+  for (std::size_t index = 0; index < request.messages.size(); ++index) {
+    std::span<const ThinkingBlock> thinking{};
+    while (thinking_cursor < request.thinking.size() &&
+           request.thinking[thinking_cursor].message < index) {
+      ++thinking_cursor;
+    }
+    if (thinking_cursor < request.thinking.size() &&
+        request.thinking[thinking_cursor].message == index) {
+      thinking = request.thinking[thinking_cursor].blocks;
+      ++thinking_cursor;
+    }
+    if (auto status =
+            append_message(messages, owned, request.messages[index], thinking);
+        !status) {
+      return std::unexpected(std::move(status.error()));
+    }
   }
 
   return encode_tools<AnthropicTool>(request, append_tool)
@@ -407,9 +420,9 @@ decode_anthropic_finish(const std::optional<std::string_view> reason) {
   }
   usage = {
       .input_tokens = uncached + read + written,
+      .output_tokens = reported.output_tokens.value_or(usage.output_tokens),
       .cached_input_tokens = read,
       .cache_write_input_tokens = written,
-      .output_tokens = reported.output_tokens.value_or(usage.output_tokens),
   };
   return {};
 }
@@ -604,11 +617,10 @@ void apply_refusal_details(AnthropicStopDetails& details, ModelRefusal& refusal)
       [&delta](ThinkingText* block) { block->thinking.append(delta.thinking); });
 }
 
-// A signature arrives whole.
-[[nodiscard]] Status apply_delta(AnthropicSignatureDelta& delta, ContentBlock*,
+[[nodiscard]] Status apply_delta(const AnthropicSignatureDelta& delta, ContentBlock*,
                                  EventContext& context) {
   return active_thinking(context).transform(
-      [&delta](ThinkingText* block) { block->signature = std::move(delta.signature); });
+      [&delta](ThinkingText* block) { block->signature.append(delta.signature); });
 }
 
 [[nodiscard]] Status handle(AnthropicContentBlockDelta& event, EventContext& context) {

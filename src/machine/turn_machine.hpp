@@ -177,6 +177,8 @@ private:
   [[nodiscard]] bool spend_round() noexcept;
   [[nodiscard]] bool add_usage(const Usage& usage) noexcept;
   [[nodiscard]] bool reserve_exchange_bytes(std::size_t bytes) noexcept;
+  [[nodiscard]] bool reserve_thinking_bytes(std::size_t bytes) noexcept;
+  void release_held_thinking();
   [[nodiscard]] Error correlate(Error error) const;
 
   TurnId turn_id_{};
@@ -198,6 +200,9 @@ private:
   std::uint32_t tool_call_count_{};
   std::uint32_t answer_attempt_count_{};
   std::size_t exchange_payload_bytes_{};
+  // Intra-turn reasoning bytes held only until the turn completes; bounded
+  // independently so temporary reasoning never takes committed Conversation bytes.
+  std::size_t held_thinking_bytes_{};
   Usage usage_{};
   // Every call ID published this turn, so no ID is answered twice.
   std::vector<std::string> dispatched_tool_ids_{};

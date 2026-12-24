@@ -147,10 +147,9 @@ TEST_CASE("Claude is asked for the answer's schema beside the tools") {
   CHECK(answered.completion.structured->text == canonical_answer);
   CHECK(answered.completion.answer_attempt_count == 1);
   CHECK(answered.completion.tool_call_count == 1);
-  CHECK(
-      body(fixture, 0).to_json().text ==
-      canonical(
-          R"({"model":"test-model","max_tokens":256,"stream":true,"cache_control":{"type":"ephemeral"},
+  CHECK(body(fixture, 0).to_json().text ==
+        canonical(
+            R"({"model":"test-model","max_tokens":256,"stream":true,
               "messages":[{"role":"user","content":[{"type":"text","text":"Is the moon made of cheese?"}]}],
               "tools":[{"name":"lookup","description":"Look a topic up","input_schema":
                 {"type":"object","properties":{"topic":{"type":"string","default":""}},"required":[],"additionalProperties":false}}],

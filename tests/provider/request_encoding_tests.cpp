@@ -138,12 +138,16 @@ TEST_CASE("request encoders omit the options a request leaves unset") {
       .tools = std::make_shared<const std::vector<ToolDefinition>>(),
       .sampling = SamplingConfig{.max_tokens = 16},
   };
-  auto uncached = anthropic_config();
-  uncached.prompt_caching = false;
   CHECK(
-      canonical(encoded_body(uncached, request)) ==
+      canonical(encoded_body(anthropic_config(), request)) ==
       canonical(
           R"({"max_tokens":16,"messages":[{"content":[{"text":"","type":"text"}],"role":"user"}],"model":"claude-test","stream":true})"));
+  auto cached = anthropic_config();
+  cached.prompt_caching = true;
+  CHECK(
+      canonical(encoded_body(cached, request)) ==
+      canonical(
+          R"({"cache_control":{"type":"ephemeral"},"max_tokens":16,"messages":[{"content":[{"text":"","type":"text"}],"role":"user"}],"model":"claude-test","stream":true})"));
   CHECK(
       canonical(encoded_body(openai_config(), request)) ==
       canonical(
@@ -425,4 +429,45 @@ TEST_CASE("the deepest tool arguments the turn accepts fit an Anthropic body") {
   const auto config = anthropic_config();
   const auto adapter = make_provider_adapter(config.dialect);
   CHECK(adapter->make_request(config, request));
+}
+
+TEST_CASE("Anthropic encoder omits unsigned thinking blocks and maps held thinking by "
+          "message index") {
+  auto request = text_request("go");
+  request.history = std::make_shared<const std::vector<Message>>(std::vector<Message>{
+      Message{.role = Role::user, .content = {TextBlock{.text = "earlier"}}},
+      Message{.role = Role::assistant, .content = {TextBlock{.text = "done"}}},
+  });
+  request.messages.push_back(Message{
+      .role = Role::assistant,
+      .content = {TextBlock{.text = "reply"}},
+  });
+  request.thinking = {
+      MessageThinking{
+          .message = 1,
+          .blocks =
+              {
+                  {.position = 0,
+                   .value = ThinkingText{.thinking = "unsigned", .signature = ""}},
+                  {.position = 0,
+                   .value = ThinkingText{.thinking = "signed", .signature = "sig-1"}},
+                  {.position = 1, .value = RedactedThinking{.data = "cmVk"}},
+              },
+      },
+      // An out-of-range message index must never be dereferenced.
+      MessageThinking{
+          .message = 99,
+          .blocks = {{.position = 0,
+                      .value =
+                          ThinkingText{.thinking = "stale", .signature = "sig-x"}}},
+      },
+  };
+
+  const auto body = json_view(encoded_body(anthropic_config(), request));
+  const auto content = body.at_pointer("/messages/3/content");
+  REQUIRE(content);
+  CHECK(content->to_json().text ==
+        R"([{"signature":"sig-1","thinking":"signed","type":"thinking"},)"
+        R"({"text":"reply","type":"text"},)"
+        R"({"data":"cmVk","type":"redacted_thinking"}])");
 }

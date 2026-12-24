@@ -142,13 +142,12 @@ token_limit_message(const ModelResponse& response, const bool typed,
 // Dropping it here keeps the committed history encodable by construction. Each thinking
 // block keeps its place among the blocks that remain.
 void drop_empty_text_blocks(ModelResponse& response) {
-  std::vector<ContentBlock> kept;
-  kept.reserve(response.content.size());
+  std::size_t out = 0;
   auto thinking = response.thinking.begin();
   const auto place_thinking = [&](const std::size_t position) {
     for (; thinking != response.thinking.end() && thinking->position == position;
          ++thinking) {
-      thinking->position = kept.size();
+      thinking->position = out;
     }
   };
   for (std::size_t index = 0; index < response.content.size(); ++index) {
@@ -156,11 +155,14 @@ void drop_empty_text_blocks(ModelResponse& response) {
     auto& block = response.content[index];
     const auto* text = std::get_if<TextBlock>(&block);
     if (text == nullptr || !text->text.empty()) {
-      kept.push_back(std::move(block));
+      if (out != index) {
+        response.content[out] = std::move(block);
+      }
+      ++out;
     }
   }
   place_thinking(response.content.size());
-  response.content = std::move(kept);
+  response.content.resize(out);
 }
 
 // Claude refuses a thinking block when something before it changed, and `{}` has
@@ -459,6 +461,7 @@ TurnMachine::on_answer_verdict(std::optional<std::string> rejection,
   if (rejection) {
     return reject_answer(std::move(response), *rejection, observed_at);
   }
+  release_held_thinking();
   auto& messages = mutable_request().messages;
   for (const auto index : rejected_answers_ | std::views::reverse) {
     const auto rejected = messages.begin() + static_cast<std::ptrdiff_t>(index);
@@ -490,6 +493,7 @@ std::optional<MachineAction> TurnMachine::cancel() {
   }
   phase_ = MachinePhase::terminal;
   state_data_.emplace<std::monostate>();
+  held_thinking_bytes_ = 0;
   request_.reset();
   return WorkerEvent{CancelledEvent{.turn_id = turn_id_}};
 }
@@ -567,10 +571,11 @@ MachineAction TurnMachine::reject_answer(ModelResponse response,
       .role = Role::user,
       .content = {TextBlock{.text = correction(reason, answer_format_->schema)}},
   };
-  if (!reserve_exchange_bytes(saturating_payload_add(
-          thinking_payload_bytes(response.thinking),
-          saturating_payload_add(message_payload_bytes(answer),
-                                 message_payload_bytes(request))))) {
+  const auto exchange_bytes = saturating_payload_add(message_payload_bytes(answer),
+                                                     message_payload_bytes(request));
+  const auto thinking_bytes = thinking_payload_bytes(response.thinking);
+  if (!reserve_thinking_bytes(thinking_bytes) ||
+      !reserve_exchange_bytes(exchange_bytes)) {
     return fail_response(
         ErrorCategory::resource_limit,
         "rejected answer exceeds the remaining Conversation byte limit",
@@ -600,9 +605,10 @@ TurnMachine::begin_tool_round(ModelResponse response,
       .role = Role::assistant,
       .content = std::move(response.content),
   };
-  if (!reserve_exchange_bytes(
-          saturating_payload_add(message_payload_bytes(assistant),
-                                 thinking_payload_bytes(response.thinking)))) {
+  const auto assistant_bytes = message_payload_bytes(assistant);
+  const auto thinking_bytes = thinking_payload_bytes(response.thinking);
+  if (!reserve_thinking_bytes(thinking_bytes) ||
+      !reserve_exchange_bytes(assistant_bytes)) {
     return fail_response(ErrorCategory::resource_limit,
                          "tool response exceeds the remaining Conversation byte limit",
                          std::move(response.provider_request_id));
@@ -642,6 +648,7 @@ TurnMachine::begin_tool_round(ModelResponse response,
 // Nothing here dispatches, so no handler runs and host state stays in step with
 // the committed history.
 MachineAction TurnMachine::complete_at_round_limit(ModelResponse response) {
+  release_held_thinking();
   std::vector<ToolCallBlock> unexecuted;
   std::vector<ContentBlock> text;
   std::size_t dropped_bytes = 0;
@@ -671,15 +678,11 @@ MachineAction TurnMachine::complete_at_round_limit(ModelResponse response) {
 MachineAction TurnMachine::complete_turn(ModelResponse response,
                                          std::vector<ToolCallBlock> unexecuted,
                                          std::optional<schemacpp::Json> answer) {
+  release_held_thinking();
   Message assistant{
       .role = Role::assistant,
       .content = std::move(response.content),
   };
-  // The commit takes only the messages. The thinking they came with is never sent
-  // again, so its bytes make room for the reply.
-  for (const auto& held : request_->thinking) {
-    exchange_payload_bytes_ -= thinking_payload_bytes(held.blocks);
-  }
   if (!reserve_exchange_bytes(message_payload_bytes(assistant))) {
     return fail_response(ErrorCategory::resource_limit,
                          "completion exceeds the remaining Conversation byte limit",
@@ -714,6 +717,7 @@ MachineAction TurnMachine::complete_turn(ModelResponse response,
 MachineAction TurnMachine::finish_error(Error error) {
   phase_ = MachinePhase::terminal;
   state_data_.emplace<std::monostate>();
+  held_thinking_bytes_ = 0;
   request_.reset();
   return WorkerEvent{ErrorEvent{.turn_id = turn_id_, .error = std::move(error)}};
 }
@@ -772,10 +776,15 @@ bool TurnMachine::spend_round() noexcept {
 }
 
 bool TurnMachine::add_usage(const Usage& usage) noexcept {
-  return add_tokens(usage_.input_tokens, usage.input_tokens) &&
-         add_tokens(usage_.cached_input_tokens, usage.cached_input_tokens) &&
-         add_tokens(usage_.cache_write_input_tokens, usage.cache_write_input_tokens) &&
-         add_tokens(usage_.output_tokens, usage.output_tokens);
+  Usage next = usage_;
+  if (!add_tokens(next.input_tokens, usage.input_tokens) ||
+      !add_tokens(next.output_tokens, usage.output_tokens) ||
+      !add_tokens(next.cached_input_tokens, usage.cached_input_tokens) ||
+      !add_tokens(next.cache_write_input_tokens, usage.cache_write_input_tokens)) {
+    return false;
+  }
+  usage_ = next;
+  return true;
 }
 
 bool TurnMachine::reserve_exchange_bytes(const std::size_t bytes) noexcept {
@@ -785,6 +794,22 @@ bool TurnMachine::reserve_exchange_bytes(const std::size_t bytes) noexcept {
   }
   exchange_payload_bytes_ += bytes;
   return true;
+}
+
+bool TurnMachine::reserve_thinking_bytes(const std::size_t bytes) noexcept {
+  if (held_thinking_bytes_ > tool_policy_.max_exchange_bytes ||
+      bytes > tool_policy_.max_exchange_bytes - held_thinking_bytes_) {
+    return false;
+  }
+  held_thinking_bytes_ += bytes;
+  return true;
+}
+
+void TurnMachine::release_held_thinking() {
+  held_thinking_bytes_ = 0;
+  if (request_ && !request_->thinking.empty()) {
+    mutable_request().thinking.clear();
+  }
 }
 
 Error TurnMachine::correlate(Error error) const {

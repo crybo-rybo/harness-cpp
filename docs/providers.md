@@ -35,16 +35,18 @@ harnesscpp::Config anthropic(std::string key, std::string model) {
 
 ### Prompt caching
 
-Every tool round and every turn sends the whole conversation again. harness-cpp asks
-Claude to cache it, so the next request reads what it repeats at a tenth of the input
-price or less. What a request adds is written to the cache for five minutes, at 1.25
-times the input price.
+Every tool round and every turn sends the whole conversation again. Set
+`Config::prompt_caching` to `true` to ask Claude to cache it, so the next request reads
+what it repeats at a tenth of the input price or less. What a request adds is written to
+the cache for five minutes, at 1.25 times the input price.
 
-Set `Config::prompt_caching` to `false` if your prompts are rarely followed up within
-five minutes, because you then pay for writes that nothing reads. Do the same for an
-Anthropic-compatible endpoint that rejects a top-level `cache_control`.
+Leave `Config::prompt_caching` at `false` (the default) if your prompts are rarely
+followed up within five minutes, because you would otherwise pay for writes that nothing
+reads, or when using an Anthropic-compatible endpoint that rejects a top-level
+`cache_control`. `Harness::create()` rejects `prompt_caching = true` with
+`ProviderDialect::openai_compatible`, whose servers cache on their own.
 
-- Claude does not cache a prompt below a minimum size, which is 512 to 4096 tokens
+- Claude does not cache a prompt below a minimum size, which is 1024 to 4096 tokens
   depending on the model. That is no error and costs nothing extra.
 - After a change to the system prompt, a tool or the answer type, the next request
   writes the conversation again. A plain turn after a typed one is such a change.
@@ -64,7 +66,9 @@ reasoning is dropped. It is never shown to your application or saved with the
 conversation, and the next turn starts without it. That turn therefore writes the
 previous one to the cache again, from its first reasoning on.
 
-While the turn runs, the reasoning counts toward `ResourceLimits::max_conversation_bytes`.
+While the turn runs, the reasoning is bounded separately up to the remaining
+`ResourceLimits::max_conversation_bytes` budget, so it does not consume committed space
+reserved for tool results or the final reply.
 
 ## OpenAI-compatible Chat Completions
 
@@ -92,7 +96,7 @@ The library adds the authorization header. Keep credentials out of source code.
 | Typed answers with tools | Both in every request | One extra request |
 | `sampling.max_tokens` | `max_tokens` | `max_completion_tokens` at `api.openai.com` and `*.openai.azure.com`, `max_tokens` elsewhere |
 | `max_tool_calls_per_turn` | `tool_choice` of type `none` | `tool_choice` set to `none` |
-| Prompt caching | On by default, see [above](#prompt-caching) | Up to the server |
+| Prompt caching | Opt-in (`Config::prompt_caching = true`), see [above](#prompt-caching) | Up to the server |
 | `Usage::cached_input_tokens` | `cache_read_input_tokens` | `prompt_tokens_details.cached_tokens`, or zero without it |
 
 1. Try `send_and_wait()` with an empty registry to check streaming text.

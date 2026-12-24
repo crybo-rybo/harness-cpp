@@ -326,19 +326,23 @@ TEST_CASE("Anthropic stream validates thinking blocks and shows the host none") 
   }
 
   // Thinking produces no event, no response block, and no semantic output, so
-  // a retry stays possible.
+  // a retry stays possible. Multiple signature_delta frames concatenate.
   auto thinking = started_state(*adapter, thinking_start);
   for (
       const auto body : {
           R"({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}})",
-          R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}})",
+          R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-"}})",
+          R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"part2"}})",
+          R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":""}})",
       }) {
     const auto skipped = decode(*adapter, "content_block_delta", body, thinking);
     REQUIRE(skipped);
     CHECK(skipped->empty());
   }
   CHECK(thinking.response.content.empty());
-  CHECK(thinking.response.thinking.size() == 1);
+  REQUIRE(thinking.response.thinking.size() == 1);
+  CHECK(std::get<ThinkingText>(thinking.response.thinking.front().value).signature ==
+        "sig-part2");
   CHECK_FALSE(thinking.semantic_output_consumed);
 
   constexpr std::array invalid_on_thinking{

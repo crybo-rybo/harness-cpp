@@ -52,10 +52,11 @@ harnesscpp::Config config{
 };
 ```
 
-`Config` also holds sampling, retries, timeouts, size limits, a proxy, a CA
-bundle, and extra headers, all documented in
-[config.hpp](../include/harnesscpp/config.hpp). `sampling.max_tokens` defaults to 4096.
-A slow local model can need a longer `timeouts.idle`.
+`Config` also holds sampling, opt-in Anthropic prompt caching
+(`prompt_caching = true`), retries, timeouts, size limits, a proxy, a CA bundle, and
+extra headers, all documented in [config.hpp](../include/harnesscpp/config.hpp).
+`sampling.max_tokens` defaults to 4096. A slow local model can need a longer
+`timeouts.idle`.
 
 `Harness::validate(config)` checks a configuration without starting anything.
 
