@@ -171,7 +171,8 @@ TEST_CASE("cancelling before the server answers never commits the response") {
 
   for (std::size_t round = 1; round <= 20; ++round) {
     CAPTURE(round);
-    const auto tag = "round-" + std::to_string(round);
+    // Bracket the tag so an unconsumed release for round-1 cannot match round-10.
+    const auto tag = "[round-" + std::to_string(round) + "]";
     auto response = held_answer();
     response.match = tag;
     server.enqueue(std::move(response));
