@@ -50,13 +50,13 @@ enum class FinishReason : std::uint8_t {
 struct Usage {
   /// Tokens consumed by provider input, including the two cache counts below.
   std::uint64_t input_tokens{};
+  /// Tokens emitted by provider output.
+  std::uint64_t output_tokens{};
   /// Input tokens the provider read from its prompt cache, which cost less.
   std::uint64_t cached_input_tokens{};
   /// Input tokens Claude wrote to its prompt cache, which cost more. Always zero for
   /// the OpenAI-compatible dialect. See Config::prompt_caching.
   std::uint64_t cache_write_input_tokens{};
-  /// Tokens emitted by provider output.
-  std::uint64_t output_tokens{};
 };
 
 /// Informational view of a tool invocation accepted by the agentic loop.

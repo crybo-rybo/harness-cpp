@@ -112,6 +112,7 @@ TEST_CASE("Claude's requests extend each other and carry its reasoning until the
           R"({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}})");
 
   auto config = test_config();
+  config.prompt_caching = true;
   config.sampling.max_tokens = 256;
   config.retry.max_attempts = 2;
   config.max_tool_calls_per_turn = 2;
@@ -219,7 +220,78 @@ TEST_CASE("reasoning after a call whose arguments were replaced is left out") {
 
   const auto requests = fixture.server.requests();
   REQUIRE(requests.size() == 2);
+  CHECK_FALSE(requests[0].body.contains("cache_control"));
   CHECK(requests[1].body.contains(R"("signature":"before")"));
   CHECK_FALSE(requests[1].body.contains(R"("signature":"after")"));
   CHECK(requests[1].body.contains(R"("id":"toolu_2")"));
+}
+
+TEST_CASE("large temporary thinking near max_conversation_bytes does not roll back "
+          "tool execution or completion") {
+  const std::string long_thinking(140, 't');
+  const auto tool_turn =
+      message_start(R"({"input_tokens":5})") +
+      block(
+          0, open_thinking,
+          {std::format(R"({{"type":"thinking_delta","thinking":"{}"}})", long_thinking),
+           R"({"type":"signature_delta","signature":"c2lnLTE="})"}) +
+      block(1, R"({"type":"tool_use","id":"toolu_1","name":"lookup","input":{}})",
+            {R"({"type":"input_json_delta","partial_json":"{\"topic\":\"moon\"}"})"}) +
+      message_end("tool_use");
+  const auto second_call =
+      message_start(R"({"input_tokens":5})") +
+      block(0, open_text, {R"({"type":"text_delta","text":"Almost."})"}) +
+      block(1, R"({"type":"tool_use","id":"toolu_2","name":"lookup","input":{}})",
+            {R"({"type":"input_json_delta","partial_json":"{\"topic\":\"mars\"}"})"}) +
+      message_end("tool_use");
+
+  // User prompt (3) + call (28) + result (32) + final/dropped (~40) fits 180 bytes,
+  // while call + thinking (148) + result would exceed 180 bytes if thinking stole
+  // committed Conversation budget.
+  SECTION("normal completion after tool execution") {
+    auto config = test_config();
+    config.limits.max_conversation_bytes = 180;
+    auto fixture = make_harness_fixture(
+        std::move(config),
+        {scripted_response(tool_turn),
+         scripted_response(anthropic_text_stream("Completed safely."))});
+    int calls = 0;
+    REQUIRE(fixture.harness.tools().add_dynamic(
+        {.name = "lookup", .input_schema = {.text = R"({"type":"object"})"}},
+        [&calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+          ++calls;
+          return schemacpp::Json{.text = R"({"status":"side-effect-ok"})"};
+        }));
+
+    const auto done =
+        unwrap(fixture.harness.send_and_wait(fixture.conversation, "Go."));
+    CHECK(calls == 1);
+    CHECK(done.text == "Completed safely.");
+    CHECK(fixture.conversation.message_count() == 4);
+  }
+
+  SECTION("round-limit completion after tool execution") {
+    auto config = test_config();
+    config.limits.max_conversation_bytes = 180;
+    config.max_tool_rounds = 1;
+    config.tool_round_limit = harnesscpp::ToolRoundLimitPolicy::complete;
+    auto fixture =
+        make_harness_fixture(std::move(config), {scripted_response(tool_turn),
+                                                 scripted_response(second_call)});
+    int calls = 0;
+    REQUIRE(fixture.harness.tools().add_dynamic(
+        {.name = "lookup", .input_schema = {.text = R"({"type":"object"})"}},
+        [&calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+          ++calls;
+          return schemacpp::Json{.text = R"({"status":"side-effect-ok"})"};
+        }));
+
+    const auto done =
+        unwrap(fixture.harness.send_and_wait(fixture.conversation, "Go."));
+    CHECK(calls == 1);
+    CHECK(done.finish_reason == harnesscpp::FinishReason::tool_round_limit);
+    CHECK(done.text == "Almost.");
+    CHECK(done.unexecuted_tool_calls.size() == 1);
+    CHECK(fixture.conversation.message_count() == 4);
+  }
 }

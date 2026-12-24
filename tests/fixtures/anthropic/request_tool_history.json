@@ -1,7 +1,4 @@
 {
-  "cache_control": {
-    "type": "ephemeral"
-  },
   "max_tokens": 64,
   "messages": [
     {

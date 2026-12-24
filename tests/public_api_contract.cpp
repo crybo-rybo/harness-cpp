@@ -49,7 +49,14 @@ static_assert(default_config.sampling.max_tokens == 4096);
 static_assert(!default_config.sampling.seed.has_value());
 static_assert(default_config.reasoning_mode ==
               harnesscpp::ReasoningMode::provider_default);
-static_assert(default_config.prompt_caching);
+static_assert(!default_config.prompt_caching);
+// New usage counters append after input_tokens and output_tokens so positional
+// Usage{in, out} keeps its meaning.
+static_assert([] {
+  constexpr harnesscpp::Usage usage{10, 20};
+  return usage.input_tokens == 10 && usage.output_tokens == 20 &&
+         usage.cached_input_tokens == 0 && usage.cache_write_input_tokens == 0;
+}());
 static_assert(default_config.retry.max_attempts == 3);
 static_assert(default_config.retry.initial_backoff == std::chrono::milliseconds{250});
 static_assert(default_config.retry.max_backoff == std::chrono::seconds{10});
