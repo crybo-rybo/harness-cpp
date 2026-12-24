@@ -217,23 +217,24 @@ struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] AnthropicUsage {
 
 enum class AnthropicMessageType : std::uint8_t { message };
 
-struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]]
-    AnthropicResponseMessage {
-  AnthropicMessageType type;
-  std::vector<AnthropicContent> content;
-  std::optional<std::string> stop_reason;
-  AnthropicUsage usage{};
-  // A diagnostic, read best-effort: one of the wrong kind reads as absent.
-  [[= schemacpp::default_on_error]] std::optional<std::string> request_id;
-};
-
-// Why a response was refused. The API documents both members as optional and the
-// object as informational, so it is read best-effort.
+// Why a response was refused or stopped. The API documents both members as optional
+// and the object as informational, so it is read best-effort.
 struct[[
   = schemacpp::ignore_unknown, = schemacpp::skip_null, = schemacpp::default_on_error
 ]] AnthropicStopDetails {
   std::optional<std::string> category;
   std::optional<std::string> explanation;
+};
+
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]]
+    AnthropicResponseMessage {
+  AnthropicMessageType type;
+  std::vector<AnthropicContent> content;
+  std::optional<std::string> stop_reason;
+  [[= schemacpp::default_on_error]] std::optional<AnthropicStopDetails> stop_details;
+  AnthropicUsage usage{};
+  // A diagnostic, read best-effort: one of the wrong kind reads as absent.
+  [[= schemacpp::default_on_error]] std::optional<std::string> request_id;
 };
 
 struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]]
@@ -413,25 +414,35 @@ void push_block(AnthropicContent content, const bool streaming_start,
   context.state.semantic_output_consumed = true;
 }
 
+// `stop_details` may accompany any stop reason; refusal and schema enforcement read it.
+void apply_refusal_details(AnthropicStopDetails& details, ModelRefusal& refusal) {
+  refusal.message = std::move(details.explanation).value_or("");
+  if (const auto category =
+          details.category ? sanitize_error_token(*details.category) : std::nullopt) {
+    refusal.detail = "anthropic:" + *category;
+  }
+}
+
 void apply_stop_reason(const std::optional<std::string>& reason,
+                       std::optional<AnthropicStopDetails>& details,
                        EventContext& context) {
   context.state.response.finish_reason = decode_anthropic_finish(reason);
   context.decode.finish_observed = reason.has_value();
   context.state.response.context_window_exceeded =
       reason == "model_context_window_exceeded";
   if (reason == "refusal") {
-    context.state.response.refusal.emplace();
+    auto& refusal = context.state.response.refusal.emplace();
+    context.state.semantic_output_consumed = true;
+    if (details) {
+      apply_refusal_details(*details, refusal);
+    }
   }
-  context.state.response.schema_enforcement_failed =
-      reason == "schema_enforcement_failed";
-}
-
-// `stop_details` may accompany any stop reason; only a refusal's is read.
-void apply_refusal_details(AnthropicStopDetails& details, ModelRefusal& refusal) {
-  refusal.message = std::move(details.explanation).value_or("");
-  if (const auto category =
-          details.category ? sanitize_error_token(*details.category) : std::nullopt) {
-    refusal.detail = "anthropic:" + *category;
+  if (reason == "schema_enforcement_failed") {
+    context.state.response.schema_enforcement_failed = true;
+    if (details && details->explanation) {
+      context.state.response.schema_enforcement_message =
+          std::move(*details->explanation);
+    }
   }
 }
 
@@ -445,7 +456,7 @@ void apply_refusal_details(AnthropicStopDetails& details, ModelRefusal& refusal)
     context.state.response.provider_request_id = message.request_id.value_or("");
   }
   apply_anthropic_usage(message.usage, context.state.response.usage);
-  apply_stop_reason(message.stop_reason, context);
+  apply_stop_reason(message.stop_reason, message.stop_details, context);
   context.decode.message_started = true;
   for (auto& content : message.content) {
     push_block(std::move(content), false, context);
@@ -564,11 +575,7 @@ void apply_refusal_details(AnthropicStopDetails& details, ModelRefusal& refusal)
     return err(ErrorCategory::protocol,
                "Anthropic message_delta violated the message lifecycle");
   }
-  apply_stop_reason(event.delta.stop_reason, context);
-  if (auto& refusal = context.state.response.refusal;
-      refusal && event.delta.stop_details) {
-    apply_refusal_details(*event.delta.stop_details, *refusal);
-  }
+  apply_stop_reason(event.delta.stop_reason, event.delta.stop_details, context);
   apply_anthropic_usage(event.usage, context.state.response.usage);
   return {};
 }

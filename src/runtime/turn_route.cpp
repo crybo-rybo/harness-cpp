@@ -62,7 +62,7 @@ bool TurnRoute::cancel() noexcept {
   if (terminal_) {
     return false;
   }
-  const auto changed = !cancelled_->exchange(true, std::memory_order_relaxed);
+  const auto changed = !cancelled_->exchange(true, std::memory_order_release);
   if (changed) {
     if (const auto commands = commands_.lock()) {
       commands->push(CancelTurnCommand{.turn_id = turn_id_});

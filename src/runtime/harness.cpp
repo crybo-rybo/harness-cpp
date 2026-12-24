@@ -135,8 +135,11 @@ public:
                                                 "user message must not be empty"));
     }
     auto& settings = conversation->config;
-    if (auto status = detail::validate_conversation(settings, config_.dialect);
-        !status) {
+    if (settings.tools && !detail::ToolRegistryAccess::active(*settings.tools)) {
+      return std::unexpected(detail::make_error(
+          ErrorCategory::invalid_state, "Conversation ToolRegistry is not active"));
+    }
+    if (auto status = detail::validate_conversation(settings, config_); !status) {
       return std::unexpected(std::move(status.error()));
     }
     auto& registry = settings.tools ? *settings.tools : tools_;
@@ -196,7 +199,9 @@ public:
         .tools = std::move(tools.schemas),
         .answer_format = std::move(response->format),
         .model = settings.model.value_or(config_.model),
-        .sampling = settings.sampling.value_or(config_.sampling),
+        .sampling = settings.sampling
+                        ? detail::merge_sampling(config_.sampling, *settings.sampling)
+                        : config_.sampling,
     };
 
     conversation->busy = true;

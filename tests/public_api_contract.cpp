@@ -69,12 +69,18 @@ static_assert([] {
          config.dialect == harnesscpp::ProviderDialect::openai_compatible;
 }());
 
+static_assert(std::is_move_constructible_v<harnesscpp::ConversationConfig>);
+static_assert(std::is_move_assignable_v<harnesscpp::ConversationConfig>);
+static_assert(!std::is_copy_constructible_v<harnesscpp::ConversationConfig>);
+static_assert(!std::is_copy_assignable_v<harnesscpp::ConversationConfig>);
 static_assert(std::is_move_constructible_v<harnesscpp::Conversation>);
 static_assert(!std::is_copy_constructible_v<harnesscpp::Conversation>);
 static_assert(requires(harnesscpp::Conversation& conversation,
                        const harnesscpp::Conversation& unchanged) {
   { conversation.config() } -> std::same_as<harnesscpp::ConversationConfig&>;
   { unchanged.config() } -> std::same_as<const harnesscpp::ConversationConfig&>;
+  { unchanged.turn_count() } noexcept -> std::same_as<std::size_t>;
+  { unchanged.payload_bytes() } noexcept -> std::same_as<std::size_t>;
   { conversation.keep_last_turns(std::size_t{1}) } -> std::same_as<void>;
 });
 // A registry is a standalone value a host builds before any Harness exists, and
@@ -268,10 +274,15 @@ bool errors_describe_themselves_in_one_line() {
       .message = "$.a is required\n$.b is required",
       .provider_request_id = "req_2",
   };
+  const harnesscpp::Error messy{
+      .category = harnesscpp::ErrorCategory::protocol,
+      .message = "line one\r\nline two\x1b[31m\x7f\xC2\x9B caf\xC3\xA9",
+  };
   return describe(full) ==
              "protocol: provider rejected the request (HTTP 404, "
              "openai:not_found_error, request req_1): model \"x\" not found" &&
          describe(partial) == "tool: $.a is required $.b is required (request req_2)" &&
+         describe(messy) == "protocol: line one line two[31m caf\xC3\xA9" &&
          describe(harnesscpp::Error{.category = harnesscpp::ErrorCategory::busy}) ==
              "busy";
 }

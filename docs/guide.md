@@ -420,6 +420,11 @@ auto conversation = harnesscpp::Conversation::create({
 });
 ```
 
+`sampling` inherits field by field from `Config::sampling`: fields set here override
+the Harness, and unset fields keep the Harness's value. Setting only
+`.temperature = 0.8` above keeps `Config::sampling.max_tokens` (and any `top_p` or
+`seed`) on both Anthropic and OpenAI-compatible servers.
+
 These tools take the place of `harness.tools()`, so add a tool that every character
 needs to each registry. Names are unique within one registry only, so each merchant
 can have its own `sell`, bound to its own object. An empty registry,
