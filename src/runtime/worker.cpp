@@ -42,6 +42,14 @@ namespace {
   return event;
 }
 
+constexpr std::size_t shortest_substring_secret = 8;
+
+[[nodiscard]] constexpr bool is_ascii_alnum(const char character) noexcept {
+  return (character >= 'a' && character <= 'z') ||
+         (character >= 'A' && character <= 'Z') ||
+         (character >= '0' && character <= '9');
+}
+
 [[nodiscard]] bool contains_secret(const std::string_view text,
                                    const std::string_view secret) noexcept {
   return !secret.empty() && text.find(secret) != std::string_view::npos;
@@ -61,9 +69,13 @@ namespace {
 
 // U+0000 to U+001F, U+007F, and the C1 range U+0080 to U+009F.
 [[nodiscard]] bool is_control(const std::string_view character) noexcept {
+  if (character.empty()) {
+    return false;
+  }
   const auto lead = static_cast<unsigned char>(character.front());
   return lead < 0x20U || lead == 0x7FU ||
-         (lead == 0xC2U && static_cast<unsigned char>(character[1]) < 0xA0U);
+         (character.size() >= 2 && lead == 0xC2U &&
+          static_cast<unsigned char>(character[1]) < 0xA0U);
 }
 
 // Provider text without invalid UTF-8, without control characters, which a terminal
@@ -71,6 +83,7 @@ namespace {
 // the words around it stay apart.
 [[nodiscard]] std::string clean_text(std::string_view text) {
   std::string clean;
+  clean.reserve(text.size());
   while (!text.empty()) {
     const auto character = first_character(text);
     if (character == "\n" || character == "\r" || character == "\t") {
@@ -80,26 +93,52 @@ namespace {
     }
     text.remove_prefix(std::max<std::size_t>(character.size(), 1));
   }
-  clean.erase(clean.find_last_not_of(' ') + 1);
+  const auto last = clean.find_last_not_of(' ');
+  if (last == std::string::npos) {
+    clean.clear();
+    return clean;
+  }
+  clean.erase(last + 1);
   clean.erase(0, clean.find_first_not_of(' '));
   return clean;
 }
 
-[[nodiscard]] std::string replace_secret(std::string_view text,
+// Replaces occurrences of `secret` in prose. Secrets shorter than 8 bytes only match
+// on non-alphanumeric token boundaries so a local placeholder such as "x" leaves
+// ordinary words intact while short real tokens such as "sk-123" are still redacted.
+[[nodiscard]] std::string replace_secret(const std::string_view text,
                                          const std::string_view secret) {
-  std::string redacted;
-  while (contains_secret(text, secret)) {
-    const auto found = text.find(secret);
-    redacted.append(text.substr(0, found)).append("[redacted]");
-    text.remove_prefix(found + secret.size());
+  if (secret.empty()) {
+    return std::string{text};
   }
-  return redacted.append(text);
+  const bool require_boundaries = secret.size() < shortest_substring_secret;
+  std::string redacted;
+  redacted.reserve(text.size());
+  std::size_t cursor = 0;
+  std::size_t search_from = 0;
+  for (auto found = text.find(secret, search_from); found != std::string_view::npos;
+       found = text.find(secret, search_from)) {
+    const auto after = found + secret.size();
+    const bool blocked_before =
+        require_boundaries && found > 0 && is_ascii_alnum(text[found - 1]);
+    const bool blocked_after =
+        require_boundaries && after < text.size() && is_ascii_alnum(text[after]);
+    if (blocked_before || blocked_after) {
+      search_from = found + 1;
+      continue;
+    }
+    redacted.append(text.substr(cursor, found - cursor)).append("[redacted]");
+    cursor = after;
+    search_from = after;
+  }
+  redacted.append(text.substr(cursor));
+  return redacted;
 }
 
 [[nodiscard]] std::string truncate_text(std::string text, const std::size_t maximum) {
   if (text.size() > maximum) {
     auto end = maximum;
-    while ((static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) {
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) {
       --end;
     }
     text.resize(end);
@@ -121,6 +160,24 @@ void redact_error(Error& error, const std::string_view key) {
   if (contains_secret(error.provider_request_id, key)) {
     error.provider_request_id.clear();
   }
+}
+
+[[nodiscard]] std::optional<Error>
+observed_refusal(ModelResponse& response, const std::string_view fallback_request_id) {
+  if (!response.refusal) {
+    return std::nullopt;
+  }
+  auto request_id = std::move(response.provider_request_id);
+  if (request_id.empty()) {
+    request_id = fallback_request_id;
+  }
+  return Error{
+      .category = ErrorCategory::refused,
+      .message = "the model or its provider refused the request",
+      .provider_detail = std::move(response.refusal->detail),
+      .provider_message = std::move(response.refusal->message),
+      .provider_request_id = std::move(request_id),
+  };
 }
 
 } // namespace
@@ -333,20 +390,33 @@ std::optional<MachineAction> WorkerActor::fail_attempt(ActiveTurn& turn, Error e
 
 Result<ModelResponse> WorkerActor::read_response(ActiveTurn& turn,
                                                  Result<TransportResult> transfer) {
-  if (!transfer) {
-    return std::unexpected(std::move(transfer.error()));
-  }
   auto& attempt = *turn.attempt;
+  auto refusal_or = [&](Error error, const std::string_view fallback_request_id = {}) {
+    if (error.category != ErrorCategory::cancelled) {
+      auto& partial = attempt.completed ? *attempt.completed : attempt.decode.response;
+      const auto request_id = fallback_request_id.empty()
+                                  ? std::string_view{error.provider_request_id}
+                                  : fallback_request_id;
+      if (auto refusal = observed_refusal(partial, request_id)) {
+        return std::unexpected(std::move(*refusal));
+      }
+    }
+    return std::unexpected(std::move(error));
+  };
+  if (!transfer) {
+    return refusal_or(std::move(transfer.error()));
+  }
   attempt.sse_events.clear();
   if (auto status = attempt.parser.finish(attempt.sse_events); !status) {
-    return std::unexpected(std::move(status.error()));
+    return refusal_or(std::move(status.error()), transfer->provider_request_id);
   }
   if (auto status = consume_sse_events(turn); !status) {
-    return std::unexpected(std::move(status.error()));
+    return refusal_or(std::move(status.error()), transfer->provider_request_id);
   }
   if (!attempt.completed) {
-    return std::unexpected(make_error(
-        ErrorCategory::protocol, "provider stream ended without a completion event"));
+    return refusal_or(make_error(ErrorCategory::protocol,
+                                 "provider stream ended without a completion event"),
+                      transfer->provider_request_id);
   }
   auto response = std::move(*attempt.completed);
   if (response.provider_request_id.empty()) {
@@ -418,13 +488,8 @@ Status WorkerActor::consume_provider_events(ActiveTurn& turn) {
 // streamed payload may consume, and bound_terminal_event trims whatever the
 // worker hands it to that reserve.
 void WorkerActor::publish_terminal_event(WorkerEvent event) {
-  // A server reads the key from a header, which drops the spaces around it. A shorter
-  // key is a placeholder for a local server, such as "x", which ordinary words contain.
-  constexpr std::size_t shortest_secret = 8;
-  auto key = clean_text(config_.api_key);
-  if (key.size() < shortest_secret) {
-    key.clear();
-  }
+  // A server reads the key from a header, which drops the spaces around it.
+  const auto key = clean_text(config_.api_key);
   if (auto* failure = std::get_if<ErrorEvent>(&event)) {
     redact_error(failure->error, key);
   } else if (auto* completion = std::get_if<CompletionEvent>(&event);

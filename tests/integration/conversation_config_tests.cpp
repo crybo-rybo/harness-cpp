@@ -84,7 +84,9 @@ private:
 struct SentSettings {
   std::string model{};
   std::string temperature{};
+  std::string top_p{};
   std::string max_tokens{};
+  std::string seed{};
   std::vector<std::string> tools{};
 
   bool operator==(const SentSettings&) const = default;
@@ -99,7 +101,11 @@ struct SentSettings {
   SentSettings settings{
       .model = member(body, "model"),
       .temperature = member(body, "temperature"),
-      .max_tokens = member(body, "max_tokens"),
+      .top_p = member(body, "top_p"),
+      .max_tokens =
+          member(body, dialect == ProviderDialect::anthropic ? "max_tokens"
+                                                             : "max_completion_tokens"),
+      .seed = member(body, "seed"),
   };
   if (const auto tools = body.find("tools")) {
     for (std::size_t index = 0; index < tools->size(); ++index) {
@@ -157,17 +163,97 @@ TEST_CASE("each Conversation sends its own model, sampling and tools") {
 
   const auto sent = fixture.server.requests();
   REQUIRE(sent.size() == 6);
-  const SentSettings annas_settings{R"("anna-model")", "0.25", "7", {R"("trade")"}};
-  const SentSettings brams_settings{R"("harness-model")", "0.5", "100", {R"("trade")"}};
+  const SentSettings annas_settings{
+      .model = R"("anna-model")",
+      .temperature = "0.25",
+      .max_tokens = "7",
+      .tools = {R"("trade")"},
+  };
+  const SentSettings brams_settings{
+      .model = R"("harness-model")",
+      .temperature = "0.5",
+      .max_tokens = "100",
+      .tools = {R"("trade")"},
+  };
   CHECK(settings_in(sent[0], dialect) == annas_settings);
   CHECK(settings_in(sent[1], dialect) == annas_settings);
   CHECK(settings_in(sent[2], dialect) == brams_settings);
-  CHECK(settings_in(sent[4], dialect) ==
-        SentSettings{R"("harness-model")", "0.5", "100", {}});
-  CHECK(settings_in(sent[5], dialect) ==
-        SentSettings{R"("harness-model")", "0.5", "100", {R"("look")"}});
+  CHECK(settings_in(sent[4], dialect) == SentSettings{
+                                             .model = R"("harness-model")",
+                                             .temperature = "0.5",
+                                             .max_tokens = "100",
+                                         });
+  CHECK(settings_in(sent[5], dialect) == SentSettings{
+                                             .model = R"("harness-model")",
+                                             .temperature = "0.5",
+                                             .max_tokens = "100",
+                                             .tools = {R"("look")"},
+                                         });
   CHECK(anna->sold() == std::vector<std::string>{"rope"});
   CHECK(bram->sold() == std::vector<std::string>{"lamp"});
+}
+
+TEST_CASE("ConversationConfig::sampling inherits unset fields from Config::sampling") {
+  SECTION("Anthropic inherits max_tokens when only temperature is overridden") {
+    constexpr auto dialect = ProviderDialect::anthropic;
+    auto fixture =
+        make_harness_fixture(config_for(dialect), {text_reply(dialect, "Warm.")});
+    auto conversation = Conversation::create({
+        .sampling = SamplingConfig{.temperature = 0.8},
+    });
+    REQUIRE(fixture.harness.send_and_wait(conversation, "Hello."));
+    const auto sent = fixture.server.requests();
+    REQUIRE(sent.size() == 1);
+    CHECK(settings_in(sent[0], dialect) == SentSettings{
+                                               .model = R"("harness-model")",
+                                               .temperature = "0.8",
+                                               .max_tokens = "100",
+                                           });
+  }
+
+  SECTION("OpenAI-compatible preserves max_tokens, top_p and seed") {
+    constexpr auto dialect = ProviderDialect::openai_compatible;
+    auto config = config_for(dialect);
+    config.sampling.top_p = 0.9;
+    config.sampling.seed = 42;
+    auto fixture =
+        make_harness_fixture(std::move(config), {text_reply(dialect, "Seeded.")});
+    auto conversation = Conversation::create({
+        .sampling = SamplingConfig{.temperature = 0.8},
+    });
+    REQUIRE(fixture.harness.send_and_wait(conversation, "Hello."));
+    const auto sent = fixture.server.requests();
+    REQUIRE(sent.size() == 1);
+    CHECK(settings_in(sent[0], dialect) == SentSettings{
+                                               .model = R"("harness-model")",
+                                               .temperature = "0.8",
+                                               .top_p = "0.9",
+                                               .max_tokens = "100",
+                                               .seed = "42",
+                                           });
+  }
+
+  SECTION("OpenAI-compatible keeps an unset Harness max_tokens omitted") {
+    constexpr auto dialect = ProviderDialect::openai_compatible;
+    auto config = config_for(dialect);
+    config.sampling.max_tokens.reset();
+    config.sampling.top_p = 0.9;
+    config.sampling.seed = 7;
+    auto fixture = make_harness_fixture(std::move(config),
+                                        {text_reply(dialect, "Default limit.")});
+    auto conversation = Conversation::create({
+        .sampling = SamplingConfig{.temperature = 0.8},
+    });
+    REQUIRE(fixture.harness.send_and_wait(conversation, "Hello."));
+    const auto sent = fixture.server.requests();
+    REQUIRE(sent.size() == 1);
+    CHECK(settings_in(sent[0], dialect) == SentSettings{
+                                               .model = R"("harness-model")",
+                                               .temperature = "0.8",
+                                               .top_p = "0.9",
+                                               .seed = "7",
+                                           });
+  }
 }
 
 TEST_CASE("a Conversation cannot call a tool of the Harness that it does not offer") {
@@ -231,12 +317,20 @@ TEST_CASE("a changed ConversationConfig applies to the next turn only") {
   const auto sent = server.requests();
   REQUIRE(sent.size() == 3);
   // The running turn's second request, made after the change.
-  CHECK(settings_in(sent[1], dialect) ==
-        SentSettings{R"("first-model")", "0.5", "100", {R"("trade")"}});
+  CHECK(settings_in(sent[1], dialect) == SentSettings{
+                                             .model = R"("first-model")",
+                                             .temperature = "0.5",
+                                             .max_tokens = "100",
+                                             .tools = {R"("trade")"},
+                                         });
   CHECK(contains(sent[1].body, "You are awake."));
   CHECK(before->sold() == std::vector<std::string>{"rope"});
-  CHECK(settings_in(sent[2], dialect) ==
-        SentSettings{R"("second-model")", "", "9", {R"("look")"}});
+  CHECK(settings_in(sent[2], dialect) == SentSettings{
+                                             .model = R"("second-model")",
+                                             .temperature = "0.5",
+                                             .max_tokens = "9",
+                                             .tools = {R"("look")"},
+                                         });
   CHECK(contains(sent[2].body, "You are asleep."));
 }
 
@@ -260,11 +354,80 @@ TEST_CASE("send() refuses a ConversationConfig that its Harness cannot use") {
   // Valid for the OpenAI-compatible dialect alone.
   conversation.config().sampling = SamplingConfig{.temperature = 1.5};
   CHECK(contains(refusal(), "Anthropic temperature must be"));
+  conversation.config().sampling = SamplingConfig{.top_p = 0.0};
+  CHECK(contains(refusal(), "top_p must be"));
+  conversation.config().sampling = SamplingConfig{.max_tokens = 0};
+  CHECK(contains(refusal(), "Anthropic max_tokens must be"));
   conversation.config().sampling = SamplingConfig{.seed = 1};
   CHECK(contains(refusal(), "seed requires"));
 
   conversation.config().sampling.reset();
   CHECK(fixture.harness.send_and_wait(conversation, "Hello."));
+}
+
+TEST_CASE("send() refuses a moved-from ToolRegistry in ConversationConfig::tools") {
+  constexpr auto dialect = ProviderDialect::anthropic;
+  auto fixture = make_harness_fixture(config_for(dialect), {});
+  auto conversation = Conversation::create({.tools = ToolRegistry{}});
+  auto moved = std::move(*conversation.config().tools);
+  static_cast<void>(moved);
+
+  const auto turn = fixture.harness.send(conversation, "Hello.");
+  REQUIRE_FALSE(turn);
+  CHECK(turn.error().category == ErrorCategory::invalid_state);
+  CHECK_FALSE(conversation.busy());
+
+  // The rejected send() must not revive the moved-from registry.
+  const auto added = conversation.config().tools->add<^^look>();
+  REQUIRE_FALSE(added);
+  CHECK(added.error().category == ErrorCategory::invalid_state);
+}
+
+TEST_CASE("structured turns do not collide with ConversationConfig::tools or "
+          "Harness::tools() names") {
+  struct Note {
+    std::string text{};
+  };
+  constexpr auto dialect = ProviderDialect::anthropic;
+  const auto note_schema = std::string{schemacpp::input_schema_v<Note>};
+  auto fixture = make_harness_fixture(config_for(dialect),
+                                      {text_reply(dialect, R"({"text":"sold"})"),
+                                       text_reply(dialect, R"({"text":"dusk"})"),
+                                       text_reply(dialect, R"({"text":"done"})")});
+  auto& harness = fixture.harness;
+  REQUIRE(harness.tools().add<^^look>());
+  REQUIRE(harness.tools().add_dynamic(
+      {.name = "answer", .input_schema = {.text = R"({"type":"object"})"}},
+      [](schemacpp::Json input) -> harnesscpp::Result<schemacpp::Json> {
+        return input;
+      }));
+
+  auto conversation =
+      Conversation::create({.tools = tools_of(std::make_shared<Merchant>())});
+  REQUIRE(conversation.config().tools->add_dynamic(
+      {.name = "answer", .input_schema = {.text = R"({"type":"object"})"}},
+      [](schemacpp::Json input) -> harnesscpp::Result<schemacpp::Json> {
+        return input;
+      }));
+
+  // Same name as a tool in ConversationConfig::tools ("trade") succeeds.
+  const auto traded = unwrap(harness.send_and_wait_structured(
+      conversation, "Trade.",
+      harnesscpp::ResponseFormat{.name = "trade", .schema = {.text = note_schema}}));
+  REQUIRE(traded.structured);
+  CHECK(traded.structured->text == R"({"text":"sold"})");
+
+  // Same name as a tool in Harness::tools() ("look") succeeds.
+  const auto looked = unwrap(harness.send_and_wait_structured(
+      conversation, "Look.",
+      harnesscpp::ResponseFormat{.name = "look", .schema = {.text = note_schema}}));
+  REQUIRE(looked.structured);
+  CHECK(looked.structured->text == R"({"text":"dusk"})");
+
+  // Default format name ("answer") succeeds even when a tool is named "answer".
+  const auto asked = unwrap(harness.ask<Note>(conversation, "Report."));
+  CHECK(asked.value.text == "done");
+  CHECK_FALSE(conversation.busy());
 }
 
 TEST_CASE("a trimmed Conversation sends whole turns after a tool round") {

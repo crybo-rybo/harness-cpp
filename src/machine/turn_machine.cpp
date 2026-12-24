@@ -248,16 +248,24 @@ TurnMachine::on_model_completed(ModelResponse response,
           .category = ErrorCategory::protocol,
           .message = "the model's output did not match a tool's strict schema",
           .provider_detail = "anthropic:schema_enforcement_failed",
+          .provider_message = std::move(response.schema_enforcement_message),
           .provider_request_id = std::move(response.provider_request_id),
       }));
     }
     // Nothing the response holds can be sent back.
-    return repeat_request(std::move(response.provider_request_id), observed_at);
+    if (!answer_deferred()) {
+      ++answer_attempt_count_;
+    }
+    return spend_round()
+               ? start_request(observed_at)
+               : fail_without_answer(std::move(response.provider_request_id),
+                                     "anthropic:schema_enforcement_failed",
+                                     std::move(response.schema_enforcement_message));
   }
   drop_empty_text_blocks(response.content);
   // Checked before anything is parsed: a call cut short is rarely valid JSON, and
   // the parse error would hide the cause.
-  if (auto cut = token_limit_message(response, answer_format_ != nullptr,
+  if (auto cut = token_limit_message(response, request_->answer_format != nullptr,
                                      request_->sampling.max_tokens)) {
     return fail_response(ErrorCategory::resource_limit, std::move(*cut),
                          std::move(response.provider_request_id));
@@ -268,8 +276,9 @@ TurnMachine::on_model_completed(ModelResponse response,
     error.provider_request_id = std::move(response.provider_request_id);
     return finish_error(correlate(std::move(error)));
   }
-  // The content decides, not the finish reason: some compatible servers finish a tool
-  // call with `stop`, and a server can report calls it did not send.
+  // Calls present start a tool round even when a compatible server finishes with
+  // `stop` or an unknown reason; a `tool_use` finish without calls is already
+  // rejected by validate_response().
   if (!argument_errors->empty()) {
     if (spend_round()) {
       return begin_tool_round(std::move(response), std::move(*argument_errors));
@@ -282,12 +291,21 @@ TurnMachine::on_model_completed(ModelResponse response,
                            "model exceeded the configured tool-round limit",
                            std::move(response.provider_request_id));
     }
+    // Never hand fabricated `{}` arguments to the host in unexecuted_tool_calls.
+    for (auto& argument_error : *argument_errors) {
+      if (argument_error) {
+        Error error{
+            .category = ErrorCategory::protocol,
+            .message = std::move(argument_error->message),
+            .provider_request_id = std::move(response.provider_request_id),
+            .json_location = argument_error->json_location,
+        };
+        return finish_error(correlate(std::move(error)));
+      }
+    }
     return complete_at_round_limit(std::move(response));
   }
   if (!answer_format_) {
-    if (response.finish_reason == FinishReason::tool_use) {
-      response.finish_reason = FinishReason::completed;
-    }
     return complete_turn(std::move(response));
   }
   if (answer_deferred()) {
@@ -385,12 +403,13 @@ MachineAction TurnMachine::finish_tool_round(AwaitingToolState& awaiting,
   auto& request = mutable_request();
   request.messages.push_back(std::move(awaiting.assistant));
   request.messages.push_back(std::move(results));
-  if (tool_policy_.max_tool_calls && tool_call_count_ >= *tool_policy_.max_tool_calls) {
-    if (answer_deferred()) {
-      offer_answer_format();
-    } else {
-      request.disable_tools = true;
-    }
+  const bool call_limit_reached =
+      tool_policy_.max_tool_calls && tool_call_count_ >= *tool_policy_.max_tool_calls;
+  if (answer_deferred() &&
+      (call_limit_reached || tool_round_count_ >= tool_policy_.max_rounds)) {
+    offer_answer_format();
+  } else if (call_limit_reached) {
+    request.disable_tools = true;
   }
   return start_request(observed_at);
 }
@@ -409,8 +428,12 @@ TurnMachine::on_answer_verdict(std::optional<std::string> rejection,
   auto& messages = mutable_request().messages;
   for (const auto index : rejected_answers_ | std::views::reverse) {
     const auto rejected = messages.begin() + static_cast<std::ptrdiff_t>(index);
+    const auto erased_bytes = saturating_payload_add(
+        message_payload_bytes(*rejected), message_payload_bytes(*(rejected + 1)));
+    exchange_payload_bytes_ -= std::min(exchange_payload_bytes_, erased_bytes);
     messages.erase(rejected, rejected + 2);
   }
+  rejected_answers_.clear();
   response.content = {TextBlock{.text = awaiting->answer.text}};
   response.finish_reason = FinishReason::completed;
   return complete_turn(std::move(response), {}, std::move(awaiting->answer));
@@ -530,11 +553,17 @@ MachineAction TurnMachine::reject_answer(ModelResponse response,
 
 // ToolRoundLimitPolicy::complete does not apply: the caller asked for an answer, and
 // there is none.
-MachineAction TurnMachine::fail_without_answer(std::string provider_request_id) {
-  return fail_response(ErrorCategory::max_tool_rounds,
-                       "model exceeded the configured tool-round limit without a "
-                       "valid answer",
-                       std::move(provider_request_id));
+MachineAction TurnMachine::fail_without_answer(std::string provider_request_id,
+                                               std::string provider_detail,
+                                               std::string provider_message) {
+  return finish_error(correlate(Error{
+      .category = ErrorCategory::max_tool_rounds,
+      .message = "model exceeded the configured tool-round limit without a "
+                 "valid answer",
+      .provider_detail = std::move(provider_detail),
+      .provider_message = std::move(provider_message),
+      .provider_request_id = std::move(provider_request_id),
+  }));
 }
 
 MachineAction
@@ -696,6 +725,27 @@ TurnMachine::validate_response(ModelResponse& response) const {
     });
   }
 
+  if (argument_errors.empty() && response.finish_reason == FinishReason::tool_use) {
+    return std::unexpected(Error{
+        .category = ErrorCategory::protocol,
+        .message = "model finished with tool_use without calling any tools",
+    });
+  }
+  const bool tools_offered = request_->tools && !request_->tools->empty();
+  // A server that ignores `tool_choice: none` after the per-turn call budget is
+  // spent is caught by TurnRoute's call-limit backstop so the turn can recover
+  // (see Config::max_tool_calls_per_turn). Any other request without available
+  // tools rejects tool calls as a protocol error so TurnRoute never runs
+  // handlers that were not offered.
+  const bool call_limit_backstop =
+      tool_policy_.max_tool_calls && tool_call_count_ >= *tool_policy_.max_tool_calls;
+  if (!argument_errors.empty() &&
+      (!tools_offered || (request_->disable_tools && !call_limit_backstop))) {
+    return std::unexpected(Error{
+        .category = ErrorCategory::protocol,
+        .message = "model returned tool calls when no tools were available",
+    });
+  }
   return argument_errors;
 }
 

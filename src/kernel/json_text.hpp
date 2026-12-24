@@ -48,6 +48,10 @@ parse_json_object(std::string_view text, ErrorCategory category,
 [[nodiscard]] Result<schemacpp::Json> compact_schema(std::string_view text,
                                                      std::string_view subject);
 
+// Whether a JSON Schema's root describes a JSON object (type "object", a $ref to
+// one, or an anyOf/oneOf whose branches all do).
+[[nodiscard]] bool schema_describes_object(const schemacpp::JsonView& root);
+
 // `{"error":<message>}`, with the message quoted by schemacpp::escape_json_string.
 [[nodiscard]] schemacpp::Json make_json_error_object(std::string_view message);
 
