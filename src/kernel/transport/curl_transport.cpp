@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -660,12 +661,17 @@ dns_deadline(const TransportTimeouts& timeouts) noexcept {
 }
 
 [[nodiscard]] int
-wait_milliseconds(const std::chrono::steady_clock::time_point deadline) {
+wait_milliseconds(const std::chrono::steady_clock::time_point deadline) noexcept {
+  if (deadline == std::chrono::steady_clock::time_point::max()) {
+    return static_cast<int>(longest_wait.count());
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (deadline <= now) {
+    return 0;
+  }
   // Rounded up, so that a wait never ends just short of the deadline.
-  const auto left = std::chrono::ceil<std::chrono::milliseconds>(
-      deadline - std::chrono::steady_clock::now());
-  return static_cast<int>(
-      std::clamp(left, std::chrono::milliseconds::zero(), longest_wait).count());
+  const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
+  return static_cast<int>(std::min(left, longest_wait).count());
 }
 
 } // namespace
@@ -891,7 +897,7 @@ Status curl_global_status() {
 // lookup, and cancellations across distinct stalled hosts never exceed
 // `max_concurrent` active resolver threads.
 struct DnsResolver final {
-  enum class PollState { pending, ready, failed };
+  enum class PollState : std::uint8_t { pending, ready, failed };
 
   struct PollResult {
     PollState state{PollState::pending};
@@ -1172,6 +1178,9 @@ void CurlTransport::fail_all_transfers(std::vector<FinishedTransfer>& finished) 
 
 Status CurlTransport::start(const TurnId turn_id, TransportRequest request,
                             BodyChunkSink body_sink) {
+  assert(std::ranges::none_of(transfers_, [turn_id](const auto& existing) {
+    return existing->turn_id == turn_id;
+  }));
   if (auto status = transport_policy::validate_request(request, body_sink); !status) {
     return status;
   }
@@ -1232,34 +1241,45 @@ CurlTransport::poll(const std::chrono::steady_clock::time_point deadline) {
   std::vector<FinishedTransfer> finished;
   auto effective_deadline = deadline;
   advance_pending_dns(finished, effective_deadline);
-  int count = 0;
-  if (finished.empty()) {
-    if (curl_multi_poll(multi_, nullptr, 0, wait_milliseconds(effective_deadline),
-                        nullptr) != CURLM_OK) {
+
+  const bool has_multi_transfers = std::ranges::any_of(
+      transfers_, [](const auto& transfer) { return transfer->multi != nullptr; });
+  if (has_multi_transfers) {
+    int count = 0;
+    if (curl_multi_perform(multi_, &count) != CURLM_OK) {
       fail_all_transfers(finished);
       return finished;
     }
-    advance_pending_dns(finished, effective_deadline);
+    while (const auto* message = curl_multi_info_read(multi_, &count)) {
+      const auto ended =
+          std::ranges::find(transfers_, message->easy_handle,
+                            [](const auto& transfer) { return transfer->easy.get(); });
+      if (message->msg != CURLMSG_DONE || ended == transfers_.end()) {
+        continue;
+      }
+      finished.push_back({
+          .turn_id = (*ended)->turn_id,
+          .result = finish_transfer(**ended, message->data.result),
+      });
+      // Last, because libcurl frees the message with the transfer.
+      transfers_.erase(ended);
+    }
   }
-  if (curl_multi_perform(multi_, &count) != CURLM_OK) {
+
+  if (!finished.empty()) {
+    return finished;
+  }
+
+  if (curl_multi_poll(multi_, nullptr, 0, wait_milliseconds(effective_deadline),
+                      nullptr) != CURLM_OK) {
+    if (transfers_.empty()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{10});
+      return {};
+    }
     fail_all_transfers(finished);
     return finished;
   }
-  while (const auto* message = curl_multi_info_read(multi_, &count)) {
-    const auto ended =
-        std::ranges::find(transfers_, message->easy_handle,
-                          [](const auto& transfer) { return transfer->easy.get(); });
-    if (message->msg != CURLMSG_DONE || ended == transfers_.end()) {
-      continue;
-    }
-    finished.push_back({
-        .turn_id = (*ended)->turn_id,
-        .result = finish_transfer(**ended, message->data.result),
-    });
-    // Last, because libcurl frees the message with the transfer.
-    transfers_.erase(ended);
-  }
-  return finished;
+  return {};
 }
 
 void CurlTransport::wake() noexcept {

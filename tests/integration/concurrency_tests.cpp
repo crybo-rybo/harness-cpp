@@ -216,3 +216,26 @@ TEST_CASE("destroying a Harness ends every turn at once") {
   }
   CHECK(server.requests().size() == 3);
 }
+
+TEST_CASE("a retrying turn wakes on schedule while another turn is held") {
+  auto config = test_config();
+  config.retry.max_attempts = 2;
+  config.retry.initial_backoff = 30ms;
+  config.retry.max_backoff = 50ms;
+  config.retry.max_elapsed = 5s;
+  auto fixture = make_harness_fixture(config, {answer_to("held", held),
+                                               {.match = "retrying", .status = 503},
+                                               answer_to("retrying")});
+  Chat held_turn{fixture.harness, "held"};
+  REQUIRE(fixture.server.wait_for_request(1));
+
+  Chat retrying{fixture.harness, "retrying"};
+  REQUIRE(pump_until(fixture.harness, [&retrying] { return retrying.completed(); }));
+  CHECK(retrying.streamed == "answer to retrying");
+  CHECK(retrying.outcome->value().attempt_count == 2);
+  CHECK_FALSE(held_turn.outcome);
+
+  fixture.server.release("held");
+  REQUIRE(pump_until(fixture.harness, [&held_turn] { return held_turn.completed(); }));
+  CHECK(held_turn.streamed == "answer to held");
+}

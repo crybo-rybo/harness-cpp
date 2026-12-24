@@ -199,7 +199,14 @@ void WorkerActor::run(const std::stop_token& stopped) noexcept {
     }
     wake_due_retries();
     start_waiting_requests();
-    for (auto& [turn_id, result] : transport_->poll(next_retry())) {
+    auto finished = transport_->poll(next_retry());
+    if (stopped.stop_requested()) {
+      break;
+    }
+    while (auto command = commands_->try_pop()) {
+      accept_command(std::move(*command));
+    }
+    for (auto& [turn_id, result] : finished) {
       step(turn_id, [this, &result](ActiveTurn& turn) {
         return finish_attempt(turn, std::move(result));
       });
