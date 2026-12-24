@@ -145,7 +145,7 @@ TEST_CASE("request encoders omit the options a request leaves unset") {
   CHECK(
       canonical(encoded_body(openai_config(), request)) ==
       canonical(
-          R"({"max_tokens":16,"messages":[{"content":"","role":"user"}],"model":"chat-model","stream":true,"stream_options":{"include_usage":true}})"));
+          R"({"max_completion_tokens":16,"messages":[{"content":"","role":"user"}],"model":"chat-model","stream":true,"stream_options":{"include_usage":true}})"));
 }
 
 TEST_CASE("request encoders serialize temperature canonically when set and omit it "

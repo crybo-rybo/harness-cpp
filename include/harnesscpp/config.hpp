@@ -64,8 +64,9 @@ struct SamplingConfig {
   /// override inherits Config::sampling.max_tokens unless it sets one; Config::sampling
   /// defaults max_tokens to 4096. The Anthropic Messages API requires this field, so
   /// the Anthropic dialect rejects an unset effective value. It is optional for the
-  /// OpenAI-compatible dialect: when unset the field is omitted from the request and
-  /// the server default applies. Zero is rejected by both dialects.
+  /// OpenAI-compatible dialect, which sends it as `max_completion_tokens` when set and
+  /// omits it when unset so the server default applies. Zero is rejected by both
+  /// dialects.
   std::optional<std::uint32_t> max_tokens{};
   /// Optional sampling seed, for repeatable experiments against one server.
   ///

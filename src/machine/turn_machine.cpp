@@ -270,8 +270,9 @@ TurnMachine::on_model_completed(ModelResponse response,
     error.provider_request_id = std::move(response.provider_request_id);
     return finish_error(correlate(std::move(error)));
   }
-  // The content decides, not the finish reason: some compatible servers finish a tool
-  // call with `stop`, and a server can report calls it did not send.
+  // Calls present start a tool round even when a compatible server finishes with
+  // `stop` or an unknown reason; a `tool_use` finish without calls is already
+  // rejected by validate_response().
   if (!argument_errors->empty()) {
     if (spend_round()) {
       return begin_tool_round(std::move(response), std::move(*argument_errors));
@@ -284,12 +285,21 @@ TurnMachine::on_model_completed(ModelResponse response,
                            "model exceeded the configured tool-round limit",
                            std::move(response.provider_request_id));
     }
+    // Never hand fabricated `{}` arguments to the host in unexecuted_tool_calls.
+    for (auto& argument_error : *argument_errors) {
+      if (argument_error) {
+        Error error{
+            .category = ErrorCategory::protocol,
+            .message = std::move(argument_error->message),
+            .provider_request_id = std::move(response.provider_request_id),
+            .json_location = argument_error->json_location,
+        };
+        return finish_error(correlate(std::move(error)));
+      }
+    }
     return complete_at_round_limit(std::move(response));
   }
   if (!answer_format_) {
-    if (response.finish_reason == FinishReason::tool_use) {
-      response.finish_reason = FinishReason::completed;
-    }
     return complete_turn(std::move(response));
   }
   if (answer_deferred()) {
@@ -709,6 +719,12 @@ TurnMachine::validate_response(ModelResponse& response) const {
     });
   }
 
+  if (argument_errors.empty() && response.finish_reason == FinishReason::tool_use) {
+    return std::unexpected(Error{
+        .category = ErrorCategory::protocol,
+        .message = "model finished with tool_use without calling any tools",
+    });
+  }
   const bool tools_offered = request_->tools && !request_->tools->empty();
   // A server that ignores `tool_choice: none` after the per-turn call budget is
   // spent is caught by TurnRoute's call-limit backstop so the turn can recover
