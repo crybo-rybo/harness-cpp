@@ -45,6 +45,8 @@ inline constexpr TurnId turn_id{42};
                   .content = {TextBlock{.text = "Hello"}},
               },
           },
+      .tools = std::make_shared<const std::vector<ToolDefinition>>(
+          std::vector{ToolDefinition{.name = "lookup"}}),
   };
 }
 
@@ -54,8 +56,6 @@ inline constexpr std::string_view answer_schema = R"({"type":"object"})";
 // says about carrying both in one request.
 [[nodiscard]] inline ModelRequest typed_request(const bool beside_tools) {
   auto typed = request();
-  typed.tools = std::make_shared<const std::vector<ToolDefinition>>(
-      std::vector{ToolDefinition{.name = "lookup"}});
   typed.answer_format = std::make_shared<const AnswerFormat>(AnswerFormat{
       .name = "answer",
       .schema = schemacpp::Json{.text = std::string{answer_schema}},

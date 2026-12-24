@@ -18,6 +18,10 @@
 namespace harnesscpp::detail {
 namespace {
 
+// Leave room for the Anthropic request envelope (body -> output_config -> format ->
+// schema).
+constexpr std::size_t max_reduced_schema_depth = schemacpp::max_json_depth - 4;
+
 // A schema node is a JsonView at the root and behind a `$ref`, and a JsonRef below.
 // The two share their members, so the functions that walk a schema take either.
 template <typename Node>
@@ -27,15 +31,6 @@ template <typename Node>
                   std::ranges::any_of(type->elements(), [name](const auto& element) {
                     return element.string() == name;
                   }));
-}
-
-template <typename Node>
-[[nodiscard]] bool requires_member(const Node& schema, const std::string_view name) {
-  const auto required = schema.find("required");
-  return required &&
-         std::ranges::any_of(required->elements(), [name](const auto& element) {
-           return element.string() == name;
-         });
 }
 
 // An object's members in the order of its text. JsonView sorts them by name, but every
@@ -48,6 +43,27 @@ template <typename Node> [[nodiscard]] auto members_as_written(const Node& objec
   std::ranges::sort(members, std::ranges::less{},
                     [](const auto& member) { return member.second.source().data(); });
   return members;
+}
+
+// Unescapes one RFC 6901 JSON Pointer reference token (~1 -> /, ~0 -> ~).
+// Returns nullopt if the token contains a malformed '~' escape.
+[[nodiscard]] std::optional<std::string>
+unescape_pointer_token(const std::string_view token) {
+  std::string decoded;
+  decoded.reserve(token.size());
+  for (std::size_t index = 0; index < token.size(); ++index) {
+    if (token[index] != '~') {
+      decoded.push_back(token[index]);
+      continue;
+    }
+    if (index + 1 >= token.size() ||
+        (token[index + 1] != '0' && token[index + 1] != '1')) {
+      return std::nullopt;
+    }
+    decoded.push_back(token[index + 1] == '1' ? '/' : '~');
+    ++index;
+  }
+  return decoded;
 }
 
 struct ObjectText {
@@ -114,7 +130,10 @@ public:
   explicit ClaudeSchema(const schemacpp::JsonView& root) : root_(root) {}
 
   [[nodiscard]] Result<schemacpp::Json> reduce() {
-    auto reduced = node(root_, "$");
+    if (!schema_describes_object(root_)) {
+      return refuse("$", "must describe a JSON object");
+    }
+    auto reduced = node(root_, "$", 1);
     if (!reduced) {
       return std::unexpected(std::move(reduced.error()));
     }
@@ -123,14 +142,23 @@ public:
       ObjectText definitions;
       for (const auto& [reference, definition] : definitions_) {
         if (reference.starts_with(prefix)) {
-          definitions.add(reference.substr(prefix.size()), definition);
+          const auto decoded = unescape_pointer_token(reference.substr(prefix.size()));
+          if (!decoded) {
+            return refuse("$", "has an invalid $ref JSON Pointer escape");
+          }
+          definitions.add(*decoded, definition);
         }
       }
       if (!definitions.members.empty()) {
         reduced->add(group, definitions.text());
       }
     }
-    return schemacpp::Json{.text = reduced->text()};
+    auto text = reduced->text();
+    const auto parsed = schemacpp::JsonView::parse(text);
+    if (!parsed || parsed->depth() > max_reduced_schema_depth) {
+      return refuse("$", "nests arrays and objects too deeply");
+    }
+    return schemacpp::Json{.text = std::move(text)};
   }
 
 private:
@@ -163,10 +191,33 @@ private:
   }
 
   template <typename Node>
-  [[nodiscard]] Result<ObjectText> node(const Node& schema, const std::string& path) {
+  [[nodiscard]] Result<ObjectText> node(const Node& schema, const std::string& path,
+                                        const std::size_t depth) {
+    if (depth > max_reduced_schema_depth) {
+      return refuse(path, "nests arrays and objects too deeply");
+    }
+    const auto reference = schema.find("$ref");
+    if (reference) {
+      constexpr auto conflicting = std::to_array<std::string_view>({
+          "additionalProperties",
+          "anyOf",
+          "const",
+          "enum",
+          "items",
+          "oneOf",
+          "prefixItems",
+          "properties",
+          "required",
+          "type",
+      });
+      for (const auto [keyword, value] : schema.members()) {
+        if (std::ranges::contains(conflicting, keyword)) {
+          return refuse(path, "combines $ref with conflicting schema keywords");
+        }
+      }
+    }
     const std::string_view choice = schema.find("anyOf") ? "anyOf" : "oneOf";
     const auto choices = schema.find(choice);
-    const auto reference = schema.find("$ref");
     const auto tuple = schema.find("prefixItems");
     // Keywords that say nothing about a value, and those built below.
     const auto handled = [&](const std::string_view keyword) {
@@ -190,16 +241,17 @@ private:
       if (handled(keyword)) {
         continue;
       }
-      if (accepted(keyword, value) && (!choices || keyword == "title")) {
+      if (accepted(keyword, value) &&
+          ((!choices && !reference) || keyword == "title")) {
         reduced.add(keyword, value.to_json().text);
         typed = typed || keyword == "type" || keyword == "enum" || keyword == "const";
       } else {
         sentences.append(sentence(keyword, value));
       }
     }
-    auto built = choices     ? add_choices(reduced, "anyOf", *choices, path)
-                 : reference ? add_reference(reduced, *reference, path)
-                             : add_children(reduced, schema, path);
+    auto built = reference ? add_reference(reduced, *reference, path)
+                 : choices ? add_choices(reduced, "anyOf", *choices, path, depth)
+                           : add_children(reduced, schema, path, depth);
     if (!built) {
       return std::unexpected(std::move(built.error()));
     }
@@ -213,14 +265,26 @@ private:
 
   template <typename Node>
   [[nodiscard]] Status add_choices(ObjectText& reduced, const std::string_view key,
-                                   const Node& choices, const std::string& path) {
+                                   const Node& choices, const std::string& path,
+                                   const std::size_t depth,
+                                   const std::optional<Node>& trailing = std::nullopt) {
+    if (!choices.is_array() || choices.empty()) {
+      return refuse(path, "must list at least one schema in an array");
+    }
     std::string list;
     for (const auto choice : choices.elements()) {
-      auto value = node(choice, path);
+      auto value = node(choice, path, depth + 2);
       if (!value) {
         return std::unexpected(std::move(value.error()));
       }
       list.append(list.empty() ? "[" : ",").append(value->text());
+    }
+    if (trailing) {
+      auto value = node(*trailing, path, depth + 2);
+      if (!value) {
+        return std::unexpected(std::move(value.error()));
+      }
+      list.append(",").append(value->text());
     }
     reduced.add(key, list.append("]"));
     return {};
@@ -232,13 +296,26 @@ private:
   [[nodiscard]] Status add_reference(ObjectText& reduced, const Node& reference,
                                      const std::string& path) {
     const std::string target{reference.string().value_or("")};
+    if (target == "#") {
+      return refuse(path, "contains itself, and Claude's structured outputs do not "
+                          "accept a recursive schema; use a flat array whose items "
+                          "name their parent");
+    }
     const auto name = target.rfind('/');
-    const auto group = target.substr(0, name);
-    if (target != "#" && group != "#/$defs" && group != "#/definitions") {
+    const auto group =
+        name == std::string::npos ? std::string{} : target.substr(0, name);
+    if (group != "#/$defs" && group != "#/definitions") {
       return refuse(path, "has a $ref to something other than one of its definitions");
     }
+    const auto token = std::string_view{target}.substr(name + 1);
+    if (token.empty()) {
+      return refuse(path, "has a $ref with an empty definition name");
+    }
+    if (!unescape_pointer_token(token)) {
+      return refuse(path, "has an invalid $ref JSON Pointer escape");
+    }
     const auto [definition, added] = definitions_.try_emplace(target);
-    if (target == "#" || (!added && definition->second.empty())) {
+    if (!added && definition->second.empty()) {
       return refuse(path, "contains itself, and Claude's structured outputs do not "
                           "accept a recursive schema; use a flat array whose items "
                           "name their parent");
@@ -248,7 +325,8 @@ private:
       if (!schema) {
         return refuse(path, "has a $ref to a definition that does not exist");
       }
-      auto value = node(*schema, path);
+      // Definitions sit at root -> $defs -> <name>, three containers deep.
+      auto value = node(*schema, path, 3);
       if (!value) {
         return std::unexpected(std::move(value.error()));
       }
@@ -260,25 +338,28 @@ private:
 
   template <typename Node>
   [[nodiscard]] Status add_children(ObjectText& reduced, const Node& schema,
-                                    const std::string& path) {
+                                    const std::string& path, const std::size_t depth) {
     if (has_type(schema, "object") || schema.find("properties")) {
-      if (auto added = add_properties(reduced, schema, path); !added) {
+      if (auto added = add_properties(reduced, schema, path, depth); !added) {
         return added;
       }
     }
     if (has_type(schema, "array")) {
-      return add_items(reduced, schema, path);
+      return add_items(reduced, schema, path, depth);
     }
     return {};
   }
 
-  // Claude writes properties in schema order and cannot go back to an optional one it
-  // passed, so the required ones come first. Within each group the author's order
-  // holds, such as a reason before the verdict it leads to.
+  // Preserves author-declared property order, such as a reason before the verdict it
+  // leads to.
   template <typename Node>
   [[nodiscard]] Status add_properties(ObjectText& reduced, const Node& schema,
-                                      const std::string& path) {
+                                      const std::string& path,
+                                      const std::size_t depth) {
     const auto properties = schema.find("properties");
+    if (properties && !properties->is_object()) {
+      return refuse(path, "has a properties value that is not an object");
+    }
     const auto additional = schema.find("additionalProperties");
     if (additional ? additional->boolean() != false
                    : !properties || properties->empty()) {
@@ -292,18 +373,12 @@ private:
       return {};
     }
     ObjectText members;
-    const auto written = members_as_written(*properties);
-    for (const auto required : {true, false}) {
-      for (const auto& [name, property] : written) {
-        if (requires_member(schema, name) != required) {
-          continue;
-        }
-        auto value = node(property, std::format("{}.{}", path, name));
-        if (!value) {
-          return std::unexpected(std::move(value.error()));
-        }
-        members.add(name, value->text());
+    for (const auto& [name, property] : members_as_written(*properties)) {
+      auto value = node(property, std::format("{}.{}", path, name), depth + 2);
+      if (!value) {
+        return std::unexpected(std::move(value.error()));
       }
+      members.add(name, value->text());
     }
     reduced.add("properties", members.text());
     reduced.add("additionalProperties", "false");
@@ -311,23 +386,31 @@ private:
   }
 
   // The API has one schema for all items, so an item of a tuple may take the schema of
-  // any position. The sentence for `prefixItems` tells the model which goes where.
+  // any position (plus any non-false trailing `items` schema). The description sentence
+  // for `prefixItems` tells the model which goes where.
   template <typename Node>
   [[nodiscard]] Status add_items(ObjectText& reduced, const Node& schema,
-                                 const std::string& path) {
+                                 const std::string& path, const std::size_t depth) {
     const auto item = path + "[*]";
     if (const auto positions = schema.find("prefixItems")) {
+      const auto extra_items = schema.find("items");
+      const auto trailing =
+          extra_items && extra_items->boolean() != false ? extra_items : std::nullopt;
       ObjectText items;
-      auto added = add_choices(items, "anyOf", *positions, item);
+      if (auto added =
+              add_choices(items, "anyOf", *positions, item, depth + 1, trailing);
+          !added) {
+        return added;
+      }
       reduced.add("items", items.text());
-      return added;
+      return {};
     }
     const auto items = schema.find("items");
     if (!items) {
       return refuse(item, "has no schema, and Claude's structured outputs cannot "
                           "express a value of any type; give it one");
     }
-    auto value = node(*items, item);
+    auto value = node(*items, item, depth + 1);
     if (!value) {
       return std::unexpected(std::move(value.error()));
     }
@@ -340,7 +423,7 @@ private:
                               std::string sentences) {
     const auto original = schema.find("description");
     std::string description{original ? original->string().value_or("") : ""};
-    if (description.empty()) {
+    if (description.empty() && !sentences.empty()) {
       sentences.erase(0, 1);
     } else if (!sentences.empty() &&
                !std::string_view{".!?"}.contains(description.back())) {
@@ -357,57 +440,6 @@ private:
   std::map<std::string, std::string> definitions_{};
 };
 
-// Follows "Supported schemas" of OpenAI's structured outputs documentation.
-template <typename Node> [[nodiscard]] bool strict_node(const Node& schema) {
-  constexpr auto plain = std::to_array<std::string_view>(
-      {"additionalProperties", "const", "description", "enum", "exclusiveMaximum",
-       "exclusiveMinimum", "maxItems", "maxLength", "maximum", "minItems", "minLength",
-       "minimum", "multipleOf", "pattern", "required", "type"});
-  constexpr auto formats =
-      std::to_array<std::string_view>({"date", "date-time", "duration", "email",
-                                       "hostname", "ipv4", "ipv6", "time", "uuid"});
-  if (schema.find("$ref")) {
-    // The API refuses a keyword beside a reference.
-    return schema.size() == 1;
-  }
-  if (!schema.find("type") && !schema.find("anyOf") && !schema.find("enum") &&
-      !schema.find("const")) {
-    return false;
-  }
-  if (has_type(schema, "array") && !schema.find("items")) {
-    return false;
-  }
-  if (has_type(schema, "object")) {
-    const auto properties = schema.find("properties");
-    const auto additional = schema.find("additionalProperties");
-    if (!additional || additional->boolean() != false ||
-        (properties &&
-         !std::ranges::all_of(properties->members(), [&schema](const auto& member) {
-           return requires_member(schema, member.first);
-         }))) {
-      return false;
-    }
-  }
-  return std::ranges::all_of(schema.members(), [&](const auto& member) {
-    const auto& [keyword, value] = member;
-    if (keyword == "properties" || keyword == "$defs") {
-      return std::ranges::all_of(
-          value.members(), [](const auto& child) { return strict_node(child.second); });
-    }
-    if (keyword == "anyOf") {
-      return std::ranges::all_of(value.elements(),
-                                 [](const auto& child) { return strict_node(child); });
-    }
-    if (keyword == "items") {
-      return strict_node(value);
-    }
-    if (keyword == "format") {
-      return std::ranges::contains(formats, value.string().value_or(""));
-    }
-    return std::ranges::contains(plain, keyword);
-  });
-}
-
 } // namespace
 
 Result<schemacpp::Json> claude_answer_schema(const schemacpp::Json& schema) {
@@ -415,12 +447,6 @@ Result<schemacpp::Json> claude_answer_schema(const schemacpp::Json& schema) {
                            "response format schema must be a valid JSON object")
       .and_then(
           [](const schemacpp::JsonView& view) { return ClaudeSchema{view}.reduce(); });
-}
-
-bool openai_accepts_strict(const schemacpp::Json& schema) {
-  const auto view = schemacpp::JsonView::parse(schema);
-  return view && has_type(*view, "object") && !view->find("anyOf") &&
-         strict_node(*view);
 }
 
 } // namespace harnesscpp::detail

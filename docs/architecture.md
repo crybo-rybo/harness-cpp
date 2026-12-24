@@ -39,8 +39,6 @@ sequenceDiagram
   With `ask<T>()` or `send<T>()`, it also sends the answer's schema as the
   provider's response format. The application thread validates the answer inside
   `update()`. An invalid one goes back to the model for correction, consuming a round.
-  An OpenAI-compatible server gets the format in one extra request after the tool
-  rounds.
 - [Conversation](../include/harnesscpp/conversation.hpp) commits the whole
   exchange before the completion callback. Failure or cancellation leaves the
   previous history intact. Any external changes a tool made still stand.

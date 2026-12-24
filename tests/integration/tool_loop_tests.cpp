@@ -24,7 +24,7 @@ const std::string two_tool_stream = anthropic_tool_stream({
 });
 
 const std::string final_stream =
-    anthropic_text_stream("all done", "msg_final", "end_turn", {}, 7, 5);
+    anthropic_text_stream("all done", "msg_final", {}, 7, 5);
 
 [[nodiscard]] harnesscpp::ToolDefinition ordinal_tool_definition(std::string name) {
   return {
@@ -650,9 +650,8 @@ TEST_CASE("follow-up requests disable tools on the wire once max_tool_calls_per_
                         : openai_tool_stream({block}, msg_id);
   };
   const auto text_stream =
-      is_anthropic
-          ? anthropic_text_stream("all done", "msg_final", "end_turn", {}, 7, 5)
-          : openai_text_stream("all done", "chatcmpl-final");
+      is_anthropic ? anthropic_text_stream("all done", "msg_final", {}, 7, 5)
+                   : openai_text_stream("all done", "chatcmpl-final");
 
   auto fixture = make_harness_fixture(
       std::move(config),
