@@ -243,7 +243,7 @@ TurnRoute::produce(const ToolCallEvent& event, std::optional<Error>& handler_err
   if (refusal) {
     return refusal;
   }
-  if (event.argument_error) {
+  if (event.argument_error && find_tool(*tools_, event.call.name) != nullptr) {
     handler_error = event.argument_error;
     return error_result(event.call, event.argument_error->model_message,
                         max_tool_result_bytes_);

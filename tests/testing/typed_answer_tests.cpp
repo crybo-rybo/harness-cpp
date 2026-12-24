@@ -105,15 +105,6 @@ void add_lookup(HarnessFixture& fixture) {
   return std::string{*found->string()};
 }
 
-// What an OpenAI-compatible server's request adds to its last message, because the
-// server itself may not show the model the schema.
-[[nodiscard]] std::string shown_schema() {
-  return "\n\nReply with only a JSON object, without any other text or a code fence. "
-         "It "
-         "must match this JSON Schema:\n" +
-         std::string{schemacpp::input_schema_v<Verdict>};
-}
-
 // A typed turn commits its question and its answer as plain text, so any later
 // request is valid whatever tools it offers.
 void check_committed_answer(const harnesscpp::Conversation& conversation) {
@@ -182,10 +173,8 @@ TEST_CASE("an OpenAI-compatible server without tools is asked for the answer at 
   CHECK(
       body(fixture, 0).to_json().text ==
       canonical(
-          R"({"model":"test-model","max_tokens":256,"stream":true,"stream_options":{"include_usage":true},
-              "messages":[{"role":"user","content":)" +
-          schemacpp::escape_json_string(std::string{question} + shown_schema()) +
-          R"(}],
+          R"({"model":"test-model","max_completion_tokens":256,"stream":true,"stream_options":{"include_usage":true},
+              "messages":[{"role":"user","content":"Is the moon made of cheese?"}],
               "response_format":{"type":"json_schema","json_schema":{"name":"verdict","description":"The final verdict","schema":
                 {"type":"object","additionalProperties":false,"required":["supported","reason","confidence"],"properties":{
                   "supported":{"type":"boolean","description":"Is the claim true?"},

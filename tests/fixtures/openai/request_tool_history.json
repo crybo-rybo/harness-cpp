@@ -1,5 +1,5 @@
 {
-  "max_tokens": 64,
+  "max_completion_tokens": 64,
   "messages": [
     {
       "content": "Be concise",

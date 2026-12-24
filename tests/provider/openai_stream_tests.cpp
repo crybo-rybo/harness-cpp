@@ -320,6 +320,52 @@ TEST_CASE("OpenAI stream rejects malformed required chunk shapes") {
   }
 }
 
+TEST_CASE("OpenAI empty-choice chunks allow empty Azure metadata but validate "
+          "non-empty fields") {
+  const auto adapter = openai_adapter();
+
+  SECTION("Azure opening filter chunk with empty id and object is accepted") {
+    ProviderDecodeState state{};
+    apply(*adapter, state,
+          R"({"id":"","object":"","choices":[],"prompt_filter_results":[]})");
+    apply(*adapter, state,
+          chunk(R"({"index":0,"delta":{"content":"ok"},"finish_reason":"stop"})",
+                "chatcmpl-azure"));
+    apply(
+        *adapter, state,
+        R"({"id":"chatcmpl-azure","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}})");
+    const auto completed = event(*adapter, state, "[DONE]");
+    REQUIRE(completed);
+    const auto& response = std::get<ProviderCompleted>(completed->front()).response;
+    CHECK(response.usage.input_tokens == 3);
+    CHECK(response.usage.output_tokens == 1);
+  }
+
+  SECTION("trailing empty-choice usage chunk with mismatched id fails") {
+    ProviderDecodeState state{};
+    apply(*adapter, state,
+          chunk(R"({"index":0,"delta":{},"finish_reason":"stop"})", "first"));
+    require_protocol(event(
+        *adapter, state,
+        R"({"id":"second","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}})"));
+  }
+
+  SECTION("empty-choice chunk with wrong object fails") {
+    ProviderDecodeState state{};
+    require_protocol(
+        event(*adapter, state, R"({"id":"","object":"future","choices":[]})"));
+  }
+
+  SECTION("opening empty-choice chunk with an id pins chunk_id") {
+    ProviderDecodeState state{};
+    apply(*adapter, state,
+          R"({"id":"first","object":"chat.completion.chunk","choices":[]})");
+    require_protocol(
+        event(*adapter, state,
+              chunk(R"({"index":0,"delta":{},"finish_reason":"stop"})", "second")));
+  }
+}
+
 TEST_CASE("OpenAI stream maps errors and isolates dialect state") {
   const auto adapter = openai_adapter();
   ProviderDecodeState state{};
