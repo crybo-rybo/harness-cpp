@@ -772,10 +772,15 @@ TEST_CASE("schemacpp::supplier fills parameters from ToolCallContext and forward
   CHECK(refused.error().message == "refused call in round 2");
 }
 
-TEST_CASE("a pre-bound tool gets a canonical schema and keeps its handler's errors") {
+TEST_CASE("a pre-bound tool compacts its schema and keeps its handler's errors") {
   harnesscpp::ToolRegistry registry;
-  auto inspect = make_bound_tool(
-      "inspect", R"({"type":"object","properties":{"n":{"type":"integer"}}})");
+  auto inspect = make_bound_tool("inspect", R"({
+  "type" : "object",
+  "properties" : {
+    "n" : { "type" : "integer" },
+    "a" : {}
+  }
+})");
   inspect.description = "Double a non-negative integer argument";
   inspect.invoke =
       [](const schemacpp::JsonView& args) -> schemacpp::Result<schemacpp::Json> {
@@ -789,7 +794,7 @@ TEST_CASE("a pre-bound tool gets a canonical schema and keeps its handler's erro
   };
   REQUIRE(registry.add(std::move(inspect)));
   CHECK(schema_of(registry, "inspect") ==
-        R"({"type":"object","properties":{"n":{"type":"integer"}}})");
+        R"({"type":"object","properties":{"n":{"type":"integer"},"a":{}}})");
   check_call(registry, "inspect", R"({"n":7})", "14");
   const auto bad_inspect = call(registry, "inspect", R"({"n":"oops"})");
   REQUIRE_FALSE(bad_inspect);
