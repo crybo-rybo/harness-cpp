@@ -871,7 +871,11 @@ TEST_CASE("repeated cancellations against a stalled host share one DNS lookup") 
   REQUIRE(completed);
   CHECK(completed->status_code == 200);
   CHECK(body == R"({"text":"resolved"})");
-  CHECK(lookup.started_count() == 2);
+  // The follow-up request can legitimately coalesce with lookup #1 before its worker
+  // thread erases the host from in_flight_, or start lookup #2 right after.
+  CHECK(lookup.started_count() >= 1);
+  CHECK(lookup.started_count() <= 2);
+  CHECK(lookup.peak_active_count() == 1);
   CHECK(only_request(server).target == "/v1/messages");
 }
 
