@@ -43,7 +43,7 @@ struct ModelRequest {
   bool disable_tools{false};
   // The Conversation's own as of send time, or the Harness's where it sets none.
   std::string model{};
-  SamplingConfig sampling{};
+  SamplingConfig sampling{.max_tokens = 1024};
 
   [[nodiscard]] std::size_t message_count() const noexcept {
     return (history ? history->size() : 0U) + messages.size();
