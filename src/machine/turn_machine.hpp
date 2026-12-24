@@ -143,7 +143,9 @@ private:
   [[nodiscard]] MachineAction reject_answer(ModelResponse response,
                                             std::string_view reason,
                                             MachineTimePoint observed_at);
-  [[nodiscard]] MachineAction fail_without_answer(std::string provider_request_id);
+  [[nodiscard]] MachineAction fail_without_answer(std::string provider_request_id,
+                                                  std::string provider_detail = {},
+                                                  std::string provider_message = {});
   // Commits the response as the round's assistant message and publishes one
   // dispatch per tool call it carries, with that call's argument error.
   [[nodiscard]] MachineAction

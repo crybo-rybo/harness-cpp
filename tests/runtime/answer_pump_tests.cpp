@@ -103,6 +103,21 @@ TEST_CASE("only the validator's model_message is the reason the model is given")
   CHECK(pop_rejection(fixture) == expected);
 }
 
+TEST_CASE("an oversized answer validator message is capped on a UTF-8 boundary") {
+  PumpFixture fixture;
+  // "aaa" (3 bytes) + "é" (2 bytes, 0xC3 0xA9) + "bbb": capping at 4 bytes cuts
+  // before the multi-byte sequence so the message stays valid UTF-8.
+  const auto route = fixture.add(404, {.max_tool_result_bytes = 4,
+                                       .validate_answer = rejecting("aaa\xC3\xA9"
+                                                                    "bbb")});
+  static_cast<void>(fixture.push_and_update(answer_event(route->id())));
+
+  const auto rejection = pop_rejection(fixture);
+  REQUIRE(rejection);
+  CHECK(*rejection == "aaa");
+  CHECK(schemacpp::is_valid_utf8(*rejection));
+}
+
 // Whether the cancel comes from the validator or before it, no verdict follows the
 // cancel command.
 TEST_CASE("a cancelled turn posts no verdict on its answer") {

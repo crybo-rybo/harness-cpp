@@ -2,7 +2,6 @@
 #include "core/provider.hpp"
 #include "kernel/error.hpp"
 #include "kernel/json_text.hpp"
-#include "provider/answer_schema.hpp"
 #include "provider/shared.hpp"
 
 #include <algorithm>
@@ -316,6 +315,14 @@ void show_schema(OpenAiMessage& last, const AnswerFormat& format, OwnedText& own
     return std::unexpected(std::move(status.error()));
   }
 
+  if (request.answer_format) {
+    if (auto status =
+            embedded_object_root(request.answer_format->wire_schema.text,
+                                 "OpenAI answer schema must be a JSON object");
+        !status) {
+      return std::unexpected(std::move(status.error()));
+    }
+  }
   const auto is_openai = openai_service(config.base_url);
   if (request.answer_format && !is_openai) {
     show_schema(messages.back(), *request.answer_format, owned);
@@ -581,6 +588,7 @@ struct Decoder {
   }
 
   [[nodiscard]] ModelRefusal& refusal() {
+    state.semantic_output_consumed = true;
     auto& refusal = state.response.refusal;
     return refusal ? *refusal : refusal.emplace();
   }
@@ -599,7 +607,11 @@ struct Decoder {
       return text;
     }
     if (choice.delta.refusal && !choice.delta.refusal->empty()) {
-      refusal().message.append(*choice.delta.refusal);
+      auto& message = refusal().message;
+      if (message.size() < transport_policy::maximum_error_body_bytes) {
+        message.append(std::string_view{*choice.delta.refusal}.substr(
+            0, transport_policy::maximum_error_body_bytes - message.size()));
+      }
     }
     if (choice.delta.tool_calls) {
       for (const auto& fragment : *choice.delta.tool_calls) {
@@ -644,16 +656,13 @@ struct Decoder {
 
 class OpenAiAdapter final : public ProviderAdapter {
 public:
-  // Ollama, for one, stops calling tools when a request carries both a response format
-  // and tools, and invents the answer instead. A server gives no sign of which way it
-  // behaves, so no request of this dialect carries both.
   [[nodiscard]] Result<AnswerFormat> answer_format(const schemacpp::Json& schema,
                                                    const bool strict) const override {
     return AnswerFormat{
         .schema = schema,
         .wire_schema = schema,
-        .strict = strict || openai_accepts_strict(schema),
-        .beside_tools = false,
+        .strict = strict,
+        .beside_tools = true,
     };
   }
 

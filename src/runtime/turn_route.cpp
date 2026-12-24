@@ -32,6 +32,19 @@ template <typename> inline constexpr bool unhandled_worker_event = false;
 constexpr std::string_view call_limit_message =
     "tool call limit for this turn reached; respond without calling tools";
 
+constexpr std::string_view validation_failed_message = "the answer failed validation";
+
+void cap_utf8(std::string& text, const std::size_t limit) noexcept {
+  if (text.size() <= limit) {
+    return;
+  }
+  auto end = limit;
+  while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) {
+    --end;
+  }
+  text.resize(end);
+}
+
 // An admission hook that throws is treated exactly like a handler that throws:
 // the call is refused with the same fixed text, and the exception text stays on
 // the host side of the boundary.
@@ -62,7 +75,7 @@ bool TurnRoute::cancel() noexcept {
   if (terminal_) {
     return false;
   }
-  const auto changed = !cancelled_->exchange(true, std::memory_order_relaxed);
+  const auto changed = !cancelled_->exchange(true, std::memory_order_release);
   if (changed) {
     if (const auto commands = commands_.lock()) {
       commands->push(CancelTurnCommand{.turn_id = turn_id_});
@@ -299,7 +312,12 @@ std::optional<std::string> TurnRoute::check_answer(const schemacpp::Json& answer
   }
   auto reason = verdict ? std::move(verdict->error().model_message) : std::string{};
   if (reason.empty() || !schemacpp::is_valid_utf8(reason)) {
-    reason = "the answer failed validation";
+    reason = std::string{validation_failed_message};
+  }
+  cap_utf8(reason, max_tool_result_bytes_);
+  if (reason.empty()) {
+    reason = std::string{validation_failed_message};
+    cap_utf8(reason, max_tool_result_bytes_);
   }
   return reason;
 }

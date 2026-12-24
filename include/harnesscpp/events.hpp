@@ -162,13 +162,8 @@ using AnswerValidator = std::move_only_function<Status(const schemacpp::Json&)>;
 /// Asks a turn to end with a JSON object of a given shape instead of free text.
 ///
 /// The schema goes to the provider's structured outputs, which constrain the text of
-/// the model's reply. The model can still call tools first. On an OpenAI-compatible
-/// server a turn with registered tools makes one extra request, because some servers
-/// stop calling tools when a request also carries a response format: the tool rounds
-/// run without the format, and once the model replies without a tool call, that reply
-/// is dropped and one more request asks for the answer. The dialect also repeats the
-/// schema at the end of that request's last message, except for OpenAI's own service,
-/// because some servers do not show it to the model. The history does not keep it.
+/// the model's reply. The model can still call tools first; both dialects send the
+/// response format alongside any registered tools.
 /// harnesscpp::response_format<Answer>() builds one from a reflected type,
 /// with a generated schema and a decoder, strict by default, as its validator.
 struct ResponseFormat {
@@ -193,8 +188,9 @@ struct ResponseFormat {
   AnswerValidator validate{};
   /// Says that `schema` already keeps to what Claude's structured outputs and OpenAI's
   /// strict mode accept, as one generated with schemacpp::SchemaMode::strict does. It
-  /// is then sent as it is. When false, harness-cpp rewrites what Claude would refuse
-  /// and asks OpenAI for strict mode only if the schema qualifies.
+  /// is then sent as it is, with `"strict": true` on the OpenAI-compatible dialect.
+  /// When false, harness-cpp rewrites what Claude would refuse and omits `"strict"` on
+  /// the OpenAI-compatible dialect.
   bool strict{false};
 };
 

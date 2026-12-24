@@ -2,13 +2,16 @@
 #include "runtime/queue.hpp"
 #include "runtime/worker_messages.hpp"
 
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstddef>
+#include <latch>
 #include <limits>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -220,4 +223,28 @@ TEST_CASE("blocking queue exposes timeout and size behavior") {
   REQUIRE(command);
   CHECK(std::get<harnesscpp::detail::CancelTurnCommand>(*command).turn_id.value == 210);
   CHECK(queue.size() == 0);
+}
+
+TEST_CASE("event queue wait_for_data returns for queued and newly pushed data") {
+  harnesscpp::detail::EventQueue queue;
+  REQUIRE(
+      queue.push(harnesscpp::detail::CancelledEvent{.turn_id = {.value = 211}}, 16));
+  queue.wait_for_data();
+  REQUIRE(queue.try_pop());
+
+  std::latch waiter_started{1};
+  std::atomic<bool> unblocked{false};
+  std::jthread waiter{[&] {
+    waiter_started.count_down();
+    queue.wait_for_data();
+    unblocked.store(true, std::memory_order_release);
+  }};
+  waiter_started.wait();
+  REQUIRE(
+      queue.push(harnesscpp::detail::CancelledEvent{.turn_id = {.value = 212}}, 16));
+  waiter.join();
+  CHECK(unblocked.load(std::memory_order_acquire));
+  const auto popped = queue.try_pop();
+  REQUIRE(popped);
+  CHECK(std::get<harnesscpp::detail::CancelledEvent>(*popped).turn_id.value == 212);
 }
