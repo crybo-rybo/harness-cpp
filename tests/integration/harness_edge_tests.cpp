@@ -16,16 +16,15 @@ using namespace harnesscpp::test_support;
 namespace {
 
 const std::string completed_stream =
-    anthropic_text_stream("coverage answer", "msg_coverage", "end_turn", {}, 3, 2);
+    anthropic_text_stream("coverage answer", "msg_coverage", {}, 3, 2);
 
-const std::string correlated_stream = anthropic_text_stream(
-    "correlated", "msg_correlated", "end_turn", "stream-request", 3, 1);
+const std::string correlated_stream =
+    anthropic_text_stream("correlated", "msg_correlated", "stream-request", 3, 1);
 
 // A single text delta larger than the part of the test's tightened event-queue
 // budget left for streamed events once the terminal reserve is held back.
 [[nodiscard]] std::string large_delta_stream() {
-  return anthropic_text_stream(std::string(2049, 'x'), "msg_large", "end_turn", {}, 1,
-                               1);
+  return anthropic_text_stream(std::string(2049, 'x'), "msg_large", {}, 1, 1);
 }
 
 [[nodiscard]] harnesscpp::ToolDefinition tool() {
@@ -326,9 +325,8 @@ TEST_CASE("a completion is never charged against the queue limit") {
 
   SECTION("a correlation id past the terminal reserve is dropped, not failed") {
     auto fixture = make_harness_fixture(
-        config,
-        {scripted_response(anthropic_text_stream("coverage answer", "msg_large_id",
-                                                 "end_turn", std::string(2049, 'r')))});
+        config, {scripted_response(anthropic_text_stream(
+                    "coverage answer", "msg_large_id", std::string(2049, 'r')))});
 
     auto completion =
         fixture.harness.send_and_wait(fixture.conversation, "oversized completion");

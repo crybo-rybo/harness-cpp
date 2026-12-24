@@ -28,10 +28,10 @@ data: [DONE]
 )";
 
 const std::string openai_final_stream =
-    openai_text_stream("sunny", "chatcmpl-final", "stop", 9, 2);
+    openai_text_stream("sunny", "chatcmpl-final", 9, 2);
 
 const std::string anthropic_final_stream =
-    anthropic_text_stream("anthropic", "msg-final", "end_turn", {}, 2, 1);
+    anthropic_text_stream("anthropic", "msg-final", {}, 2, 1);
 
 [[nodiscard]] harnesscpp::Config openai_config() {
   auto config = test_config();

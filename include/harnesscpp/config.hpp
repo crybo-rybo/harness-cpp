@@ -180,10 +180,8 @@ struct Config {
   /// disable further tool calls at the wire level (`tool_choice: "none"` for
   /// OpenAI-compatible, `{"type": "none"}` for Anthropic) while keeping the declared
   /// tools intact for conversation history; an endpoint that rejects `tool_choice:
-  /// "none"` will fail the follow-up request and roll back the turn. A turn sent with a
-  /// ResponseFormat to an OpenAI-compatible server asks for its answer at that point
-  /// instead, in a request without tools. Calls past the limit
-  /// within a batch, or from a server that ignores the wire-level
+  /// "none"` will fail the follow-up request and roll back the turn. Calls past the
+  /// limit within a batch, or from a server that ignores the wire-level
   /// choice, are refused with a fixed model-visible message instead of running their
   /// handler, and the turn continues. Unset means unlimited; zero is rejected by
   /// Harness::create() and Harness::validate().

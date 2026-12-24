@@ -175,7 +175,7 @@ TEST_CASE("an OpenAI-compatible server without tools is asked for the answer at 
       canonical(
           R"({"model":"test-model","max_tokens":256,"stream":true,"stream_options":{"include_usage":true},
               "messages":[{"role":"user","content":"Is the moon made of cheese?"}],
-              "response_format":{"type":"json_schema","json_schema":{"name":"verdict","description":"The final verdict","strict":true,"schema":
+              "response_format":{"type":"json_schema","json_schema":{"name":"verdict","description":"The final verdict","schema":
                 {"type":"object","additionalProperties":false,"required":["supported","reason","confidence"],"properties":{
                   "supported":{"type":"boolean","description":"Is the claim true?"},
                   "reason":{"type":"string"},
@@ -191,13 +191,11 @@ TEST_CASE("an OpenAI-compatible server without tools is asked for the answer at 
   CHECK(text_at(body(fixture, 1), "/messages/1/content") == canonical_answer);
 }
 
-TEST_CASE(
-    "an OpenAI-compatible server is asked for the answer once its tools are done") {
+TEST_CASE("an OpenAI-compatible server is asked for the answer's schema beside tools") {
   auto fixture = make_harness_fixture(
       config_for(ProviderDialect::openai_compatible),
       {scripted_response(openai_tool_stream(
            {{.id = "call_1", .name = "lookup", .arguments = R"({"topic":"moon"})"}})),
-       scripted_response(openai_text_stream("Surely cheddar.")),
        scripted_response(openai_text_stream(valid_answer))});
   add_lookup(fixture);
 
@@ -214,23 +212,17 @@ TEST_CASE(
   REQUIRE(finished);
   REQUIRE(*finished);
   CHECK(streamed.empty());
-  CHECK((*finished)->attempt_count == 3);
+  CHECK((*finished)->attempt_count == 2);
   CHECK((*finished)->tool_round_count == 1);
   CHECK((*finished)->answer_attempt_count == 1);
-  REQUIRE(fixture.server.requests().size() == 3);
+  REQUIRE(fixture.server.requests().size() == 2);
   for (const std::size_t request : {0, 1}) {
     CHECK(body(fixture, request).find("tools"));
     CHECK_FALSE(body(fixture, request).find("tool_choice"));
-    CHECK_FALSE(body(fixture, request).find("response_format"));
+    CHECK(body(fixture, request).find("response_format"));
   }
-  const auto last = body(fixture, 2);
-  CHECK(last.find("response_format"));
-  CHECK_FALSE(last.find("tools"));
-  // The tool round is there and the dropped reply is not, here or in the history.
-  CHECK(last.find("messages")->source() == body(fixture, 1).find("messages")->source());
-  CHECK(last.find("messages")->size() == 3);
+  CHECK(body(fixture, 1).find("messages")->size() == 3);
   CHECK(fixture.conversation.message_count() == 4);
-  CHECK_FALSE(unwrap(fixture.conversation.to_json()).text.contains("cheddar"));
 }
 
 TEST_CASE("a rejected answer goes back with its reasons and the schema") {
@@ -324,8 +316,8 @@ TEST_CASE("a typed turn at its tool-call limit goes on to its answer") {
     CHECK(last.find("tool_choice")->to_json().text == R"({"type":"none"})");
     CHECK(last.find("output_config"));
   } else {
-    CHECK_FALSE(last.find("tools"));
-    CHECK_FALSE(last.find("tool_choice"));
+    CHECK(last.find("tools"));
+    CHECK(last.find("tool_choice")->to_json().text == R"("none")");
     CHECK(last.find("response_format"));
   }
 }
@@ -426,9 +418,10 @@ TEST_CASE("a strict tool Claude could not call fails a plain turn without runnin
 
 TEST_CASE("a cut or refused answer ends the turn with its cause") {
   const auto failure = [](const std::string_view stop_reason) {
-    auto fixture = make_harness_fixture(
-        config_for(ProviderDialect::anthropic),
-        {scripted_response(anthropic_text_stream(valid_answer, "msg", stop_reason))});
+    auto fixture =
+        make_harness_fixture(config_for(ProviderDialect::anthropic),
+                             {scripted_response(anthropic_text_stream(
+                                 valid_answer, "msg", {}, 2, 2, stop_reason))});
     const auto answered =
         fixture.harness.ask<Verdict>(fixture.conversation, std::string{question});
     REQUIRE_FALSE(answered);
@@ -444,7 +437,7 @@ TEST_CASE("a cut or refused answer ends the turn with its cause") {
   CHECK(failure("refusal").category == ErrorCategory::refused);
 }
 
-TEST_CASE("a schema OpenAI would refuse under strict is sent without it") {
+TEST_CASE("a non-strict answer schema is sent to OpenAI without strict") {
   struct Note {
     schemacpp::JsonObject metadata;
     schemacpp::JsonArray records;
@@ -597,6 +590,10 @@ TEST_CASE("a response format that cannot be sent is refused before any request")
     CHECK(rejection(fixture, {.schema = {.text = "[]"}}) ==
           "response format schema must be a valid JSON object");
     CHECK(rejection(fixture, {.schema = {.text = "{"}}).contains("line 1, column 2"));
+    CHECK(rejection(fixture, {.schema = {.text = R"({"type":"string"})"}}) ==
+          "response format schema root must describe a JSON object");
+    CHECK(rejection(fixture, {.schema = {.text = "{}"}}) ==
+          "response format schema root must describe a JSON object");
     // Nothing was accepted, so the Conversation is free and nothing was sent.
     CHECK(fixture.server.requests().empty());
     CHECK(fixture.harness.ask<Verdict>(fixture.conversation, std::string{question}));
@@ -610,4 +607,35 @@ TEST_CASE("a response format that cannot be sent is refused before any request")
   auto openai = replying(ProviderDialect::openai_compatible, {R"({"tags":{"a":"b"}})"});
   CHECK(unwrap(openai.harness.ask<Tagged>(openai.conversation, "Tag it")).value.tags ==
         std::map<std::string, std::string>{{"a", "b"}});
+}
+
+TEST_CASE("a tool call on a tool-less structured turn fails with protocol") {
+  const auto dialect =
+      GENERATE(ProviderDialect::anthropic, ProviderDialect::openai_compatible);
+  auto fixture = make_harness_fixture(
+      config_for(dialect),
+      {scripted_response(
+          dialect == ProviderDialect::anthropic
+              ? anthropic_tool_stream({{.id = "call_1",
+                                        .name = "lookup",
+                                        .arguments = R"({"topic":"x"})"}})
+              : openai_tool_stream({{.id = "call_1",
+                                     .name = "lookup",
+                                     .arguments = R"({"topic":"x"})"}}))});
+  bool invoked = false;
+  REQUIRE(fixture.harness.tools().add<LookupArguments>({.name = "lookup"},
+                                                       [&invoked](LookupArguments) {
+                                                         invoked = true;
+                                                         return std::string{"nope"};
+                                                       }));
+  // This conversation offers no tools (empty ToolRegistry overrides Harness::tools()).
+  auto conversation =
+      harnesscpp::Conversation::create({.tools = harnesscpp::ToolRegistry{}});
+  const auto result = fixture.harness.ask<Verdict>(conversation, std::string{question});
+  REQUIRE_FALSE(result);
+  CHECK(result.error().category == ErrorCategory::protocol);
+  CHECK(result.error().message ==
+        "model returned tool calls when no tools were available");
+  CHECK_FALSE(invoked);
+  CHECK(conversation.empty());
 }

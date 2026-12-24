@@ -55,7 +55,7 @@ The library adds the authorization header. Keep credentials out of source code.
 |---|---|---|
 | Tools | `tools` | `tools`, with streamed calls |
 | Typed answers | `output_config.format`, from Claude Opus 4.5, Haiku 4.5 and Sonnet 4.6 on | `response_format` of type `json_schema` |
-| Typed answers with tools | Both in every request | One extra request |
+| Typed answers with tools | Both in every request | Both in every request |
 | `max_tool_calls_per_turn` | `tool_choice` of type `none` | `tool_choice` set to `none` |
 
 1. Try `send_and_wait()` with an empty registry to check streaming text.
@@ -67,19 +67,15 @@ The library adds the authorization header. Keep credentials out of source code.
    the library checks every answer against your C++ type, and a correction shows the
    model the schema. Ollama enforces the schema but does not show it to the model, so
    describe the answer in your message too.
-4. With tools registered, `ask<T>()` on an OpenAI-compatible server makes one extra
-   request. Some of these servers, Ollama among them, stop calling tools when a request
-   also carries a response format, so the answer is asked for after the last tool call,
-   in a request without tools.
-5. OpenAI's own strict mode needs every member of the answer to be required. Use
-   `schemacpp::SchemaMode::strict`, or leave off default initializers, as in the
-   README. Other schemas are sent without `strict`, and the model can then miss the
-   schema and need a correction.
-6. For a tool registered with `schemacpp::SchemaMode::strict`, the server must accept
+4. For OpenAI's own strict mode, pass `schemacpp::SchemaMode::strict` (or set
+   `ResponseFormat::strict = true` on a hand-written schema), which sends
+   `"strict":true`. Otherwise `"strict"` is omitted, and the model can miss the schema
+   and need a correction.
+5. For a tool registered with `schemacpp::SchemaMode::strict`, the server must accept
    `"strict":true` on a tool. Claude and OpenAI hold the model to the schema. Another
    server may ignore the member or refuse the request. See
    [strict schemas](guide.md#have-the-provider-enforce-a-schema).
-7. If you cap calls with `max_tool_calls_per_turn`, a follow-up can send `tool_choice`
+6. If you cap calls with `max_tool_calls_per_turn`, a follow-up can send `tool_choice`
    set to `none`. Confirm your endpoint accepts it.
 
 If the server rejects a request, print `harnesscpp::describe(error)`. It includes the

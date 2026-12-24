@@ -155,6 +155,15 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
     return std::unexpected(std::move(status.error()));
   }
 
+  if (request.answer_format) {
+    if (auto status =
+            embedded_object_root(request.answer_format->wire_schema.text,
+                                 "Anthropic answer schema must be a JSON object");
+        !status) {
+      return std::unexpected(std::move(status.error()));
+    }
+  }
+
   return encode_tools<AnthropicTool>(request, append_tool)
       .and_then([&](std::optional<std::vector<AnthropicTool>> tools) {
         const auto disable_tools = tools.has_value() && request.disable_tools;

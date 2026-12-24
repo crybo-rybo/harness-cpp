@@ -232,8 +232,9 @@ A strict tool is sent with `"strict":true`. `add<Args, strict>(metadata, handler
 then miss the schema.
 
 A typed answer goes through the provider's structured outputs in every mode. In strict
-mode its schema is sent as it is. Otherwise harness-cpp rewrites for Claude what Claude
-refuses, and sends OpenAI `"strict":true` only when the schema qualifies.
+mode its schema is sent as it is, with `"strict":true` on the OpenAI-compatible
+dialect. Otherwise harness-cpp rewrites for Claude what Claude refuses and sends the
+OpenAI-compatible dialect the schema without `"strict":true`.
 
 - Every member is required. A default and a rule without a usable keyword, such as
   a `range`, move into the description. Your C++ type still checks every call and
@@ -318,15 +319,9 @@ answer not yet accepted. `ask<Answer>()`, `send<Answer>()`, and
 `harnesscpp::response_format<Answer>()` also take an optional
 `schemacpp::DecodeOptions` (strict by default; the schema is unchanged).
 
-With tools registered, a typed turn on an OpenAI-compatible server makes one extra
-request. Some of these servers, Ollama among them, stop calling tools when a request
-also carries a response format, and make the answer up instead. So the tool rounds run without the
-format. When the model replies without a tool call, that reply is dropped and one more
-request, without tools, asks for the answer. Claude takes both in one request.
-
-Ollama holds the model to the schema without showing it to the model, so say in your
-message what you want in each member. The descriptions alone do not reach the model
-there.
+Both dialects send the response format alongside any registered tools. Ollama holds
+the model to the schema without showing it to the model, so say in your message what
+you want in each member. The descriptions alone do not reach the model there.
 
 Claude accepts a smaller part of JSON Schema. A bound such as
 `schemacpp::range{.min = 1}` reaches it as a sentence in the member's description, and
