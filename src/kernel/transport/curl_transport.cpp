@@ -119,14 +119,35 @@ error_token(const schemacpp::JsonView& document) noexcept {
   return {};
 }
 
+[[nodiscard]] std::string
+detail_from_document(const schemacpp::JsonView& document,
+                     const std::string_view provider_namespace) {
+  if (provider_namespace.empty()) {
+    return {};
+  }
+  const auto token = error_token(document);
+  if (token.empty()) {
+    return {};
+  }
+  return transport_policy::sanitize_provider_detail(std::string{provider_namespace} +
+                                                    ":" + std::string{token});
+}
+
 // The explanation in a retained error body. A server that is not a model API, which
-// a wrong base_url reaches, answers in plain text or with a web page; only the text
-// says anything in one line.
-[[nodiscard]] std::string body_message(const std::string_view body) {
-  if (const auto document = schemacpp::JsonView::parse(body)) {
+// a wrong base_url reaches, answers in plain text or with a web page, and a JSON
+// body past the retention cap arrives truncated; only plain text says anything in
+// one line.
+[[nodiscard]] std::string body_message(const std::string_view body,
+                                       const schemacpp::JsonView* document) {
+  if (document != nullptr) {
     return transport_policy::provider_message(*document);
   }
-  return std::string{trim(body).starts_with('<') ? std::string_view{} : body};
+  const auto trimmed = trim(body);
+  if (trimmed.empty() || trimmed.starts_with('<') || trimmed.starts_with('{') ||
+      trimmed.starts_with('[')) {
+    return {};
+  }
+  return std::string{body};
 }
 
 // Header and body bytes count against the same budget.
@@ -565,12 +586,21 @@ Error http_error(const std::int32_t status, const std::string& request_id) {
   return error;
 }
 
+// `body` and `provider_namespace` are the adjacent views transport.hpp declares.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 Error http_error(const std::int32_t status, const std::string& request_id,
                  const std::string_view body,
                  const std::string_view provider_namespace) {
+  // NOLINTEND(bugprone-easily-swappable-parameters)
   auto error = http_error(status, request_id);
-  error.provider_detail = http_error_detail(body, provider_namespace);
-  error.provider_message = body_message(body);
+  if (body.empty()) {
+    return error;
+  }
+  const auto document = schemacpp::JsonView::parse(body);
+  if (document) {
+    error.provider_detail = detail_from_document(*document, provider_namespace);
+  }
+  error.provider_message = body_message(body, document ? &*document : nullptr);
   return error;
 }
 
@@ -580,15 +610,7 @@ std::string http_error_detail(const std::string_view body,
     return {};
   }
   const auto document = schemacpp::JsonView::parse(body);
-  if (!document) {
-    return {};
-  }
-  const auto token = error_token(*document);
-  if (token.empty()) {
-    return {};
-  }
-  return sanitize_provider_detail(std::string{provider_namespace} + ":" +
-                                  std::string{token});
+  return document ? detail_from_document(*document, provider_namespace) : std::string{};
 }
 
 std::string provider_message(const schemacpp::JsonView& payload) {

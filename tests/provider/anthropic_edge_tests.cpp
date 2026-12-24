@@ -154,7 +154,22 @@ TEST_CASE("Anthropic discards a response that could not match a strict schema") 
     CHECK(result.error().category == ErrorCategory::protocol);
     CHECK(result.error().message == "Anthropic response did not match a strict schema");
     CHECK(result.error().provider_detail == "anthropic:schema_enforcement_failed");
+    CHECK(result.error().provider_message.empty());
   }
+
+  ProviderDecodeState explained;
+  start_anthropic_message(*adapter, explained);
+  const auto explained_result = decode(
+      *adapter, "message_delta",
+      R"({"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed",)"
+      R"("stop_details":{"explanation":"output violated required property"}}})",
+      explained);
+  REQUIRE_FALSE(explained_result);
+  CHECK(explained_result.error().category == ErrorCategory::protocol);
+  CHECK(explained_result.error().provider_detail ==
+        "anthropic:schema_enforcement_failed");
+  CHECK(explained_result.error().provider_message ==
+        "output violated required property");
 }
 TEST_CASE("Anthropic endpoint normalization appends the Messages path once") {
   const auto adapter = anthropic_adapter();
@@ -202,6 +217,15 @@ TEST_CASE("Anthropic stream start handles initial content and rejects bad envelo
       R"({"type":"message_start","message":{"type":"message","request_id":["x"],"content":[],"stop_reason":null,"usage":{}}})",
       malformed_id));
   CHECK(malformed_id.response.provider_request_id.empty());
+  ProviderDecodeState immediate_refusal;
+  REQUIRE(decode(
+      *adapter, "message_start",
+      R"({"type":"message_start","message":{"type":"message","content":[],"stop_reason":"refusal","stop_details":{"category":"cyber","explanation":"Declined immediately."},"usage":{}}})",
+      immediate_refusal));
+  CHECK(immediate_refusal.semantic_output_consumed);
+  REQUIRE(immediate_refusal.response.refusal);
+  CHECK(immediate_refusal.response.refusal->detail == "anthropic:cyber");
+  CHECK(immediate_refusal.response.refusal->message == "Declined immediately.");
   require_protocol(decode(
       *adapter, "message_start",
       R"({"type":"message_start","message":{"type":"message","content":[]}})", state));

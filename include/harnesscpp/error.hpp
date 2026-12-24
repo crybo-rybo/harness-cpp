@@ -81,9 +81,9 @@ struct Error {
   /// This is untrusted text for a developer. It may quote parts of the request, so
   /// do not show it to end users or send it to a model as it is. harnesscpp removes
   /// invalid UTF-8 and control characters, replaces each Config::api_key with
-  /// `[redacted]`, and keeps at most 1 KiB. A key shorter than 8 characters counts as
-  /// a placeholder and stays. Other secrets, such as those in Config::extra_headers,
-  /// are not recognized.
+  /// `[redacted]` (on token boundaries when the key is shorter than 8 characters, so
+  /// a placeholder does not garble ordinary words), and keeps at most 1 KiB. Other
+  /// secrets, such as those in Config::extra_headers, are not recognized.
   std::string provider_message{};
   /// Provider-requested retry delay, when supplied and valid.
   std::optional<std::chrono::milliseconds> retry_after{};

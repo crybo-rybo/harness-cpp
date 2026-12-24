@@ -514,6 +514,7 @@ struct Decoder {
   }
 
   [[nodiscard]] ModelRefusal& refusal() {
+    state.semantic_output_consumed = true;
     auto& refusal = state.response.refusal;
     return refusal ? *refusal : refusal.emplace();
   }
@@ -532,7 +533,11 @@ struct Decoder {
       return text;
     }
     if (choice.delta.refusal && !choice.delta.refusal->empty()) {
-      refusal().message.append(*choice.delta.refusal);
+      auto& message = refusal().message;
+      if (message.size() < transport_policy::maximum_error_body_bytes) {
+        message.append(std::string_view{*choice.delta.refusal}.substr(
+            0, transport_policy::maximum_error_body_bytes - message.size()));
+      }
     }
     if (choice.delta.tool_calls) {
       for (const auto& fragment : *choice.delta.tool_calls) {
