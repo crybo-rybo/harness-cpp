@@ -173,7 +173,7 @@ TEST_CASE("an OpenAI-compatible server without tools is asked for the answer at 
   CHECK(
       body(fixture, 0).to_json().text ==
       canonical(
-          R"({"model":"test-model","max_tokens":256,"stream":true,"stream_options":{"include_usage":true},
+          R"({"model":"test-model","max_completion_tokens":256,"stream":true,"stream_options":{"include_usage":true},
               "messages":[{"role":"user","content":"Is the moon made of cheese?"}],
               "response_format":{"type":"json_schema","json_schema":{"name":"verdict","description":"The final verdict","schema":
                 {"type":"object","additionalProperties":false,"required":["supported","reason","confidence"],"properties":{
@@ -181,6 +181,9 @@ TEST_CASE("an OpenAI-compatible server without tools is asked for the answer at 
                   "reason":{"type":"string"},
                   "confidence":{"type":"integer","minimum":1,"maximum":5}}}}}})"));
   check_committed_answer(fixture.conversation);
+  CHECK(std::get<harnesscpp::TextBlock>(
+            fixture.conversation.messages().front().content.front())
+            .text == question);
 
   // The answered history survives persistence and replays as text.
   auto restored = unwrap(
@@ -252,6 +255,9 @@ TEST_CASE("a rejected answer goes back with its reasons and the schema") {
         "Reply with only the corrected JSON object, without any other text or a code "
         "fence. It must match this JSON Schema:\n" +
             std::string{schemacpp::input_schema_v<Verdict>});
+  // It quotes the schema already, so the request that ends with it adds none.
+  CHECK(text_at(body(fixture, 1), "/messages/2" + std::string{text}) ==
+        text_at(last, "/messages/2" + std::string{text}));
   CHECK(text_at(last, "/messages/4" + std::string{text})
             .starts_with("That answer was rejected: the reply is not one JSON object"));
   // One check for each decodable candidate, and none to return the value: the history
@@ -473,7 +479,7 @@ TEST_CASE("a repeated key is sent back for correction without its name") {
 
   CHECK(text_at(body(fixture, 1), "/messages/2/content")
             .starts_with("That answer was rejected: the reply is not one JSON object: "
-                         "duplicate object key\n"));
+                         "duplicate object key at line 1, column 19\n"));
 }
 
 TEST_CASE("typed answers share repeated types on request") {

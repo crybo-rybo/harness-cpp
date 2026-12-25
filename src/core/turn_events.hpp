@@ -26,6 +26,9 @@ struct TextDeltaEvent {
 struct ToolCallEvent {
   TurnId turn_id{};
   ToolCallBlock call{};
+  // What is wrong with the arguments the model sent. The call then holds `{}` in their
+  // place and is answered with this instead of running.
+  std::optional<Error> argument_error{};
   std::size_t remaining_exchange_bytes{std::numeric_limits<std::size_t>::max()};
   std::uint32_t round{};
   std::uint32_t index{};

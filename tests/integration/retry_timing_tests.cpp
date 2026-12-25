@@ -4,6 +4,7 @@
 #include <chrono>
 #include <harnesscpp/harnesscpp.hpp>
 #include <optional>
+#include <string>
 #include <utility>
 
 // Retries wait in real time, so these cases check lower bounds, ordering, and
@@ -28,6 +29,12 @@ using Clock = std::chrono::steady_clock;
 // A 503 is a retryable network failure.
 [[nodiscard]] ScriptedResponse unavailable() {
   return {.status = 503, .body_chunks = {"unavailable"}};
+}
+
+[[nodiscard]] ScriptedResponse rate_limited(std::string retry_after) {
+  return {.status = 429,
+          .headers = {{.name = "Retry-After", .value = std::move(retry_after)}},
+          .body_chunks = {anthropic_error_body("rate_limit_error")}};
 }
 
 } // namespace
@@ -69,16 +76,12 @@ TEST_CASE("retry backoff doubles from one failed attempt to the next") {
 // It is the only end-to-end proof that the server's delay reaches the wait: the
 // transport tests parse the header, and the machine tests schedule a given
 // value.
-TEST_CASE("Retry-After lengthens the backoff end to end") {
+TEST_CASE("Retry-After is waited out even beyond max_backoff") {
+  auto config = retry_config();
+  config.retry.initial_backoff = 1ms;
+  config.retry.max_backoff = 5ms;
   auto fixture = make_harness_fixture(
-      retry_config(), {
-                          {
-                              .status = 429,
-                              .headers = {{.name = "Retry-After", .value = "1"}},
-                              .body_chunks = {anthropic_error_body("rate_limit_error")},
-                          },
-                          scripted_response(anthropic_text_stream("done")),
-                      });
+      config, {rate_limited("1"), scripted_response(anthropic_text_stream("done"))});
 
   const auto start = Clock::now();
   const auto completion = fixture.harness.send_and_wait(fixture.conversation, "wait");
@@ -86,34 +89,24 @@ TEST_CASE("Retry-After lengthens the backoff end to end") {
 
   REQUIRE(completion);
   CHECK(completion->attempt_count == 2);
-  CHECK(fixture.server.requests().size() == 2);
-  // The 100 ms exponential backoff alone would retry long before this.
   CHECK(elapsed >= 1s);
 }
 
-TEST_CASE("max_backoff caps the delay that Retry-After asks for") {
-  auto config = retry_config();
-  config.retry.initial_backoff = 1ms;
-  config.retry.max_backoff = 5ms;
+TEST_CASE("a Retry-After that outlasts the retry window fails the turn at once") {
   auto fixture = make_harness_fixture(
-      config, {
-                  {
-                      .status = 429,
-                      .headers = {{.name = "Retry-After", .value = "10"}},
-                      .body_chunks = {anthropic_error_body("rate_limit_error")},
-                  },
-                  scripted_response(anthropic_text_stream("done")),
-              });
+      retry_config(),
+      {rate_limited("60"), scripted_response(anthropic_text_stream("done"))});
 
   const auto start = Clock::now();
-  const auto completion = fixture.harness.send_and_wait(fixture.conversation, "cap");
+  const auto completion = fixture.harness.send_and_wait(fixture.conversation, "wait");
   const auto elapsed = Clock::now() - start;
 
-  REQUIRE(completion);
-  CHECK(completion->attempt_count == 2);
-  // An honored Retry-After takes ten seconds, so this bound only separates a
-  // capped wait from an uncapped one.
-  CHECK(elapsed < 5s);
+  REQUIRE_FALSE(completion);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::rate_limit);
+  CHECK(completion.error().retry_after == 60s);
+  CHECK(fixture.server.requests().size() == 1);
+  // Waiting for the window of 30 s to end would take longer.
+  CHECK(elapsed < 10s);
 }
 
 TEST_CASE("the elapsed-time cap ends retrying") {

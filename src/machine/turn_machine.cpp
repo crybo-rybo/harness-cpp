@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 #include <ranges>
+#include <schemacpp/error.hpp>
 #include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
@@ -49,10 +50,19 @@ saturating_deadline(const MachineTimePoint started,
 // `1e15` for `1000000000000000`. The raw text needs no bound of its own here:
 // the response, event, and streamed-argument byte limits already bound what is
 // parsed.
-[[nodiscard]] Status validate_call(ToolCallBlock& call,
-                                   const std::vector<std::string>& response_ids,
-                                   const std::vector<std::string>& dispatched_ids,
-                                   const std::size_t max_argument_bytes) {
+//
+// Arguments the model can correct do not fail the turn. They are returned as an error
+// for it and replaced with `{}`, because every later request must hold an object here.
+[[nodiscard]] Result<std::optional<Error>>
+validate_call(ToolCallBlock& call, const std::vector<std::string>& response_ids,
+              const std::vector<std::string>& dispatched_ids,
+              const std::size_t max_argument_bytes) {
+  const auto reject = [&call](Error error) {
+    call.arguments.text = "{}";
+    error.model_message = error.message;
+    error.tool_stage = schemacpp::ErrorStage::arguments;
+    return error;
+  };
   if (call.id.empty() || call.name.empty()) {
     return std::unexpected(
         Error{.category = ErrorCategory::protocol,
@@ -69,18 +79,17 @@ saturating_deadline(const MachineTimePoint started,
   // approval callback can see the surviving value.
   auto arguments = parse_json_object(
       call.arguments.text.empty() ? std::string_view{"{}"} : call.arguments.text,
-      ErrorCategory::protocol, "tool-call arguments must be a JSON object",
+      ErrorCategory::tool, "the arguments must be one JSON object",
       {.reject_duplicate_keys = true});
   if (!arguments) {
-    return std::unexpected(std::move(arguments.error()));
+    return reject(std::move(arguments.error()));
   }
   // Arguments are spliced into later request bodies and into the conversation
   // document, whose whole text must stay within the parser's nesting bound.
   if (arguments->depth() > max_tool_argument_depth) {
-    return std::unexpected(Error{
-        .category = ErrorCategory::protocol,
-        .message =
-            "tool-call arguments nest arrays and objects too deeply to send back",
+    return reject(Error{
+        .category = ErrorCategory::tool,
+        .message = "the arguments nest arrays and objects too deeply",
     });
   }
   auto canonical = arguments->to_json();
@@ -91,7 +100,7 @@ saturating_deadline(const MachineTimePoint started,
     });
   }
   call.arguments = std::move(canonical);
-  return {};
+  return std::nullopt;
 }
 
 // Why a response that reached its token limit is unusable, or nullopt when it is
@@ -255,15 +264,18 @@ TurnMachine::on_model_completed(ModelResponse response,
     return fail_response(ErrorCategory::resource_limit, std::move(*cut),
                          std::move(response.provider_request_id));
   }
-  auto call_count = validate_response(response);
-  if (!call_count) {
-    auto error = std::move(call_count.error());
+  auto argument_errors = validate_response(response);
+  if (!argument_errors) {
+    auto error = std::move(argument_errors.error());
     error.provider_request_id = std::move(response.provider_request_id);
     return finish_error(correlate(std::move(error)));
   }
-  if (*call_count > 0) {
+  // Calls present start a tool round even when a compatible server finishes with
+  // `stop` or an unknown reason; a `tool_use` finish without calls is already
+  // rejected by validate_response().
+  if (!argument_errors->empty()) {
     if (spend_round()) {
-      return begin_tool_round(std::move(response));
+      return begin_tool_round(std::move(response), std::move(*argument_errors));
     }
     if (answer_format_) {
       return fail_without_answer(std::move(response.provider_request_id));
@@ -272,6 +284,18 @@ TurnMachine::on_model_completed(ModelResponse response,
       return fail_response(ErrorCategory::max_tool_rounds,
                            "model exceeded the configured tool-round limit",
                            std::move(response.provider_request_id));
+    }
+    // Never hand fabricated `{}` arguments to the host in unexecuted_tool_calls.
+    for (auto& argument_error : *argument_errors) {
+      if (argument_error) {
+        Error error{
+            .category = ErrorCategory::protocol,
+            .message = std::move(argument_error->message),
+            .provider_request_id = std::move(response.provider_request_id),
+            .json_location = argument_error->json_location,
+        };
+        return finish_error(correlate(std::move(error)));
+      }
     }
     return complete_at_round_limit(std::move(response));
   }
@@ -536,7 +560,9 @@ MachineAction TurnMachine::fail_without_answer(std::string provider_request_id,
   }));
 }
 
-MachineAction TurnMachine::begin_tool_round(ModelResponse response) {
+MachineAction
+TurnMachine::begin_tool_round(ModelResponse response,
+                              std::vector<std::optional<Error>> argument_errors) {
   Message assistant{
       .role = Role::assistant,
       .content = std::move(response.content),
@@ -564,6 +590,7 @@ MachineAction TurnMachine::begin_tool_round(ModelResponse response) {
     batch.calls.push_back(ToolCallEvent{
         .turn_id = turn_id_,
         .call = *call,
+        .argument_error = std::move(argument_errors[index]),
         .remaining_exchange_bytes = remaining,
         .round = tool_round_count_,
         .index = index,
@@ -660,8 +687,9 @@ MachineAction TurnMachine::fail_response(const ErrorCategory category,
   }));
 }
 
-Result<std::size_t> TurnMachine::validate_response(ModelResponse& response) const {
-  std::size_t call_count = 0;
+Result<std::vector<std::optional<Error>>>
+TurnMachine::validate_response(ModelResponse& response) const {
+  std::vector<std::optional<Error>> argument_errors;
   std::vector<std::string> response_ids;
   for (auto& block : response.content) {
     if (std::holds_alternative<TextBlock>(block)) {
@@ -680,7 +708,7 @@ Result<std::size_t> TurnMachine::validate_response(ModelResponse& response) cons
       return std::unexpected(std::move(validated.error()));
     }
     response_ids.push_back(call->id);
-    ++call_count;
+    argument_errors.push_back(std::move(*validated));
   }
 
   // A typed turn asks again instead.
@@ -691,10 +719,10 @@ Result<std::size_t> TurnMachine::validate_response(ModelResponse& response) cons
     });
   }
 
-  if ((response.finish_reason == FinishReason::tool_use) != (call_count > 0)) {
+  if (argument_errors.empty() && response.finish_reason == FinishReason::tool_use) {
     return std::unexpected(Error{
         .category = ErrorCategory::protocol,
-        .message = "tool-use finish reason and tool-call content are inconsistent",
+        .message = "model finished with tool_use without calling any tools",
     });
   }
   const bool tools_offered = request_->tools && !request_->tools->empty();
@@ -705,14 +733,14 @@ Result<std::size_t> TurnMachine::validate_response(ModelResponse& response) cons
   // handlers that were not offered.
   const bool call_limit_backstop =
       tool_policy_.max_tool_calls && tool_call_count_ >= *tool_policy_.max_tool_calls;
-  if (call_count > 0 &&
+  if (!argument_errors.empty() &&
       (!tools_offered || (request_->disable_tools && !call_limit_backstop))) {
     return std::unexpected(Error{
         .category = ErrorCategory::protocol,
         .message = "model returned tool calls when no tools were available",
     });
   }
-  return call_count;
+  return argument_errors;
 }
 
 bool TurnMachine::spend_round() noexcept {

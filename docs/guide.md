@@ -54,7 +54,7 @@ harnesscpp::Config config{
 
 `Config` also holds sampling, retries, timeouts, size limits, a proxy, a CA
 bundle, and extra headers, all documented in
-[config.hpp](../include/harnesscpp/config.hpp). `sampling.max_tokens` defaults to 1024.
+[config.hpp](../include/harnesscpp/config.hpp). `sampling.max_tokens` defaults to 4096.
 A slow local model can need a longer `timeouts.idle`.
 
 `Harness::validate(config)` checks a configuration without starting anything.
@@ -137,10 +137,14 @@ nested JSON as strings, any reflected `add()` takes an optional
 validators still run on the decoded values. Set `.validate_defaults = true` to
 check initializers for omitted or recovered members too.
 
-harness-cpp rejects duplicate object keys anywhere in model tool arguments, before
-canonicalization. The turn fails with `protocol` before
-any call in that batch reaches the host. If you also coerce JSON inside strings,
-set `.reject_duplicate_keys = true` to check the decoded strings.
+Tool arguments must be one JSON object without a repeated key at any depth. When they
+are not, the model gets an error result that says where the problem is, and the turn
+goes on. No handler runs for that call, and its `arguments` are `{}` in `on_tool_call`
+and in the history. If you also coerce JSON inside strings, set
+`.reject_duplicate_keys = true` to check the decoded strings.
+
+The model reads a string that a tool returns as plain text. It reads any other result
+as JSON.
 
 When the name or description is only known at run time, register a callable:
 
@@ -294,9 +298,7 @@ struct Verdict {
   [[= schemacpp::description{"Is the claim true?"}]] bool supported;
 };
 
-const std::string question =
-    "Is this claim supported? Explain why in one sentence. "
-    "Claim: the moon is made of cheese.";
+const std::string question = "Is the moon made of cheese?";
 const auto answer = harness.ask<Verdict>(conversation, question);
 if (!answer) {
   std::cerr << harnesscpp::describe(answer.error()) << '\n';
@@ -490,14 +492,17 @@ explanation. It can quote parts of your request, so keep it out of your users' v
 out of prompts. harness-cpp replaces your API key in it with `[redacted]`.
 
 harness-cpp already retries network failures, rate limits, and server errors, until the
-first output arrives. [error.hpp](../include/harnesscpp/error.hpp) lists the categories.
+first output arrives. It waits for as long as the server asks. If that does not fit in
+`retry.max_elapsed` (30 seconds by default), the turn fails at once, and
+`error.retry_after` holds the delay. [error.hpp](../include/harnesscpp/error.hpp) lists
+the categories.
 
 A model or its provider can refuse a request. The turn then fails with `refused`, and
 the conversation stays as it was before the turn, even if `on_text_delta` already
 delivered some text. Sending the same request again is unlikely to help.
 
 In `on_tool_call`, inspect `call.error->tool_stage` when `call.error` is present.
-For a reflected tool, `schemacpp::ErrorStage::arguments` identifies bad arguments.
+`schemacpp::ErrorStage::arguments` identifies bad arguments.
 A handler or supplier can also report issues about its own data. Keep these
 diagnostics on the host. A tool that throws a `std::exception` reports
 `schemacpp::ErrorStage::exception` with the exception's text in `message`, and the

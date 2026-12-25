@@ -57,7 +57,7 @@ TEST_CASE("retry delay is exponential, jittered, and capped") {
   CHECK(harnesscpp::detail::retry_delay(policy, 4, std::nullopt, 1.0) == 2s);
 }
 
-TEST_CASE("retry-after is honored without exceeding the configured cap") {
+TEST_CASE("max_backoff does not shorten the delay a server asks for") {
   const harnesscpp::RetryPolicy policy{
       .initial_backoff = 100ms,
       .max_backoff = 2s,
@@ -65,7 +65,8 @@ TEST_CASE("retry-after is honored without exceeding the configured cap") {
   };
 
   CHECK(harnesscpp::detail::retry_delay(policy, 1, 1500ms, 0.0) == 1500ms);
-  CHECK(harnesscpp::detail::retry_delay(policy, 1, 10s, 0.0) == 2s);
+  CHECK(harnesscpp::detail::retry_delay(policy, 1, 10s, 0.0) == 10s);
+  CHECK(harnesscpp::detail::retry_delay(policy, 1, 50ms, 0.0) == 100ms);
 }
 
 TEST_CASE("retry delay saturates exponential growth and jitter before conversion") {

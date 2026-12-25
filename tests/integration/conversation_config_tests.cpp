@@ -102,7 +102,9 @@ struct SentSettings {
       .model = member(body, "model"),
       .temperature = member(body, "temperature"),
       .top_p = member(body, "top_p"),
-      .max_tokens = member(body, "max_tokens"),
+      .max_tokens =
+          member(body, dialect == ProviderDialect::anthropic ? "max_tokens"
+                                                             : "max_completion_tokens"),
       .seed = member(body, "seed"),
   };
   if (const auto tools = body.find("tools")) {
