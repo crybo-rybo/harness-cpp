@@ -28,7 +28,7 @@ void require_invalid_document(const std::string_view input) {
 
 } // namespace
 
-TEST_CASE("Conversation::create accepts every configuration") {
+TEST_CASE("Conversation::create keeps any system prompt and saves it") {
   const std::vector<std::string> prompts{
       "",
       "Guide\ncarefully.\nAcross lines.",
@@ -38,14 +38,15 @@ TEST_CASE("Conversation::create accepts every configuration") {
 
   for (const auto& prompt : prompts) {
     auto created = harnesscpp::Conversation::create({.system_prompt = prompt});
-    REQUIRE(created);
-    CHECK(created->empty());
-    CHECK(created->message_count() == 0);
+    CHECK(created.system_prompt() == prompt);
+    CHECK(created.empty());
+    CHECK(created.message_count() == 0);
 
-    const auto encoded = created->to_json();
+    const auto encoded = created.to_json();
     REQUIRE(encoded);
     auto restored = harnesscpp::Conversation::from_json(*encoded);
     REQUIRE(restored);
+    CHECK(restored->system_prompt() == prompt);
     CHECK(restored->empty());
     CHECK(restored->message_count() == 0);
 
@@ -57,8 +58,7 @@ TEST_CASE("Conversation::create accepts every configuration") {
 
 TEST_CASE("Conversation persistence uses a canonical versioned document") {
   auto created = harnesscpp::Conversation::create();
-  REQUIRE(created);
-  auto empty = created->to_json();
+  auto empty = created.to_json();
   REQUIRE(empty);
   CHECK(empty->text == R"({"messages":[],"system_prompt":"","version":1})");
 
@@ -264,15 +264,14 @@ TEST_CASE("Conversation::from_json reports which part of the document it rejecte
 
 TEST_CASE("a moved-from Conversation reports an empty history and does not encode") {
   auto source = harnesscpp::Conversation::create();
-  REQUIRE(source);
-  auto active = std::move(*source);
+  auto active = std::move(source);
 
-  CHECK(source->empty());
-  CHECK(source->message_count() == 0);
-  CHECK(source->messages().empty());
-  CHECK(source->system_prompt().empty());
-  CHECK_FALSE(source->busy());
-  const auto encoded = source->to_json();
+  CHECK(source.empty());
+  CHECK(source.message_count() == 0);
+  CHECK(source.messages().empty());
+  CHECK(source.system_prompt().empty());
+  CHECK_FALSE(source.busy());
+  const auto encoded = source.to_json();
   REQUIRE_FALSE(encoded);
   CHECK(encoded.error().category == harnesscpp::ErrorCategory::invalid_state);
   CHECK(active.empty());

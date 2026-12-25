@@ -12,7 +12,7 @@
 
 namespace harnesscpp {
 
-/// Programmatic categories for harnesscpp-originated failures.
+/// Programmatic categories for harness-cpp-originated failures.
 enum class ErrorCategory : std::uint8_t {
   /// Configuration or serialized state failed validation.
   invalid_config,
@@ -51,17 +51,17 @@ enum class ErrorCategory : std::uint8_t {
 
 /// Error value used across every public fallible operation.
 ///
-/// Config::api_key is removed from every error that ends a turn. harnesscpp's own
+/// Config::api_key is removed from every error that ends a turn. harness-cpp's own
 /// text never includes auth headers, prompt content, or tool content, but
 /// `provider_message` holds the provider's words, which may quote the request.
-/// `model_message` is the one field a host fills itself, and harnesscpp forwards it
+/// `model_message` is the one field a host fills itself, and harness-cpp forwards it
 /// verbatim to the provider without redaction, so the host owns secret hygiene there.
 struct Error {
   // Keep the scalar header together: Error is carried by value through expected
   // and event queues, so separating these fields adds padding to every instance.
   /// Programmatic category.
   ErrorCategory category{ErrorCategory::invalid_state};
-  /// Whether retrying may succeed. harnesscpp retries automatically only before
+  /// Whether retrying may succeed. harness-cpp retries automatically only before
   /// semantic output.
   bool retryable{false};
   /// HTTP status of the provider response that produced this error, or zero when
@@ -69,7 +69,7 @@ struct Error {
   std::uint16_t http_status{};
   /// One-based request attempt number, or zero when no request was attempted.
   std::uint32_t attempt{};
-  /// Human-readable harnesscpp diagnostic.
+  /// Human-readable harness-cpp diagnostic.
   std::string message{};
   /// The provider's identifier for the error, prefixed with the dialect, such as
   /// "openai:not_found_error". Empty when the provider sent none that is a plain
@@ -79,7 +79,7 @@ struct Error {
   /// the stream, or a refusal. Empty when it sent none.
   ///
   /// This is untrusted text for a developer. It may quote parts of the request, so
-  /// do not show it to end users or send it to a model as it is. harnesscpp removes
+  /// do not show it to end users or send it to a model as it is. harness-cpp removes
   /// invalid UTF-8 and control characters, replaces each Config::api_key with
   /// `[redacted]` (on token boundaries when the key is shorter than 8 characters, so
   /// a placeholder does not garble ordinary words), and keeps at most 1 KiB. Other
@@ -92,10 +92,10 @@ struct Error {
   /// Sanitized provider request identifier, when available.
   std::string provider_request_id{};
   /// Text a tool handler wants the model to see. Empty means the model receives
-  /// harnesscpp's fixed diagnostic, "tool handler returned an error". Bounded by
+  /// harness-cpp's fixed diagnostic, "tool handler returned an error". Bounded by
   /// ResourceLimits::max_tool_result_bytes; a value too large for it is replaced by
   /// the generic "tool execution failed". schemacpp fills it for schema-derived
-  /// decode failures; harnesscpp never fills it from exception text or from `message`.
+  /// decode failures; harness-cpp never fills it from exception text or from `message`.
   std::string model_message{};
   /// Decode and validation diagnostics forwarded from schemacpp, up to
   /// schemacpp::max_issues. These can describe a tool's private data when
@@ -129,8 +129,8 @@ struct Error {
 /// (schemacpp::check or a [[= schemacpp::validator]] member function) returns a
 /// schemacpp::Result instead, and refuses with `return schemacpp::fail(...)`,
 /// which wraps schemacpp::tool_error() / schemacpp::rejection() in
-/// `std::unexpected`. It takes the same two texts as this one, and harnesscpp gives its
-/// error a category.
+/// `std::unexpected`. It takes the same two texts as this one, and harness-cpp gives
+/// its error a category.
 ///
 /// An empty `host_message` copies `model_message` into `Error::message`, so a
 /// handler that wants one diagnostic writes it once.
@@ -145,7 +145,7 @@ struct Error {
 ///
 /// This preserves both messages, issues, stage, truncation flag and input
 /// location, and files the failure as a tool error, which is what
-/// harnesscpp does with the failure of a reflected tool. Use it in a callable that
+/// harness-cpp does with the failure of a reflected tool. Use it in a callable that
 /// returns a harnesscpp::Result and calls schemacpp itself: a dynamic tool's handler,
 /// or a hand-written AnswerValidator, that decodes its JSON with
 /// schemacpp::decode<T>() forwards a failure in one line, and the model reads
@@ -154,7 +154,7 @@ struct Error {
 /// @return An ErrorCategory::tool error carrying the same texts and issues.
 [[nodiscard]] Error tool_error(schemacpp::Error error);
 
-/// Result of a fallible harnesscpp operation.
+/// Result of a fallible harness-cpp operation.
 template <typename T> using Result = std::expected<T, Error>;
 
 /// Result of a fallible operation that returns no value on success.

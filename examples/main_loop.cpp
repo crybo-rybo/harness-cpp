@@ -43,10 +43,6 @@ int main() {
   harnesscpp::ConversationConfig settings;
   settings.system_prompt = "Be brief.";
   auto conversation = harnesscpp::Conversation::create(settings);
-  if (!conversation) {
-    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
-    return 1;
-  }
 
   int exit_code = 0;
   harnesscpp::TurnCallbacks callbacks;
@@ -67,7 +63,7 @@ int main() {
       };
 
   const std::string question = "How is the player doing?";
-  auto turn = harness->send(*conversation, question, std::move(callbacks));
+  auto turn = harness->send(conversation, question, std::move(callbacks));
   if (!turn) {
     std::cerr << harnesscpp::describe(turn.error()) << '\n';
     return 1;

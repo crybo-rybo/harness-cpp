@@ -1,5 +1,5 @@
 // The scripted server is exercised the way a downstream consumer would use it:
-// nothing here includes a private harnesscpp header, and each Harness comes from the
+// nothing here includes a private harness-cpp header, and each Harness comes from the
 // public Harness::create, so a change that breaks a consumer's test breaks this
 // suite first.
 #include "support/harness_test_support.hpp"
@@ -92,7 +92,6 @@ struct RoundTrip {
   auto harness = harnesscpp::Harness::create(std::move(config));
   REQUIRE(harness);
   auto conversation = harnesscpp::Conversation::create();
-  REQUIRE(conversation);
 
   RoundTrip observed;
   REQUIRE(harness->tools().add<CityArguments>(
@@ -105,7 +104,7 @@ struct RoundTrip {
         return std::string{"sunny"};
       }));
 
-  const auto completion = harness->send_and_wait(*conversation, "Weather?");
+  const auto completion = harness->send_and_wait(conversation, "Weather?");
   REQUIRE(completion);
   observed.text = completion->text;
   return observed;
@@ -123,9 +122,8 @@ TEST_CASE("a connection closed before any output is retried and the next answer 
   auto harness = harnesscpp::Harness::create(config);
   REQUIRE(harness);
   auto conversation = harnesscpp::Conversation::create();
-  REQUIRE(conversation);
 
-  const auto completion = harness->send_and_wait(*conversation, "Question");
+  const auto completion = harness->send_and_wait(conversation, "Question");
   REQUIRE(completion);
   CHECK(completion->text == "second try");
   CHECK(completion->attempt_count == 2);
@@ -145,12 +143,11 @@ TEST_CASE("a connection closed after partial output fails the turn without a ret
   auto harness = harnesscpp::Harness::create(config);
   REQUIRE(harness);
   auto conversation = harnesscpp::Conversation::create();
-  REQUIRE(conversation);
 
   std::string streamed;
   std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
   auto turn = harness->send(
-      *conversation, "Question",
+      conversation, "Question",
       {
           .on_text_delta =
               [&streamed](const std::string_view text) { streamed += text; },
@@ -172,7 +169,7 @@ TEST_CASE("a connection closed after partial output fails the turn without a ret
   CHECK(error.attempt == 1);
   CHECK(server.requests().size() == 1);
   CHECK(server.remaining() == 1);
-  CHECK(conversation->message_count() == 0);
+  CHECK(conversation.message_count() == 0);
 }
 
 TEST_CASE("a pause after a chunk lets the host cancel after a text delta arrived") {
@@ -187,12 +184,11 @@ TEST_CASE("a pause after a chunk lets the host cancel after a text delta arrived
   auto harness = harnesscpp::Harness::create(server_config(server));
   REQUIRE(harness);
   auto conversation = harnesscpp::Conversation::create();
-  REQUIRE(conversation);
 
   std::string streamed;
   std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
   auto turn = harness->send(
-      *conversation, "Question",
+      conversation, "Question",
       {
           .on_text_delta =
               [&streamed](const std::string_view text) { streamed += text; },
@@ -210,11 +206,11 @@ TEST_CASE("a pause after a chunk lets the host cancel after a text delta arrived
   REQUIRE(pump_until(*harness, [&finished] { return finished.has_value(); }));
   REQUIRE_FALSE(*finished);
   CHECK(finished->error().category == harnesscpp::ErrorCategory::cancelled);
-  CHECK(conversation->message_count() == 0);
+  CHECK(conversation.message_count() == 0);
 
   // The paused response ended with the closed connection, so the server is
   // free for the next turn.
-  const auto completion = harness->send_and_wait(*conversation, "Again");
+  const auto completion = harness->send_and_wait(conversation, "Again");
   REQUIRE(completion);
   CHECK(completion->text == "next turn");
 }
@@ -227,9 +223,8 @@ TEST_CASE("a request with no scripted response left fails the turn visibly") {
   auto harness = harnesscpp::Harness::create(config);
   REQUIRE(harness);
   auto conversation = harnesscpp::Conversation::create();
-  REQUIRE(conversation);
 
-  const auto completion = harness->send_and_wait(*conversation, "Question");
+  const auto completion = harness->send_and_wait(conversation, "Question");
   REQUIRE_FALSE(completion);
   CHECK(completion.error().category == harnesscpp::ErrorCategory::protocol);
   CHECK(completion.error().http_status == 404);
@@ -248,15 +243,14 @@ TEST_CASE("a scripted OpenAI error body supplies the sanitized provider token") 
       server_config(server, harnesscpp::ProviderDialect::openai_compatible));
   REQUIRE(harness);
   auto conversation = harnesscpp::Conversation::create();
-  REQUIRE(conversation);
 
-  const auto completion = harness->send_and_wait(*conversation, "Question");
+  const auto completion = harness->send_and_wait(conversation, "Question");
   REQUIRE_FALSE(completion);
   CHECK(completion.error().category == harnesscpp::ErrorCategory::rate_limit);
   CHECK(completion.error().retryable);
   CHECK(completion.error().http_status == 429);
   CHECK(completion.error().provider_detail == "openai:rate_limit_exceeded");
-  CHECK(conversation->message_count() == 0);
+  CHECK(conversation.message_count() == 0);
 }
 
 TEST_CASE("a scripted 401 is an authentication failure that is not retried") {
@@ -275,9 +269,8 @@ TEST_CASE("a scripted 401 is an authentication failure that is not retried") {
   auto harness = harnesscpp::Harness::create(config);
   REQUIRE(harness);
   auto conversation = harnesscpp::Conversation::create();
-  REQUIRE(conversation);
 
-  const auto completion = harness->send_and_wait(*conversation, "Question");
+  const auto completion = harness->send_and_wait(conversation, "Question");
   REQUIRE_FALSE(completion);
   CHECK(completion.error().category == harnesscpp::ErrorCategory::authentication);
   CHECK_FALSE(completion.error().retryable);
@@ -288,8 +281,7 @@ TEST_CASE("a scripted 401 is an authentication failure that is not retried") {
   auto anthropic = harnesscpp::Harness::create(server_config(server));
   REQUIRE(anthropic);
   auto other = harnesscpp::Conversation::create();
-  REQUIRE(other);
-  const auto second = anthropic->send_and_wait(*other, "Question");
+  const auto second = anthropic->send_and_wait(other, "Question");
   REQUIRE_FALSE(second);
   CHECK(second.error().category == harnesscpp::ErrorCategory::authentication);
   CHECK(second.error().provider_detail == "anthropic:authentication_error");
@@ -400,11 +392,10 @@ TEST_CASE("raw_response sends verbatim wire bytes and honors hold") {
   auto harness = harnesscpp::Harness::create(server_config(server));
   REQUIRE(harness);
   auto conversation = harnesscpp::Conversation::create();
-  REQUIRE(conversation);
 
   std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
   auto turn = harness->send(
-      *conversation, "Raw question",
+      conversation, "Raw question",
       {
           .on_finished =
               [&finished](harnesscpp::Result<harnesscpp::Completion> result) {
@@ -442,23 +433,20 @@ TEST_CASE("keep_alive reuses one accepted connection across sequential requests"
   auto first_conversation = harnesscpp::Conversation::create();
   auto second_conversation = harnesscpp::Conversation::create();
   auto third_conversation = harnesscpp::Conversation::create();
-  REQUIRE(first_conversation);
-  REQUIRE(second_conversation);
-  REQUIRE(third_conversation);
 
-  const auto first = harness->send_and_wait(*first_conversation, "One");
+  const auto first = harness->send_and_wait(first_conversation, "One");
   REQUIRE(first);
   CHECK(first->text == "first");
   CHECK(server.accepted_connections() == 1);
 
-  const auto second = harness->send_and_wait(*second_conversation, "Two");
+  const auto second = harness->send_and_wait(second_conversation, "Two");
   REQUIRE(second);
   CHECK(second->text == "second");
   CHECK(server.accepted_connections() == 1);
 
   // The second response had keep_alive = false, so the third request opens a
   // new TCP connection.
-  const auto third = harness->send_and_wait(*third_conversation, "Three");
+  const auto third = harness->send_and_wait(third_conversation, "Three");
   REQUIRE(third);
   CHECK(third->text == "third");
   CHECK(server.accepted_connections() == 2);
@@ -480,11 +468,10 @@ TEST_CASE("an idle keep_alive connection lets a second harness use the server") 
   auto conversation = harnesscpp::Conversation::create();
   REQUIRE(first);
   REQUIRE(second);
-  REQUIRE(conversation);
 
   // The first harness still owns a cached connection while the second connects.
-  REQUIRE(first->send_and_wait(*conversation, "One"));
-  auto reply = second->send_and_wait(*conversation, "Two");
+  REQUIRE(first->send_and_wait(conversation, "One"));
+  auto reply = second->send_and_wait(conversation, "Two");
   REQUIRE(reply);
   CHECK(reply->text == "second");
   CHECK(server.accepted_connections() == 2);

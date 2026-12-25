@@ -1,7 +1,7 @@
 #pragma once
 
 #if !defined(__cpp_impl_reflection)
-#error "harnesscpp requires a compiler implementing P2996 (GCC 16.2 or newer)"
+#error "harness-cpp requires a compiler implementing P2996 (GCC 16.2 or newer)"
 #endif
 
 #include <concepts>
@@ -19,6 +19,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace harnesscpp {
@@ -49,7 +50,7 @@ concept pre_bound_tools =
     is_bound_tool_v<Type> || is_bound_tool_vector_v<Type> || is_tool_set_v<Type>;
 
 // The pre-bound forms add() adopts: those whose context is none or
-// ToolCallContext.
+// ToolCallContext. A deduced lvalue or const source is not one of them.
 template <typename Type>
 concept adoptable_pre_bound_tools =
     std::same_as<Type, schemacpp::BoundTool<>> ||
@@ -58,6 +59,31 @@ concept adoptable_pre_bound_tools =
     std::same_as<Type, schemacpp::BoundTool<ToolCallContext>> ||
     std::same_as<Type, std::vector<schemacpp::BoundTool<ToolCallContext>>> ||
     std::same_as<Type, schemacpp::ToolSet<ToolCallContext>>;
+
+// The arguments of an add(sources...) call that can adopt all of them.
+template <typename... Sources>
+concept tool_sources =
+    sizeof...(Sources) > 0 && (adoptable_pre_bound_tools<Sources> && ...);
+
+// One tool of such a call, bound for either context.
+using PreBoundTool =
+    std::variant<schemacpp::BoundTool<>, schemacpp::BoundTool<ToolCallContext>>;
+
+// Moves every tool of one source to the end of `batch`.
+template <adoptable_pre_bound_tools Source>
+void take_tools(Source&& source, std::vector<PreBoundTool>& batch) {
+  if constexpr (is_tool_set_v<Source>) {
+    take_tools(source.release(), batch);
+  } else if constexpr (is_bound_tool_v<Source>) {
+    batch.emplace_back(std::move(source));
+  } else {
+    auto moved = std::exchange(source, {});
+    batch.reserve(batch.size() + moved.size());
+    for (auto& tool : moved) {
+      batch.emplace_back(std::move(tool));
+    }
+  }
+}
 
 // add(Toolbox&&) takes any class object other than a shared_ptr or pre-bound
 // schemacpp tools, which have overloads of their own; whether it is a valid
@@ -99,8 +125,8 @@ template <typename Passed> consteval std::string_view owned_toolbox_diagnostic()
 /// encoder from the declaration, and the registry holds the result. add() takes a typed
 /// argument aggregate and a callable, a function annotated with schemacpp::tool, every
 /// such function of a namespace, a toolbox object whose annotated member functions
-/// become tools bound to it, or pre-bound schemacpp::BoundTool values, batches, and
-/// schemacpp::ToolSet objects.
+/// become tools bound to it, or any mix of pre-bound schemacpp::BoundTool values,
+/// vectors of them, and schemacpp::ToolSet objects.
 /// A tool registered with schemacpp::SchemaMode::strict also asks the provider to hold
 /// the model to its schema; see ToolDefinition::strict.
 /// add_dynamic() is the escape hatch for tools known only at
@@ -278,90 +304,47 @@ public:
     requires detail::owned_toolbox_candidate<Toolbox>
   [[nodiscard]] Status add(Toolbox&& toolbox, schemacpp::DecodeOptions options = {});
 
-  /// Registers one pre-bound schemacpp tool that takes no call context.
+  /// Registers tools that schemacpp has already bound, from one or more sources.
   ///
-  /// Accepts a BoundTool<> made by schemacpp::make_tool(), moved out of
-  /// schemacpp::bind() or schemacpp::ToolSet<>::release(), or built around
-  /// schemacpp::bind_handler() or a hand-written schemacpp::ToolFunction<>
-  /// (including one that takes const schemacpp::JsonView&). Its input_schema
-  /// must be a valid JSON object and its handler must be non-empty; any
-  /// BoundTool::output_schema is ignored, and any schemacpp::Error the handler
-  /// returns reaches dispatch as ErrorCategory::tool. A BoundTool does not record the
-  /// schema mode it was bound with, so a tool bound elsewhere in
-  /// schemacpp::SchemaMode::strict is sent without `"strict":true`; bind it through
-  /// this registry to send it. The tool is consumed whether or not registration
-  /// succeeds.
-  /// @param tool Bound tool to adopt, passed as an rvalue.
+  /// A source is a schemacpp::BoundTool, a std::vector of them, such as
+  /// schemacpp::bind() returns, or a schemacpp::ToolSet. Its tools take no context
+  /// or a ToolCallContext, and one call can mix every form, so modules that bind
+  /// their tools against schemacpp alone register together:
+  /// `tools.add(std::move(tool_set), schemacpp::bind<^^weather>())`.
+  ///
+  /// Tools are registered in argument order, all or nothing: each input_schema must
+  /// be a JSON object, each handler non-empty, and each name unique across the
+  /// sources and the registry. BoundTool::output_schema is ignored, and an error a
+  /// handler returns reaches dispatch as ErrorCategory::tool.
+  ///
+  /// A BoundTool does not record the schema mode it was bound with, so one bound in
+  /// schemacpp::SchemaMode::strict is sent without `"strict":true`. Bind it through
+  /// this registry to send it.
+  ///
+  /// The handlers are move-only, so an lvalue does not compile, and neither does a
+  /// source bound for another context. Every source is consumed whether or not
+  /// registration succeeds, which leaves a vector or a ToolSet empty.
+  ///
+  /// An empty source registers nothing and is not an error. schemacpp::bind()
+  /// returns one for a null std::shared_ptr; pass the pointer to
+  /// add(std::shared_ptr<Toolbox>) when a null toolbox should be an error.
+  /// @param sources Pre-bound tools to adopt, passed as rvalues.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry.
-  [[nodiscard]] Status add(schemacpp::BoundTool<>&& tool);
+  template <typename... Sources>
+    requires detail::tool_sources<Sources...>
+  [[nodiscard]] Status add(Sources&&... sources);
 
-  /// Registers a batch of pre-bound schemacpp tools that take no call context.
-  ///
-  /// Accepts the output of schemacpp::bind<Entity>(),
-  /// schemacpp::bind(shared_ptr), or schemacpp::ToolSet<>::release() directly,
-  /// so modules that bind tools against schemacpp alone can register them here
-  /// atomically. Any BoundTool::output_schema is ignored. An empty batch
-  /// registers nothing and succeeds; since schemacpp::bind() binds no tools
-  /// for a null std::shared_ptr, registering its output does not reject a null
-  /// toolbox the way add(std::shared_ptr<Toolbox>) does, so pass the pointer to
-  /// that overload instead when a null toolbox should be an error.
-  /// @param tools Bound tools to adopt, in registration order, passed as an
-  /// rvalue. They are consumed whether or not registration succeeds.
-  /// @return Success, an immediate validation/duplicate-name error, or
-  /// ErrorCategory::invalid_state for an inactive registry. Registered all or nothing.
-  [[nodiscard]] Status add(std::vector<schemacpp::BoundTool<>>&& tools);
-
-  /// Registers every tool of a schemacpp::ToolSet that takes no call context.
-  ///
-  /// This is add(set.release()): the tools are registered in the order the set
-  /// lists them, all or nothing, and the set is left empty whether or not
-  /// registration succeeds.
-  /// @param set Tool set to empty into the registry, passed as an rvalue, such
-  /// as `std::move(*made)` for the Result that schemacpp::ToolSet<>::make()
-  /// returns.
-  /// @return As add(std::vector<schemacpp::BoundTool<>>&&).
-  [[nodiscard]] Status add(schemacpp::ToolSet<>&& set);
-
-  /// Registers one pre-bound schemacpp tool that receives ToolCallContext.
-  ///
-  /// Identical to add(schemacpp::BoundTool<>&&), forwarding each call's
-  /// ToolCallContext to tool.invoke.
-  /// @param tool Bound tool to adopt, passed as an rvalue.
-  /// @return Success, an immediate validation/duplicate-name error, or
-  /// ErrorCategory::invalid_state for an inactive registry.
-  [[nodiscard]] Status add(schemacpp::BoundTool<ToolCallContext>&& tool);
-
-  /// Registers a batch of pre-bound schemacpp tools that receive ToolCallContext.
-  ///
-  /// Accepts the output of schemacpp::bind<Entity, ToolCallContext>(),
-  /// schemacpp::bind<ToolCallContext>(shared_ptr), or
-  /// schemacpp::ToolSet<ToolCallContext>::release() directly. As for
-  /// add(std::vector<schemacpp::BoundTool<>>&&), an empty batch, which is what
-  /// schemacpp::bind() returns for a null std::shared_ptr, registers nothing
-  /// and succeeds.
-  /// @param tools Bound tools to adopt, in registration order, passed as an
-  /// rvalue. They are consumed whether or not registration succeeds.
-  /// @return Success, an immediate validation/duplicate-name error, or
-  /// ErrorCategory::invalid_state for an inactive registry. Registered all or nothing.
-  [[nodiscard]] Status add(std::vector<schemacpp::BoundTool<ToolCallContext>>&& tools);
-
-  /// Registers every tool of a schemacpp::ToolSet that receives ToolCallContext.
-  ///
-  /// Identical to add(schemacpp::ToolSet<>&&).
-  /// @param set Tool set to empty into the registry, passed as an rvalue.
-  /// @return As add(std::vector<schemacpp::BoundTool<ToolCallContext>>&&).
-  [[nodiscard]] Status add(schemacpp::ToolSet<ToolCallContext>&& set);
-
-  /// Deleted: pre-bound tools hold move-only handlers and add() takes ownership
-  /// of them, so a BoundTool, a batch, or a ToolSet passed as an lvalue (or a
-  /// const rvalue) must be std::move'd in.
-  template <typename Bound>
-    requires detail::adoptable_pre_bound_tools<std::remove_const_t<Bound>>
-  Status add(Bound& tools) =
-      delete ("ToolRegistry::add takes ownership of pre-bound schemacpp tools (a "
-              "BoundTool, a std::vector of them, or a ToolSet), whose handlers are "
-              "move-only, so std::move them in");
+  /// Deleted: states the rule when some argument is pre-bound but not every
+  /// argument can be adopted.
+  template <typename... Sources>
+    requires((detail::pre_bound_tools<std::remove_cvref_t<Sources>> || ...) &&
+             !detail::tool_sources<Sources...>)
+  Status add(Sources&&... sources) =
+      delete ("ToolRegistry::add takes ownership of pre-bound schemacpp tools: every "
+              "argument must be a BoundTool, a std::vector of them or a ToolSet, bound "
+              "with no context or with harnesscpp::ToolCallContext, and moved in with "
+              "std::move");
 
   /// Registers a dynamic tool: a hand-written schema and a JSON handler.
   ///
@@ -424,11 +407,16 @@ public:
 private:
   class Impl;
 
-  // Registers tools that this class bound itself, whose schema mode it knows.
-  [[nodiscard]] Status add_generated(schemacpp::BoundTool<ToolCallContext> tool,
-                                     bool strict);
-  [[nodiscard]] Status
-  add_generated(std::vector<schemacpp::BoundTool<ToolCallContext>> tools, bool strict);
+  // Registers all of `batch` or nothing. `strict` becomes every ToolDefinition::strict.
+  [[nodiscard]] Status add_batch(std::vector<detail::PreBoundTool> batch, bool strict);
+
+  // Registers tools this class bound itself, whose schema mode it knows.
+  template <schemacpp::SchemaMode Mode, typename Source>
+  [[nodiscard]] Status add_generated(Source source) {
+    std::vector<detail::PreBoundTool> batch;
+    detail::take_tools(std::move(source), batch);
+    return add_batch(std::move(batch), Mode == schemacpp::SchemaMode::strict);
+  }
 
   std::unique_ptr<Impl> impl_;
 
@@ -444,10 +432,8 @@ Status ToolRegistry::add(ToolMetadata metadata, Handler&& handler,
   if constexpr (!problem.empty()) {
     return {};
   } else {
-    return add_generated(schemacpp::make_tool<Args, Mode, ToolCallContext>(
-                             metadata.name, metadata.description,
-                             std::forward<Handler>(handler), options),
-                         Mode == schemacpp::SchemaMode::strict);
+    return add_generated<Mode>(schemacpp::make_tool<Args, Mode, ToolCallContext>(
+        metadata.name, metadata.description, std::forward<Handler>(handler), options));
   }
 }
 
@@ -460,8 +446,8 @@ Status ToolRegistry::add(schemacpp::DecodeOptions options) {
   if constexpr (!problem.empty()) {
     return {};
   } else {
-    return add_generated(schemacpp::bind<Entity, Mode, ToolCallContext, Tools>(options),
-                         Mode == schemacpp::SchemaMode::strict);
+    return add_generated<Mode>(
+        schemacpp::bind<Entity, Mode, ToolCallContext, Tools>(options));
   }
 }
 
@@ -480,9 +466,8 @@ Status ToolRegistry::add(std::shared_ptr<Toolbox> toolbox,
           .message = "toolbox must not be null",
       });
     }
-    return add_generated(schemacpp::bind<Mode, ToolCallContext, Toolbox, Tools>(
-                             std::move(toolbox), options),
-                         Mode == schemacpp::SchemaMode::strict);
+    return add_generated<Mode>(schemacpp::bind<Mode, ToolCallContext, Toolbox, Tools>(
+        std::move(toolbox), options));
   }
 }
 
@@ -500,6 +485,14 @@ Status ToolRegistry::add(Toolbox&& toolbox, schemacpp::DecodeOptions options) {
     return add<Mode, Owned, Tools>(
         std::make_shared<Owned>(std::forward<Toolbox>(toolbox)), options);
   }
+}
+
+template <typename... Sources>
+  requires detail::tool_sources<Sources...>
+Status ToolRegistry::add(Sources&&... sources) {
+  std::vector<detail::PreBoundTool> batch;
+  (detail::take_tools(std::move(sources), batch), ...);
+  return add_batch(std::move(batch), false);
 }
 
 } // namespace harnesscpp

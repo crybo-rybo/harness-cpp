@@ -34,13 +34,9 @@ int main() {
   harnesscpp::ConversationConfig instructions;
   instructions.system_prompt = "Use order_status to look up orders.";
   auto conversation = harnesscpp::Conversation::create(instructions);
-  if (!conversation) {
-    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
-    return 1;
-  }
 
   const std::string question = "Where is order 1042?";
-  const auto reply = harness->send_and_wait(*conversation, question);
+  const auto reply = harness->send_and_wait(conversation, question);
   if (!reply) {
     std::cerr << harnesscpp::describe(reply.error()) << '\n';
     return 1;

@@ -24,13 +24,9 @@ int main() {
   }
 
   auto conversation = harnesscpp::Conversation::create();
-  if (!conversation) {
-    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
-    return 1;
-  }
 
   const std::string question = "Is the moon made of cheese?";
-  const auto answer = harness->ask<Verdict>(*conversation, question);
+  const auto answer = harness->ask<Verdict>(conversation, question);
   if (!answer) {
     std::cerr << harnesscpp::describe(answer.error()) << '\n';
     return 1;

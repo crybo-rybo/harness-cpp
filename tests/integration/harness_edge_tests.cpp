@@ -45,17 +45,16 @@ TEST_CASE("moved-from public runtime handles remain safely observable") {
   auto harness_result = harnesscpp::Harness::create(config);
   REQUIRE(harness_result);
   auto harness = std::move(*harness_result);
-  auto conversation_result = harnesscpp::Conversation::create();
-  REQUIRE(conversation_result);
-  auto conversation = std::move(*conversation_result);
+  auto moved_conversation = harnesscpp::Conversation::create();
+  auto conversation = std::move(moved_conversation);
 
   CHECK(harness_result->update().callbacks_delivered == 0);
-  CHECK(conversation_result->empty());
-  CHECK(conversation_result->message_count() == 0);
+  CHECK(moved_conversation.empty());
+  CHECK(moved_conversation.message_count() == 0);
   auto inactive_send = harness_result->send(conversation, "question");
   REQUIRE_FALSE(inactive_send);
   CHECK(inactive_send.error().category == harnesscpp::ErrorCategory::invalid_state);
-  auto moved_conversation_send = harness.send(*conversation_result, "question");
+  auto moved_conversation_send = harness.send(moved_conversation, "question");
   REQUIRE_FALSE(moved_conversation_send);
 
   const auto& const_tools = std::as_const(harness).tools();
@@ -95,8 +94,7 @@ TEST_CASE("a completed turn publishes its history, busy state, and finished flag
   auto fixture =
       make_harness_fixture(test_config(), {scripted_response(completed_stream)});
   auto& harness = fixture.harness;
-  auto conversation =
-      unwrap(harnesscpp::Conversation::create({.system_prompt = "Be brief."}));
+  auto conversation = harnesscpp::Conversation::create({.system_prompt = "Be brief."});
   CHECK(conversation.system_prompt() == "Be brief.");
   CHECK_FALSE(conversation.busy());
 
@@ -213,12 +211,10 @@ TEST_CASE("construction and synchronous admission failures are immediate") {
   auto prompted = harnesscpp::Conversation::create({.system_prompt = "too large"});
   auto empty = harnesscpp::Conversation::create();
   REQUIRE(harness);
-  REQUIRE(prompted);
-  REQUIRE(empty);
-  CHECK_FALSE(harness->send(*empty, ""));
-  CHECK_FALSE(harness->send(*prompted, "x"));
-  CHECK_FALSE(harness->send(*empty, "xx"));
-  CHECK_FALSE(harness->send_and_wait(*empty, ""));
+  CHECK_FALSE(harness->send(empty, ""));
+  CHECK_FALSE(harness->send(prompted, "x"));
+  CHECK_FALSE(harness->send(empty, "xx"));
+  CHECK_FALSE(harness->send_and_wait(empty, ""));
 }
 
 TEST_CASE("a rejected send leaves the conversation and tool registry reusable") {
@@ -290,7 +286,7 @@ TEST_CASE("accepted results redact the configured API key from correlation field
                   },
                   scripted_response(completed_stream, config.api_key),
               });
-  auto completed_conversation = unwrap(harnesscpp::Conversation::create());
+  auto completed_conversation = harnesscpp::Conversation::create();
 
   const auto failure =
       fixture.harness.send_and_wait(fixture.conversation, "redact the failure");
@@ -383,7 +379,7 @@ TEST_CASE("send_and_wait disconnects its turn when another turn's callback throw
           .on_text_delta =
               [](std::string_view) { throw std::runtime_error("host callback"); },
       }));
-  auto second = unwrap(harnesscpp::Conversation::create());
+  auto second = harnesscpp::Conversation::create();
 
   REQUIRE_THROWS_AS(fixture.harness.send_and_wait(second, "second"),
                     std::runtime_error);

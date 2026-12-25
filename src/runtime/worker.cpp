@@ -196,23 +196,10 @@ WorkerActor::WorkerActor(Config config, std::unique_ptr<ProviderAdapter> provide
                          std::shared_ptr<Transport> transport,
                          std::shared_ptr<CommandQueue> commands,
                          std::shared_ptr<EventQueue> events,
-                         WorkerEnvironment environment)
+                         const std::uint64_t retry_jitter_seed)
     : config_(std::move(config)), provider_(std::move(provider)),
       transport_(std::move(transport)), commands_(std::move(commands)),
-      events_(std::move(events)), retry_jitter_seed_(environment.retry_jitter_seed),
-      time_(std::move(environment.time)) {
-  // An empty member means production: the real steady clock and the real
-  // deadline wait on the command queue.
-  if (!time_.now) {
-    time_.now = [] { return std::chrono::steady_clock::now(); };
-  }
-  if (!time_.wait_until) {
-    time_.wait_until = [](CommandQueue& queue, const std::stop_token& stopped,
-                          const MachineTimePoint deadline) {
-      return queue.wait_pop_until(stopped, deadline);
-    };
-  }
-}
+      events_(std::move(events)), retry_jitter_seed_(retry_jitter_seed) {}
 
 struct WorkerActor::AttemptState {
   explicit AttemptState(const ResourceLimits& limits)
@@ -294,7 +281,7 @@ void WorkerActor::process_turn(SendTurnCommand&& command,
   };
   auto action = command.cancelled->load(std::memory_order_acquire)
                     ? machine.cancel()
-                    : machine.begin(time_.now());
+                    : machine.begin(std::chrono::steady_clock::now());
 
   while (!stopped.stop_requested()) {
     if (!action) {
@@ -343,7 +330,7 @@ WorkerActor::failed_attempt(TurnMachine& machine, Error error, const TurnId turn
     error.attempt = attempt;
   }
   return machine.on_attempt_failed(
-      std::move(error), time_.now(), retry_after,
+      std::move(error), std::chrono::steady_clock::now(), retry_after,
       retry_jitter_sample(retry_jitter_seed_, turn_id, attempt));
 }
 
@@ -438,14 +425,14 @@ WorkerActor::wait_for_retry(TurnMachine& machine, const ScheduleRetryWake& wake,
                             const std::shared_ptr<std::atomic<bool>>& cancelled,
                             const std::stop_token& stopped) {
   while (!stopped.stop_requested() && !cancelled->load(std::memory_order_acquire)) {
-    if (auto command = time_.wait_until(*commands_, stopped, wake.deadline)) {
+    if (auto command = commands_->wait_pop_until(stopped, wake.deadline)) {
       accept_command(std::move(*command));
       continue;
     }
     if (stopped.stop_requested() || cancelled->load(std::memory_order_acquire)) {
       break;
     }
-    const auto now = time_.now();
+    const auto now = std::chrono::steady_clock::now();
     if (now >= wake.deadline) {
       return machine.on_retry_wake(now);
     }
@@ -467,7 +454,8 @@ WorkerActor::wait_for_tool(TurnMachine& machine, const SendTurnCommand& turn,
     if (auto* result = std::get_if<ToolResultCommand>(&*command);
         result != nullptr && result->turn_id == turn.turn_id) {
       return result->result
-                 ? machine.on_tool_result(std::move(*result->result), time_.now())
+                 ? machine.on_tool_result(std::move(*result->result),
+                                          std::chrono::steady_clock::now())
                  : machine.on_tool_failure(std::move(result->result.error()));
     }
     if (auto* accepted = std::get_if<AnswerAcceptedCommand>(&*command);
@@ -566,7 +554,7 @@ void WorkerActor::publish_unhandled_failure(const TurnId turn_id) noexcept {
                               "worker could not process the accepted turn", turn_id),
     });
   } catch (...) {
-    // Allocation failure is outside harnesscpp's semantic-failure contract. The
+    // Allocation failure is outside harness-cpp's semantic-failure contract. The
     // thread boundary still never permits an exception to escape.
     return;
   }

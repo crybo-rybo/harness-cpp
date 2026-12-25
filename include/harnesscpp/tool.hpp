@@ -1,9 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/turn_id.hpp>
-#include <harnesscpp/unique_function.hpp>
 #include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
@@ -60,22 +60,22 @@ struct ToolCallContext {
 
 /// Move-only type-erased dynamic tool handler.
 ///
-/// The input is a canonical JSON object: harnesscpp has checked that the arguments
+/// The input is a canonical JSON object: harness-cpp has checked that the arguments
 /// parse and form an object, and nothing more. They are not checked against the
-/// registered input_schema, because harnesscpp does not perform general JSON Schema
+/// registered input_schema, because harness-cpp does not perform general JSON Schema
 /// validation; the handler owns that check, and returning harnesscpp::tool_error()
 /// tells the model what was wrong so it can correct the call. A successful return must
 /// contain valid JSON. Reflected tools, registered through ToolRegistry::add(), instead
 /// get a generated decoder that enforces the schema it generates, unless a
 /// schemacpp::DecodeOptions given at registration lets it accept more than the schema
 /// states.
-using ToolHandler = UniqueFunction<Result<schemacpp::Json>(schemacpp::Json)>;
+using ToolHandler = std::move_only_function<Result<schemacpp::Json>(schemacpp::Json)>;
 
 /// Move-only type-erased dynamic tool handler that also receives its call identity.
 ///
 /// Identical to ToolHandler apart from the leading ToolCallContext, whose string
 /// views are borrowed for the invocation only.
-using ContextualToolHandler =
-    UniqueFunction<Result<schemacpp::Json>(const ToolCallContext&, schemacpp::Json)>;
+using ContextualToolHandler = std::move_only_function<Result<schemacpp::Json>(
+    const ToolCallContext&, schemacpp::Json)>;
 
 } // namespace harnesscpp

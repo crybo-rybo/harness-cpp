@@ -17,10 +17,6 @@
 
 namespace harnesscpp {
 
-namespace detail {
-class HarnessTestAccess;
-} // namespace detail
-
 /// Configured runtime that owns tools, network state, worker I/O, and callback
 /// delivery.
 ///
@@ -52,7 +48,7 @@ public:
   /// @return Success, or ErrorCategory::invalid_config describing the first problem.
   [[nodiscard]] static Status validate(const Config& config);
 
-  /// Cancels outstanding work, stops harnesscpp-owned I/O, and joins the worker.
+  /// Cancels outstanding work, stops harness-cpp-owned I/O, and joins the worker.
   ///
   /// A request in flight is abandoned without waiting for the server. Undelivered
   /// callbacks are discarded once destruction begins.
@@ -265,8 +261,6 @@ private:
                                                  std::optional<ResponseFormat> format);
 
   std::unique_ptr<Impl> impl_;
-
-  friend class detail::HarnessTestAccess;
 };
 
 template <typename Answer, schemacpp::SchemaMode Mode>

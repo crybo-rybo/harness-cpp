@@ -56,17 +56,13 @@ Start a conversation. Tell the model when to use the tool.
 harnesscpp::ConversationConfig instructions;
 instructions.system_prompt = "Use order_status to look up orders.";
 auto conversation = harnesscpp::Conversation::create(instructions);
-if (!conversation) {
-    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
-    return 1;
-}
 ```
 
 Pass the customer's question to `send_and_wait()`.
 
 ```cpp
 const std::string question = "Where is order 1042?";
-const auto reply = harness->send_and_wait(*conversation, question);
+const auto reply = harness->send_and_wait(conversation, question);
 if (!reply) {
     std::cerr << harnesscpp::describe(reply.error()) << '\n';
     return 1;
@@ -105,7 +101,7 @@ Pass the type to `ask<T>()`. This example needs no order lookup.
 const std::string request =
     "Extract the order number and item from this message. "
     "'Where are the headphones I bought in order 1042?'";
-const auto answer = harness->ask<OrderInquiry>(*conversation, request);
+const auto answer = harness->ask<OrderInquiry>(conversation, request);
 if (!answer) {
     std::cerr << harnesscpp::describe(answer.error()) << '\n';
     return 1;
@@ -132,7 +128,7 @@ callbacks.on_text_delta = [](std::string_view text) {
 
 const std::string follow_up =
     "Write a short update for the customer. Order 1042 is due by 6 PM.";
-auto turn = harness->send(*conversation, follow_up, std::move(callbacks));
+auto turn = harness->send(conversation, follow_up, std::move(callbacks));
 if (!turn) {
     std::cerr << harnesscpp::describe(turn.error()) << '\n';
     return 1;

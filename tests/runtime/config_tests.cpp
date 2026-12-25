@@ -55,7 +55,7 @@ constexpr std::string_view bad_timeouts =
     "transport timeouts must be greater than 0 (transfer may be unset)";
 constexpr std::string_view bad_header = "extra header name or value is invalid";
 constexpr std::string_view header_collision =
-    "extra header collides with a harnesscpp-managed header";
+    "extra header collides with a harness-cpp-managed header";
 constexpr std::string_view bad_path =
     "proxy or CA bundle path contains invalid characters";
 

@@ -131,11 +131,10 @@ TEST_CASE("OpenAI-compatible config drives a fragmented transactional tool round
       }));
   auto conversation = harnesscpp::Conversation::create(
       {.system_prompt = "Use the lookup tool before answering."});
-  REQUIRE(conversation);
   std::vector<std::string> timeline;
   std::optional<harnesscpp::Completion> completion;
   auto turn =
-      harness.send(*conversation, "Weather in Boston?",
+      harness.send(conversation, "Weather in Boston?",
                    {
                        .on_tool_call =
                            [&](const harnesscpp::ToolCall& call) {
@@ -158,7 +157,7 @@ TEST_CASE("OpenAI-compatible config drives a fragmented transactional tool round
   CHECK(completion->usage.input_tokens == 13);
   CHECK(completion->usage.output_tokens == 5);
   CHECK(completion->provider_request_id == "openai-final-request");
-  CHECK(conversation->message_count() == 4);
+  CHECK(conversation.message_count() == 4);
 
   const auto recorded = server.requests();
   REQUIRE(recorded.size() == 2);
