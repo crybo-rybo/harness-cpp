@@ -18,6 +18,8 @@ static_assert(std::to_underlying(harnesscpp::FinishReason::length) == 1);
 static_assert(std::to_underlying(harnesscpp::FinishReason::tool_use) == 2);
 static_assert(std::to_underlying(harnesscpp::FinishReason::unknown) == 3);
 static_assert(std::to_underlying(harnesscpp::FinishReason::tool_round_limit) == 4);
+static_assert(std::to_underlying(harnesscpp::ErrorCategory::cancelled) == 11);
+static_assert(std::to_underlying(harnesscpp::ErrorCategory::refused) == 12);
 
 // TurnId::operator bool is explicit and constexpr: zero is invalid, nonzero names
 // an accepted turn.
@@ -242,6 +244,42 @@ static_assert(requires(harnesscpp::Harness& harness,
 
 namespace {
 
+bool enumerators_have_names() {
+  return to_string(harnesscpp::ErrorCategory::invalid_config) == "invalid_config" &&
+         to_string(harnesscpp::ErrorCategory::refused) == "refused" &&
+         to_string(static_cast<harnesscpp::ErrorCategory>(200)) == "unknown" &&
+         to_string(harnesscpp::FinishReason::completed) == "completed" &&
+         to_string(harnesscpp::FinishReason::tool_round_limit) == "tool_round_limit" &&
+         to_string(static_cast<harnesscpp::FinishReason>(200)) == "unknown";
+}
+
+bool errors_describe_themselves_in_one_line() {
+  const harnesscpp::Error full{
+      .category = harnesscpp::ErrorCategory::protocol,
+      .http_status = 404,
+      .message = "provider rejected the request",
+      .provider_detail = "openai:not_found_error",
+      .provider_message = "model \"x\" not found",
+      .provider_request_id = "req_1",
+  };
+  const harnesscpp::Error partial{
+      .category = harnesscpp::ErrorCategory::tool,
+      .message = "$.a is required\n$.b is required",
+      .provider_request_id = "req_2",
+  };
+  const harnesscpp::Error messy{
+      .category = harnesscpp::ErrorCategory::protocol,
+      .message = "line one\r\nline two\x1b[31m\x7f\xC2\x9B caf\xC3\xA9",
+  };
+  return describe(full) ==
+             "protocol: provider rejected the request (HTTP 404, "
+             "openai:not_found_error, request req_1): model \"x\" not found" &&
+         describe(partial) == "tool: $.a is required $.b is required (request req_2)" &&
+         describe(messy) == "protocol: line one line two[31m caf\xC3\xA9" &&
+         describe(harnesscpp::Error{.category = harnesscpp::ErrorCategory::busy}) ==
+             "busy";
+}
+
 struct LvalueSink {
   void operator()(std::string_view) & {}
 };
@@ -430,10 +468,9 @@ int main() {
   // The runtime checks that live in their own functions, run in one pass so
   // main stays within the complexity limit as the list grows.
   constexpr std::array runtime_checks{
-      &move_only_callback_works,
-      &nonvoid_callable_in_void_signature_works,
-      &null_pointer_callables_are_empty,
-      &moved_from_turn_handle_is_inert,
+      &enumerators_have_names,           &errors_describe_themselves_in_one_line,
+      &move_only_callback_works,         &nonvoid_callable_in_void_signature_works,
+      &null_pointer_callables_are_empty, &moved_from_turn_handle_is_inert,
   };
   return std::ranges::all_of(runtime_checks, [](const auto check) { return check(); })
              ? 0

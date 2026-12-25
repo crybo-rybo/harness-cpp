@@ -268,14 +268,17 @@ error_category(const std::string_view token) noexcept {
 }
 
 // A provider-reported stream error: rate limits and server-side failures are
-// retryable, and the detail carries the namespaced, already-sanitized token.
+// retryable, and the detail carries the namespaced, already-sanitized token. The
+// payload is the whole error event, which also holds the provider's explanation.
 [[nodiscard]] inline Error provider_error(const ErrorCategory category,
                                           const std::string_view message,
-                                          std::string detail) {
+                                          std::string detail,
+                                          const schemacpp::JsonView& payload) {
   const auto retryable =
       category == ErrorCategory::rate_limit || category == ErrorCategory::network;
   Error error = make_error(category, std::string{message}, retryable);
   error.provider_detail = std::move(detail);
+  error.provider_message = transport_policy::provider_message(payload);
   return error;
 }
 
@@ -320,7 +323,9 @@ inline void append_text_delta(std::string& dst, std::string text,
 }
 
 // Appends a tool-argument fragment, rejecting it first when it would grow the
-// destination past the configured budget.
+// destination past the configured budget. Nothing here checks that the arguments are
+// JSON: only TurnMachine does, because it also knows whether the token limit cut
+// them short.
 [[nodiscard]] inline Status append_tool_arguments(std::string& destination,
                                                   const std::string_view fragment,
                                                   const std::size_t limit,
@@ -330,14 +335,6 @@ inline void append_text_delta(std::string& dst, std::string text,
   }
   destination.append(fragment);
   return {};
-}
-
-[[nodiscard]] inline Status finalize_tool_arguments(std::string& arguments,
-                                                    const std::string_view message) {
-  if (arguments.empty()) {
-    arguments = "{}";
-  }
-  return validate_json_object(arguments, ErrorCategory::protocol, message);
 }
 
 } // namespace harnesscpp::detail

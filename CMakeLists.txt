@@ -162,6 +162,7 @@ target_link_libraries(
 add_library(
   harnesscpp
   STATIC
+    src/core/describe.cpp
     src/machine/turn_machine.cpp
     src/provider/anthropic.cpp
     src/provider/openai.cpp

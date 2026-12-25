@@ -7,6 +7,7 @@
 #include <optional>
 #include <schemacpp/error.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace harnesscpp {
@@ -29,7 +30,8 @@ enum class ErrorCategory : std::uint8_t {
   network,
   /// Provider output violated the selected wire protocol.
   protocol,
-  /// A configured admission, payload, or memory bound was exceeded.
+  /// A configured admission, payload, or memory bound was exceeded, or the model
+  /// reached its output token limit without a usable response.
   resource_limit,
   /// Tool dispatch, arguments, or results were invalid.
   tool,
@@ -37,15 +39,23 @@ enum class ErrorCategory : std::uint8_t {
   max_tool_rounds,
   /// The turn was cancelled cooperatively.
   cancelled,
+  /// The model or a provider's safety filter declined the request. The turn is
+  /// rolled back even if some text was streamed first.
+  refused,
 };
+
+/// Returns the enumerator's name, such as "rate_limit".
+/// @param category Category to name.
+/// @return A string with static lifetime; "unknown" for a value outside the enum.
+[[nodiscard]] std::string_view to_string(ErrorCategory category) noexcept;
 
 /// Error value used across every public fallible operation.
 ///
-/// Provider-supplied fields are sanitized before they reach this boundary. API keys,
-/// auth headers, prompt content, and tool content are never intentionally included.
+/// Config::api_key is removed from every error that ends a turn. harnesscpp's own
+/// text never includes auth headers, prompt content, or tool content, but
+/// `provider_message` holds the provider's words, which may quote the request.
 /// `model_message` is the one field a host fills itself, and harnesscpp forwards it
-/// verbatim to the provider; the worker's API-key redaction runs on attempt errors,
-/// not on tool results, so the host owns secret hygiene there.
+/// verbatim to the provider without redaction, so the host owns secret hygiene there.
 struct Error {
   // Keep the scalar header together: Error is carried by value through expected
   // and event queues, so separating these fields adds padding to every instance.
@@ -61,8 +71,20 @@ struct Error {
   std::uint32_t attempt{};
   /// Human-readable harnesscpp diagnostic.
   std::string message{};
-  /// Sanitized provider diagnostic, when one is safe and available.
+  /// The provider's identifier for the error, prefixed with the dialect, such as
+  /// "openai:not_found_error". Empty when the provider sent none that is a plain
+  /// token.
   std::string provider_detail{};
+  /// The provider's own explanation of a failed request, an error reported inside
+  /// the stream, or a refusal. Empty when it sent none.
+  ///
+  /// This is untrusted text for a developer. It may quote parts of the request, so
+  /// do not show it to end users or send it to a model as it is. harnesscpp removes
+  /// invalid UTF-8 and control characters, replaces each Config::api_key with
+  /// `[redacted]` (on token boundaries when the key is shorter than 8 characters, so
+  /// a placeholder does not garble ordinary words), and keeps at most 1 KiB. Other
+  /// secrets, such as those in Config::extra_headers, are not recognized.
+  std::string provider_message{};
   /// Provider-requested retry delay, when supplied and valid.
   std::optional<std::chrono::milliseconds> retry_after{};
   /// Correlated turn, when the failure belongs to an accepted turn.
@@ -87,6 +109,18 @@ struct Error {
   /// Parser error position relative to the JSON input being parsed, if available.
   std::optional<schemacpp::JsonLocation> json_location{};
 };
+
+/// Describes an error in one line for a log or a command-line program.
+///
+/// The line holds the category, the message, and whichever of the HTTP status,
+/// provider detail, request identifier, and provider message are present:
+/// `protocol: provider rejected the request (HTTP 404, openai:not_found_error,
+/// request req_1): model "x" not found`. It ends with Error::provider_message, so it
+/// is for developers and not for end users. The format may change; read the fields to
+/// make decisions.
+/// @param error Error to describe.
+/// @return One line of text without a trailing line break.
+[[nodiscard]] std::string describe(const Error& error);
 
 /// Builds an ErrorCategory::tool error whose message reaches the model.
 ///

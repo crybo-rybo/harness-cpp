@@ -45,7 +45,7 @@ Register the function once on a [configured harness](examples/quickstart.cpp).
 auto& tools = harness->tools();
 const auto added = tools.add<^^order_status>();
 if (!added) {
-    std::cerr << added.error().message << '\n';
+    std::cerr << harnesscpp::describe(added.error()) << '\n';
     return 1;
 }
 ```
@@ -57,7 +57,7 @@ harnesscpp::ConversationConfig instructions;
 instructions.system_prompt = "Use order_status to look up orders.";
 auto conversation = harnesscpp::Conversation::create(instructions);
 if (!conversation) {
-    std::cerr << conversation.error().message << '\n';
+    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
     return 1;
 }
 ```
@@ -68,7 +68,7 @@ Pass the customer's question to `send_and_wait()`.
 const std::string question = "Where is order 1042?";
 const auto reply = harness->send_and_wait(*conversation, question);
 if (!reply) {
-    std::cerr << reply.error().message << '\n';
+    std::cerr << harnesscpp::describe(reply.error()) << '\n';
     return 1;
 }
 std::cout << reply->text << '\n';
@@ -107,7 +107,7 @@ const std::string request =
     "'Where are the headphones I bought in order 1042?'";
 const auto answer = harness->ask<OrderInquiry>(*conversation, request);
 if (!answer) {
-    std::cerr << answer.error().message << '\n';
+    std::cerr << harnesscpp::describe(answer.error()) << '\n';
     return 1;
 }
 
@@ -134,7 +134,7 @@ const std::string follow_up =
     "Write a short update for the customer. Order 1042 is due by 6 PM.";
 auto turn = harness->send(*conversation, follow_up, std::move(callbacks));
 if (!turn) {
-    std::cerr << turn.error().message << '\n';
+    std::cerr << harnesscpp::describe(turn.error()) << '\n';
     return 1;
 }
 

@@ -252,6 +252,14 @@ TEST_CASE("model completion validates tool call identities and arguments") {
     check_rejected_response(tool_response({tool_call("call-1", "lookup", "[]")}),
                             ErrorCategory::protocol);
   }
+
+  SECTION("a call that streamed no arguments has an empty object") {
+    auto machine = make_machine();
+    begin(machine);
+    const auto action =
+        machine.on_model_completed(tool_response({tool_call("call-1", "ping", "")}));
+    CHECK(only_tool_call(action).call.arguments.text == "{}");
+  }
 }
 
 TEST_CASE("tool argument byte limit is exact and checked before dispatch") {

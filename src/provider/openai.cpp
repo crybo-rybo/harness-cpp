@@ -300,9 +300,12 @@ struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiToolFragme
 };
 
 // `function_call` is the deprecated legacy field: any value but null is refused.
+// `refusal` streams the model's explanation in place of `content` when it declines;
+// it was not always in the protocol, so a server's own use of the name is ignored.
 struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiDelta {
   std::optional<schemacpp::literal<"assistant">> role;
   std::optional<std::string> content;
+  [[= schemacpp::default_on_error]] std::optional<std::string> refusal;
   std::optional<std::vector<OpenAiToolFragment>> tool_calls;
   std::optional<schemacpp::Json> function_call;
 };
@@ -378,8 +381,7 @@ struct[[
 
 // Picks the token that names the error. A "type" or "code" string that maps to a
 // specific category wins, type first; otherwise the first of the two that is
-// present labels a protocol error, and a numeric "code" is the last resort. The
-// provider's message and the raw body are never surfaced.
+// present labels a protocol error, and a numeric "code" is the last resort.
 [[nodiscard]] Error stream_error(const schemacpp::JsonView& root) {
   constexpr auto message =
       std::string_view{"OpenAI-compatible stream returned an error"};
@@ -397,7 +399,7 @@ struct[[
     if (*token) {
       const auto category = openai_error_category(**token);
       if (category != ErrorCategory::protocol) {
-        return provider_error(category, message, "openai:" + **token);
+        return provider_error(category, message, "openai:" + **token, root);
       }
     }
   }
@@ -405,7 +407,7 @@ struct[[
   if (!type && !code && numeric != nullptr) {
     token = std::to_string(*numeric);
   }
-  return provider_error(ErrorCategory::protocol, message, "openai:" + token);
+  return provider_error(ErrorCategory::protocol, message, "openai:" + token, root);
 }
 
 // Records a streamed tool id or name. Either may repeat across fragments, but
@@ -470,21 +472,18 @@ struct Decoder {
     return {};
   }
 
+  // A response that was refused or that reached its token limit may end anywhere,
+  // even before a call's name. Its calls still go to TurnMachine, which fails the
+  // turn with the real cause and runs none of them.
   [[nodiscard]] Status finalize_tools() {
+    const auto cut_short = state.response.refusal.has_value() ||
+                           state.response.finish_reason == FinishReason::length;
     std::size_t expected_index = 0;
     for (auto& tool : decode.tool_calls) {
-      if (tool.index != expected_index || tool.id.empty() || tool.name.empty() ||
-          !tool.typed) {
+      if (!cut_short && (tool.index != expected_index || tool.id.empty() ||
+                         tool.name.empty() || !tool.typed)) {
         return err(ErrorCategory::protocol,
                    "OpenAI streamed tool calls are incomplete or noncontiguous");
-      }
-      // The stream layer only proves the arguments are a JSON object and
-      // forwards the bytes as received; TurnMachine owns the single
-      // canonicalization pass.
-      if (auto status = finalize_tool_arguments(
-              tool.arguments, "OpenAI streamed tool arguments must be a JSON object");
-          !status) {
-        return status;
       }
       state.response.content.push_back(ToolCallBlock{
           .id = std::move(tool.id),
@@ -514,6 +513,12 @@ struct Decoder {
     return {};
   }
 
+  [[nodiscard]] ModelRefusal& refusal() {
+    state.semantic_output_consumed = true;
+    auto& refusal = state.response.refusal;
+    return refusal ? *refusal : refusal.emplace();
+  }
+
   [[nodiscard]] Status apply_choice(OpenAiChunk& chunk) {
     auto& choice = chunk.choices.front();
     if (decode.finish_observed) {
@@ -527,6 +532,13 @@ struct Decoder {
     if (auto text = apply_text_delta(choice.delta.content); !text) {
       return text;
     }
+    if (choice.delta.refusal && !choice.delta.refusal->empty()) {
+      auto& message = refusal().message;
+      if (message.size() < transport_policy::maximum_error_body_bytes) {
+        message.append(std::string_view{*choice.delta.refusal}.substr(
+            0, transport_policy::maximum_error_body_bytes - message.size()));
+      }
+    }
     if (choice.delta.tool_calls) {
       for (const auto& fragment : *choice.delta.tool_calls) {
         if (auto applied = apply_tool_fragment(fragment); !applied) {
@@ -538,14 +550,14 @@ struct Decoder {
     if (!choice.finish_reason) {
       return {};
     }
+    if (*choice.finish_reason == "content_filter") {
+      refusal().detail = "openai:content_filter";
+    }
     return decode_finish(*choice.finish_reason)
-        .and_then([this](const FinishReason finish) -> Status {
-          if (auto finalized = finalize_tools(); !finalized) {
-            return finalized;
-          }
+        .and_then([this](const FinishReason finish) {
           state.response.finish_reason = finish;
           decode.finish_observed = true;
-          return {};
+          return finalize_tools();
         });
   }
 

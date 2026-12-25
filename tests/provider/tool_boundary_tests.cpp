@@ -129,20 +129,6 @@ TEST_CASE("Anthropic streamed argument limit rejects before appending") {
   }
 }
 
-TEST_CASE("Anthropic stream rejects malformed JSON assembled from valid deltas") {
-  const auto adapter = anthropic_adapter();
-  ProviderDecodeState state;
-  start_message(*adapter, state);
-  start_tool(*adapter, state, 0, "call-1", "lookup");
-  append_arguments(*adapter, state, 0, R"({\"x\":)");
-  append_arguments(*adapter, state, 0, "]}");
-
-  require_protocol(decode(*adapter, "content_block_stop",
-                          R"({"type":"content_block_stop","index":0})", state));
-  CHECK(std::get<ToolCallBlock>(state.response.content.front()).arguments.text ==
-        R"({"x":]})");
-}
-
 TEST_CASE("Anthropic preserves complete input but starts a fresh buffer for deltas") {
   const auto adapter = anthropic_adapter();
   // Keep duplicate names visible to the turn machine's pre-dispatch check.
@@ -159,14 +145,4 @@ TEST_CASE("Anthropic preserves complete input but starts a fresh buffer for delt
     REQUIRE(*streamed);
     CHECK(std::get<ToolCallBlock>(**streamed).arguments.text.empty());
   }
-}
-
-TEST_CASE("Anthropic assembled deltas require a JSON object root") {
-  const auto adapter = anthropic_adapter();
-  ProviderDecodeState state;
-  start_message(*adapter, state);
-  start_tool(*adapter, state, 0, "call-1", "lookup");
-  append_arguments(*adapter, state, 0, R"([1,2])");
-  require_protocol(decode(*adapter, "content_block_stop",
-                          R"({"type":"content_block_stop","index":0})", state));
 }

@@ -431,7 +431,7 @@ TEST_CASE("non-retryable categories terminate without a wake") {
       ErrorCategory::invalid_argument, ErrorCategory::busy,
       ErrorCategory::authentication,   ErrorCategory::protocol,
       ErrorCategory::resource_limit,   ErrorCategory::tool,
-      ErrorCategory::max_tool_rounds,
+      ErrorCategory::max_tool_rounds,  ErrorCategory::refused,
   };
 
   for (const auto category : categories) {

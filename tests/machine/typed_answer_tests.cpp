@@ -180,7 +180,7 @@ TEST_CASE("two answers in one response are both refused") {
   CHECK(commit.transcript[2].role == Role::assistant);
 }
 
-TEST_CASE("a typed turn whose response calls no tool fails with protocol") {
+TEST_CASE("a typed turn whose response calls no tool fails with the reason") {
   SECTION("the server ignored the required tool choice") {
     auto machine = make_typed_machine();
     begin(machine);
@@ -199,10 +199,10 @@ TEST_CASE("a typed turn whose response calls no tool fails with protocol") {
     truncated.finish_reason = harnesscpp::FinishReason::length;
     const auto failed = machine.on_model_completed(truncated);
     const auto& error = expect_action<ErrorEvent>(failed).error;
-    CHECK(error.category == harnesscpp::ErrorCategory::protocol);
+    CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
     CHECK(error.message ==
-          "model output reached its token limit before calling the response tool "
-          "\"respond\"");
+          "model output reached its token limit (SamplingConfig::max_tokens = 1024) "
+          "before calling the response tool \"respond\"");
   }
 }
 

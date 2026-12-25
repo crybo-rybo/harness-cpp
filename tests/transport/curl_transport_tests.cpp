@@ -369,7 +369,7 @@ TEST_CASE("curl transport rejects malformed response framing") {
   CHECK(body.empty());
 }
 
-TEST_CASE("curl transport maps HTTP failures without leaking request data") {
+TEST_CASE("curl transport confines an echoed request to the provider message") {
   struct Case {
     int status;
     ErrorCategory category;
@@ -417,12 +417,11 @@ TEST_CASE("curl transport maps HTTP failures without leaking request data") {
       CHECK_FALSE(result.error().retry_after);
     }
     CHECK(body.empty());
+    // The transport does not know the API key. The worker redacts it from the
+    // provider's words before the error leaves the library.
+    CHECK(result.error().provider_message == plain_body);
     CHECK(result.error().message.find("test-key-never-log") == std::string::npos);
     CHECK(result.error().message.find("request-body-never-log") == std::string::npos);
-    CHECK(result.error().provider_detail.find("test-key-never-log") ==
-          std::string::npos);
-    CHECK(result.error().provider_detail.find("request-body-never-log") ==
-          std::string::npos);
     CHECK(result.error().provider_detail == test_case.provider_detail);
   }
 }

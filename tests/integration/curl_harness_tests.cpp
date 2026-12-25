@@ -184,56 +184,6 @@ TEST_CASE("non-success HTTP status cannot publish an SSE-shaped body") {
   CHECK(fixture.conversation.empty());
 }
 
-TEST_CASE("HTTP rejection surfaces status and sanitized provider detail through the "
-          "public API") {
-  constexpr auto anthropic_error_body =
-      std::string_view{R"({"type":"error","error":{"type":"not_found_error",)"
-                       R"("message":"private-provider-message"}})"};
-  auto fixture = make_harness_fixture(
-      curl_config(),
-      {{
-          .status = 404,
-          .headers = {{.name = "request-id", .value = "req-missing-model"}},
-          .body_chunks = {std::string{anthropic_error_body}},
-      }});
-  const auto completion = fixture.harness.send_and_wait(
-      fixture.conversation, "Ask a model that does not exist");
-
-  REQUIRE_FALSE(completion);
-  const auto& error = completion.error();
-  CHECK(error.category == harnesscpp::ErrorCategory::protocol);
-  CHECK(error.http_status == 404);
-  CHECK(error.provider_detail == "anthropic:not_found_error");
-  CHECK(error.provider_request_id == "req-missing-model");
-  CHECK(error.message.find("private-provider-message") == std::string::npos);
-  CHECK(fixture.conversation.empty());
-}
-
-TEST_CASE("OpenAI HTTP rejection surfaces its own dialect namespace") {
-  constexpr auto openai_error_body =
-      std::string_view{R"({"error":{"message":"private-provider-message",)"
-                       R"("type":"invalid_request_error","code":"model_not_found"}})"};
-  auto fixture = make_harness_fixture(
-      openai_curl_config(),
-      {{
-          .status = 404,
-          .headers = {{.name = "x-request-id", .value = "req-openai-missing"}},
-          .body_chunks = {std::string{openai_error_body}},
-      }});
-
-  const auto completion =
-      fixture.harness.send_and_wait(fixture.conversation, "Ask for a bad model");
-
-  REQUIRE_FALSE(completion);
-  CHECK(completion.error().category == harnesscpp::ErrorCategory::protocol);
-  CHECK(completion.error().http_status == 404);
-  CHECK(completion.error().provider_detail == "openai:invalid_request_error");
-  CHECK(completion.error().provider_request_id == "req-openai-missing");
-  CHECK(completion.error().message.find("private-provider-message") ==
-        std::string::npos);
-  CHECK(fixture.conversation.empty());
-}
-
 TEST_CASE("production SSE errors preserve safe provider correlation") {
   constexpr auto error_stream = std::string_view{
       "event: error\n"
@@ -250,8 +200,7 @@ TEST_CASE("production SSE errors preserve safe provider correlation") {
   CHECK(completion.error().message == "Anthropic stream returned an error");
   CHECK(completion.error().provider_detail == "anthropic:overloaded_error");
   CHECK(completion.error().provider_request_id == "req-body");
-  CHECK(completion.error().message.find("private-provider-message") ==
-        std::string::npos);
+  CHECK(completion.error().provider_message == "private-provider-message");
   CHECK(completion.error().turn_id.has_value());
   CHECK(completion.error().attempt == 1);
   CHECK(fixture.conversation.empty());

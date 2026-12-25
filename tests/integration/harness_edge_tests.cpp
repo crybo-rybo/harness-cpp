@@ -24,7 +24,7 @@ const std::string correlated_stream =
 // A single text delta larger than the part of the test's tightened event-queue
 // budget left for streamed events once the terminal reserve is held back.
 [[nodiscard]] std::string large_delta_stream() {
-  return anthropic_text_stream(std::string(600, 'x'), "msg_large", {}, 1, 1);
+  return anthropic_text_stream(std::string(2049, 'x'), "msg_large", {}, 1, 1);
 }
 
 [[nodiscard]] harnesscpp::ToolDefinition tool() {
@@ -259,7 +259,7 @@ TEST_CASE("oversized terminal diagnostics are bounded before publication") {
       "event: error\ndata: "
       R"({"type":"error","error":{"type":"overloaded_error","message":"busy"},)"
       R"("request_id":")" +
-      std::string(600, 'r') + "\"}\n\n";
+      std::string(2049, 'r') + "\"}\n\n";
   auto fixture = make_harness_fixture(test_config(), {scripted_response(error_stream)});
 
   auto completion =
@@ -270,6 +270,7 @@ TEST_CASE("oversized terminal diagnostics are bounded before publication") {
   CHECK(completion.error().message ==
         "turn failed; diagnostic exceeded the event buffer");
   CHECK(completion.error().provider_detail.empty());
+  CHECK(completion.error().provider_message.empty());
   CHECK(completion.error().provider_request_id.empty());
   CHECK(completion.error().turn_id);
   CHECK(completion.error().attempt == 1);
@@ -312,7 +313,7 @@ TEST_CASE("accepted results redact the configured API key from correlation field
 // dropped rather than failing the turn.
 TEST_CASE("a completion is never charged against the queue limit") {
   auto config = test_config();
-  config.limits.max_queued_event_bytes_per_turn = 1024;
+  config.limits.max_queued_event_bytes_per_turn = 4096;
 
   SECTION("a correlation id within the terminal reserve is delivered intact") {
     auto fixture = make_harness_fixture(
@@ -329,7 +330,7 @@ TEST_CASE("a completion is never charged against the queue limit") {
   SECTION("a correlation id past the terminal reserve is dropped, not failed") {
     auto fixture = make_harness_fixture(
         config, {scripted_response(anthropic_text_stream(
-                    "coverage answer", "msg_large_id", std::string(600, 'r')))});
+                    "coverage answer", "msg_large_id", std::string(2049, 'r')))});
 
     auto completion =
         fixture.harness.send_and_wait(fixture.conversation, "oversized completion");
@@ -343,7 +344,7 @@ TEST_CASE("a completion is never charged against the queue limit") {
 
 TEST_CASE("an oversized streamed delta terminates with a queue-limit error") {
   auto config = test_config();
-  config.limits.max_queued_event_bytes_per_turn = 1024;
+  config.limits.max_queued_event_bytes_per_turn = 4096;
   auto fixture =
       make_harness_fixture(config, {scripted_response(large_delta_stream())});
 
