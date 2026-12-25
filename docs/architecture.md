@@ -54,9 +54,9 @@ objects alive through the last callback or until the harness is destroyed.
 | Action on a [Turn](../include/harnesscpp/turn.hpp) | Effect |
 |---|---|
 | Drop the handle | The turn and its callbacks continue. |
-| `cancel()` | Request cancellation. Continue pumping to observe the outcome. |
+| `cancel()` | Abandon the request in flight without waiting for the server. Continue pumping to observe the outcome. |
 | `disconnect()` | Stop callbacks. Tool execution and history updates can continue. |
-| Destroy the harness | Cancel outstanding work, discard pending callbacks and join the worker. |
+| Destroy the harness | Cancel outstanding work, discard pending callbacks and join the worker. This does not wait for the server either. |
 
 See the [frame-loop example](../examples/main_loop.cpp) and
 [tool controls](guide.md#refuse-or-limit-tool-calls).

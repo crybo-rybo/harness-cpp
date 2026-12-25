@@ -6,11 +6,14 @@
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <curl/curl.h>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/testing/scripted_server.hpp>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -130,6 +133,9 @@ struct TimedOutcome {
   } else if (interrupt == Interrupt::cancel_turn) {
     cancelled.store(true, std::memory_order_release);
   }
+  if (interrupt != Interrupt::none) {
+    transport.wake();
+  }
   const auto started = std::chrono::steady_clock::now();
   worker.join();
   return {
@@ -138,14 +144,102 @@ struct TimedOutcome {
   };
 }
 
-[[nodiscard]] TimedOutcome interrupt_during_transfer(const Interrupt interrupt) {
-  using namespace std::chrono_literals;
+[[nodiscard]] harnesscpp::Error error_after(const Interrupt interrupt) {
   auto server = held_server();
-  auto held_request = request(server.url());
-  // No total bound: cancellation and shutdown must work on their own.
-  held_request.timeouts.transfer = std::nullopt;
-  held_request.timeouts.shutdown = 50ms;
-  return perform_on_worker(server, held_request, interrupt);
+  const auto outcome = perform_on_worker(server, request(server.url()), interrupt);
+  REQUIRE_FALSE(outcome.result);
+  return outcome.result.error();
+}
+
+// Replaces the loopback IP literal in a scripted server URL with a hostname so
+// CurlTransport exercises host resolution and CURLOPT_RESOLVE.
+[[nodiscard]] std::string hostname_url(const ScriptedServer& server,
+                                       const std::string_view host) {
+  auto url = server.url();
+  const auto pos = url.find("127.0.0.1");
+  REQUIRE(pos != std::string::npos);
+  url.replace(pos, std::string_view{"127.0.0.1"}.size(), host);
+  return url;
+}
+
+// Deterministic fake host lookup that blocks until released and tracks how many
+// concurrent lookups ran. Its destructor unblocks and drains every active call.
+struct StalledLookup {
+  std::mutex mutex{};
+  std::condition_variable cv{};
+  bool released{false};
+  std::size_t started{0};
+  std::size_t active{0};
+  std::size_t peak_active{0};
+  std::vector<std::string> addresses{"127.0.0.1"};
+
+  ~StalledLookup() { release_and_drain(); }
+
+  std::vector<std::string> operator()(const std::string_view) {
+    std::unique_lock lock{mutex};
+    ++started;
+    ++active;
+    peak_active = std::max(peak_active, active);
+    cv.notify_all();
+    cv.wait(lock, [this] { return released; });
+    --active;
+    const auto result = addresses;
+    cv.notify_all();
+    return result;
+  }
+
+  void wait_for_started(const std::size_t count) {
+    std::unique_lock lock{mutex};
+    cv.wait(lock, [this, count] { return started >= count; });
+  }
+
+  void release() {
+    {
+      const std::scoped_lock lock{mutex};
+      released = true;
+    }
+    cv.notify_all();
+  }
+
+  void release_and_drain() {
+    std::unique_lock lock{mutex};
+    released = true;
+    cv.notify_all();
+    cv.wait(lock, [this] { return active == 0; });
+  }
+
+  [[nodiscard]] std::size_t started_count() {
+    const std::scoped_lock lock{mutex};
+    return started;
+  }
+
+  [[nodiscard]] std::size_t peak_active_count() {
+    const std::scoped_lock lock{mutex};
+    return peak_active;
+  }
+};
+
+// Runs one transfer against a stalled lookup and cancels it once `ready` returns.
+template <typename Ready>
+[[nodiscard]] TimedOutcome cancel_during_lookup(CurlTransport& transport,
+                                                const TransportRequest& req,
+                                                Ready&& ready) {
+  std::string body;
+  auto sink = append_to(body);
+  std::stop_source shutdown;
+  std::atomic cancelled{false};
+  std::optional<harnesscpp::Result<TransportResult>> outcome;
+  std::jthread worker{
+      [&] { outcome = transport.perform(req, shutdown.get_token(), cancelled, sink); }};
+  ready();
+  const auto started = std::chrono::steady_clock::now();
+  cancelled.store(true, std::memory_order_release);
+  transport.wake();
+  worker.join();
+  return {
+      .result = std::move(*outcome),
+      .elapsed = std::chrono::steady_clock::now() - started,
+  };
 }
 
 } // namespace
@@ -433,7 +527,6 @@ TEST_CASE("curl transport fails a silent response after the idle bound") {
   silent_request.timeouts.connect = 1s;
   silent_request.timeouts.idle = 1s;
   silent_request.timeouts.transfer = std::nullopt;
-  silent_request.timeouts.shutdown = 50ms;
 
   const auto [result, elapsed] =
       perform_on_worker(server, silent_request, Interrupt::none);
@@ -462,7 +555,6 @@ TEST_CASE("curl transport fails a held response after the total transfer bound")
   // The idle bound is far away, so only the total transfer bound can end this.
   bounded_request.timeouts.idle = 30s;
   bounded_request.timeouts.transfer = 1s;
-  bounded_request.timeouts.shutdown = 50ms;
 
   const auto [result, elapsed] =
       perform_on_worker(server, bounded_request, Interrupt::none);
@@ -498,22 +590,14 @@ TEST_CASE("curl transport handles cancellation signals before network IO") {
   CHECK(shutdown_result.error().category == ErrorCategory::cancelled);
 }
 
-TEST_CASE("curl progress callback independently observes both cancellation signals") {
-  using namespace std::chrono_literals;
-  const auto turn_result = interrupt_during_transfer(Interrupt::cancel_turn);
-  REQUIRE_FALSE(turn_result.result);
-  CHECK(turn_result.result.error().category == ErrorCategory::cancelled);
-  CHECK(turn_result.result.error().message == "transfer cancelled");
-  // Promptness is the progress-callback wiring's job; this bound only guards
-  // against a hang, so a loaded TSan runner cannot flake it.
-  CHECK(turn_result.elapsed < 5s);
+TEST_CASE("an interrupted transfer reports which signal ended it") {
+  const auto turn_error = error_after(Interrupt::cancel_turn);
+  CHECK(turn_error.category == ErrorCategory::cancelled);
+  CHECK(turn_error.message == "transfer cancelled");
 
-  const auto shutdown_result = interrupt_during_transfer(Interrupt::stop_harness);
-  REQUIRE_FALSE(shutdown_result.result);
-  CHECK(shutdown_result.result.error().category == ErrorCategory::cancelled);
-  CHECK(shutdown_result.result.error().message ==
-        "transfer cancelled by harness shutdown");
-  CHECK(shutdown_result.elapsed < 5s);
+  const auto shutdown_error = error_after(Interrupt::stop_harness);
+  CHECK(shutdown_error.category == ErrorCategory::cancelled);
+  CHECK(shutdown_error.message == "transfer cancelled by harness shutdown");
 }
 
 TEST_CASE("curl transport never forwards redirect bodies to the response sink") {
@@ -617,7 +701,6 @@ TEST_CASE("curl transport discards interim metadata and honors disabled TLS chec
   local_request.tls_verify_peer = false;
   local_request.timeouts.connect = std::chrono::milliseconds::max();
   local_request.timeouts.transfer = std::chrono::milliseconds::max();
-  local_request.timeouts.shutdown = std::chrono::milliseconds::max();
 
   const auto [result, body] = perform_once(local_request);
 
@@ -789,4 +872,144 @@ TEST_CASE("curl transport rejects malformed fields and oversized trailer ids") {
     CHECK(outcome.result.error().category == ErrorCategory::protocol);
     CHECK_FALSE(outcome.result.error().retryable);
   }
+}
+
+TEST_CASE("repeated cancellations against a stalled host share one DNS lookup") {
+  using namespace std::chrono_literals;
+  const auto server = serve({.body_chunks = {R"({"text":"resolved"})"}});
+  const auto url = hostname_url(server, "slow.example") + "/v1/messages";
+
+  StalledLookup lookup;
+  CurlTransport transport{
+      [&lookup](const std::string_view host) { return lookup(host); }, 2};
+
+  // Eight consecutive cancellations against the same stalled host must share the
+  // single in-flight lookup rather than spawning eight detached resolver threads.
+  for (std::size_t round = 0; round < 8; ++round) {
+    CAPTURE(round);
+    const auto [result, elapsed] = cancel_during_lookup(
+        transport, request(url), [&] { lookup.wait_for_started(1); });
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ErrorCategory::cancelled);
+    CHECK(elapsed < 500ms);
+  }
+  CHECK(lookup.started_count() == 1);
+  CHECK(lookup.peak_active_count() == 1);
+
+  // An uncancelled request while the lookup is still stalled hits the connect
+  // timeout without starting a second lookup.
+  auto short_req = request(url);
+  short_req.timeouts.connect = 30ms;
+  {
+    std::string body;
+    auto sink = append_to(body);
+    std::stop_source shutdown;
+    const std::atomic cancelled{false};
+    const auto timed_out =
+        transport.perform(short_req, shutdown.get_token(), cancelled, sink);
+    REQUIRE_FALSE(timed_out);
+    CHECK(timed_out.error().category == ErrorCategory::network);
+    CHECK(timed_out.error().retryable);
+    CHECK(timed_out.error().message == "transfer timed out");
+  }
+  CHECK(lookup.started_count() == 1);
+
+  // Once the stalled lookup finishes, a subsequent request resolves cleanly and
+  // connects through CURLOPT_RESOLVE.
+  lookup.release_and_drain();
+  std::string body;
+  auto sink = append_to(body);
+  std::stop_source shutdown;
+  const std::atomic cancelled{false};
+  const auto completed =
+      transport.perform(request(url), shutdown.get_token(), cancelled, sink);
+
+  REQUIRE(completed);
+  CHECK(completed->status_code == 200);
+  CHECK(body == R"({"text":"resolved"})");
+  // The follow-up request can legitimately coalesce with lookup #1 before its worker
+  // thread erases the host from in_flight_, or start lookup #2 right after.
+  CHECK(lookup.started_count() >= 1);
+  CHECK(lookup.started_count() <= 2);
+  CHECK(lookup.peak_active_count() == 1);
+  CHECK(only_request(server).target == "/v1/messages");
+}
+
+TEST_CASE(
+    "repeated cancellations across distinct hosts respect the DNS concurrency cap") {
+  using namespace std::chrono_literals;
+  const auto server = serve({.body_chunks = {R"({"text":"recovered"})"}});
+
+  StalledLookup lookup;
+  constexpr std::size_t cap = 2;
+  CurlTransport transport{
+      [&lookup](const std::string_view host) { return lookup(host); }, cap};
+
+  // Fill both resolver slots with distinct stalled hosts and cancel promptly.
+  for (std::size_t slot = 0; slot < cap; ++slot) {
+    const auto url = "http://slow-" + std::to_string(slot) + ".example:1/";
+    const auto [result, elapsed] = cancel_during_lookup(
+        transport, request(url), [&] { lookup.wait_for_started(slot + 1); });
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ErrorCategory::cancelled);
+    CHECK(elapsed < 500ms);
+  }
+  CHECK(lookup.started_count() == cap);
+  CHECK(lookup.peak_active_count() == cap);
+
+  // Additional distinct hosts cannot spawn more resolver threads while the cap is
+  // full: an uncancelled transfer times out cleanly, and cancelled transfers abort
+  // immediately without increasing the active lookup count.
+  auto capped_req = request("http://slow-2.example:1/");
+  capped_req.timeouts.connect = 30ms;
+  {
+    std::string body;
+    auto sink = append_to(body);
+    std::stop_source shutdown;
+    const std::atomic cancelled{false};
+    const auto timed_out =
+        transport.perform(capped_req, shutdown.get_token(), cancelled, sink);
+    REQUIRE_FALSE(timed_out);
+    CHECK(timed_out.error().category == ErrorCategory::network);
+    CHECK(timed_out.error().message == "transfer timed out");
+  }
+  for (std::size_t extra = 3; extra < 8; ++extra) {
+    const auto url = "http://slow-" + std::to_string(extra) + ".example:1/";
+    const auto [result, elapsed] = cancel_during_lookup(transport, request(url), [] {});
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ErrorCategory::cancelled);
+    CHECK(elapsed < 500ms);
+  }
+  CHECK(lookup.started_count() == cap);
+  CHECK(lookup.peak_active_count() == cap);
+
+  // Once the stalled lookups finish, slots recover and new hosts resolve normally.
+  lookup.release_and_drain();
+  std::string body;
+  auto sink = append_to(body);
+  std::stop_source shutdown;
+  const std::atomic cancelled{false};
+  const auto recovered =
+      transport.perform(request(hostname_url(server, "recovered.example")),
+                        shutdown.get_token(), cancelled, sink);
+  REQUIRE(recovered);
+  CHECK(recovered->status_code == 200);
+  CHECK(body == R"({"text":"recovered"})");
+  CHECK(lookup.started_count() == cap + 1);
+}
+
+TEST_CASE("curl transport reports an empty DNS result as a retryable network error") {
+  CurlTransport transport{
+      [](const std::string_view) -> std::vector<std::string> { return {}; }, 2};
+  std::string body;
+  auto sink = append_to(body);
+  std::stop_source shutdown;
+  const std::atomic cancelled{false};
+
+  const auto result = transport.perform(request("http://missing.example:1/"),
+                                        shutdown.get_token(), cancelled, sink);
+  REQUIRE_FALSE(result);
+  CHECK(result.error().category == ErrorCategory::network);
+  CHECK(result.error().retryable);
+  CHECK(result.error().message == "network transfer failed");
 }

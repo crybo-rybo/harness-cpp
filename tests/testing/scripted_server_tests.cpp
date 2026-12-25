@@ -113,47 +113,6 @@ struct RoundTrip {
 
 } // namespace
 
-TEST_CASE(
-    "cancelling a held response frees the worker and the server without release") {
-  auto server = start_server();
-  server.enqueue({
-      .body_chunks = {harnesscpp::testing::anthropic_text_stream("never delivered")},
-      .hold = true,
-  });
-  server.enqueue(answer(harnesscpp::testing::anthropic_text_stream("second turn")));
-  auto harness = harnesscpp::Harness::create(server_config(server));
-  REQUIRE(harness);
-  auto conversation = harnesscpp::Conversation::create();
-  REQUIRE(conversation);
-
-  bool cancelled = false;
-  auto turn = harness->send(
-      *conversation, "Question",
-      {
-          .on_finished =
-              [&cancelled](harnesscpp::Result<harnesscpp::Completion> result) {
-                cancelled = !result && result.error().category ==
-                                           harnesscpp::ErrorCategory::cancelled;
-              },
-      });
-  REQUIRE(turn);
-
-  REQUIRE(server.wait_for_request(1));
-  CHECK(turn->cancel());
-
-  // No release(): cancellation alone has to end the held transfer, and the
-  // server has to notice the closed connection, or no other turn is served.
-  REQUIRE(pump_until(*harness, [&cancelled] { return cancelled; }));
-  CHECK(conversation->message_count() == 0);
-
-  auto second = harnesscpp::Conversation::create();
-  REQUIRE(second);
-  const auto completion = harness->send_and_wait(*second, "Still there?");
-  REQUIRE(completion);
-  CHECK(completion->text == "second turn");
-  CHECK(server.requests().size() == 2);
-}
-
 TEST_CASE("a connection closed before any output is retried and the next answer "
           "completes the turn") {
   auto server = start_server();

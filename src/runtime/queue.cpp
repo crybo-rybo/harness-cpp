@@ -1,5 +1,7 @@
 #include "runtime/queue.hpp"
 
+#include "kernel/transport/transport.hpp"
+
 #include <algorithm>
 #include <cassert>
 #include <string>
@@ -65,12 +67,18 @@ std::size_t event_payload_bytes(const WorkerEvent& event) noexcept {
       event);
 }
 
+CommandQueue::CommandQueue(std::shared_ptr<Transport> transport)
+    : transport_(std::move(transport)) {}
+
 void CommandQueue::push(WorkerCommand command) {
   {
     const std::scoped_lock lock{mutex_};
     values_.push_back(std::move(command));
   }
   ready_.notify_one();
+  if (transport_) {
+    transport_->wake();
+  }
 }
 
 WorkerCommand CommandQueue::take_front() {
@@ -216,9 +224,9 @@ std::size_t EventQueue::size() const {
   return values_.size();
 }
 
-bool EventQueue::wait_for_data(const std::chrono::milliseconds timeout) {
+void EventQueue::wait_for_data() {
   std::unique_lock lock{mutex_};
-  return ready_.wait_for(lock, timeout, [this] { return !values_.empty(); });
+  ready_.wait(lock, [this] { return !values_.empty(); });
 }
 
 } // namespace harnesscpp::detail

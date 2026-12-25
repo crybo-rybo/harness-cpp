@@ -193,7 +193,7 @@ observed_refusal(ModelResponse& response, const std::string_view fallback_reques
 } // namespace
 
 WorkerActor::WorkerActor(Config config, std::unique_ptr<ProviderAdapter> provider,
-                         std::unique_ptr<Transport> transport,
+                         std::shared_ptr<Transport> transport,
                          std::shared_ptr<CommandQueue> commands,
                          std::shared_ptr<EventQueue> events,
                          WorkerEnvironment environment)
@@ -230,6 +230,9 @@ struct WorkerActor::AttemptState {
 };
 
 void WorkerActor::run(const std::stop_token& stopped) noexcept {
+  // A wait on the command queue sees a stop request by itself; one on the network
+  // has to be woken.
+  const std::stop_callback wake_transport{stopped, [this] { transport_->wake(); }};
   while (!stopped.stop_requested()) {
     if (pending_.empty()) {
       auto command = commands_->wait_pop(stopped);

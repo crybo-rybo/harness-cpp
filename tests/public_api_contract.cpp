@@ -57,7 +57,6 @@ static_assert(default_config.retry.max_elapsed == std::chrono::seconds{30});
 static_assert(default_config.timeouts.connect == std::chrono::seconds{10});
 static_assert(default_config.timeouts.idle == std::chrono::seconds{120});
 static_assert(!default_config.timeouts.transfer.has_value());
-static_assert(default_config.timeouts.shutdown == std::chrono::seconds{2});
 static_assert(default_config.tls_verify_peer);
 static_assert(default_config.ca_bundle_path.empty());
 static_assert(default_config.proxy.empty());
