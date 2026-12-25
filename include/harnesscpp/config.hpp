@@ -143,8 +143,10 @@ struct ResourceLimits {
   /// Maximum Conversation payload bytes, including the system prompt, text, tool
   /// identifiers and names, and serialized arguments/results. JSON envelope syntax
   /// and allocator overhead are excluded. The limit covers committed history plus
-  /// the pending exchange and is checked by the Harness, not by from_json().
-  /// Conversation::keep_last_turns() makes room.
+  /// the pending exchange and is checked by the Harness, not by from_json(). Claude's
+  /// intra-turn reasoning is bounded separately up to the remaining turn budget so it
+  /// does not take committed bytes from tool results or completions, and is dropped at
+  /// the end of the turn. Conversation::keep_last_turns() makes room.
   std::size_t max_conversation_bytes{std::size_t{16} * 1024 * 1024};
 };
 
@@ -174,6 +176,21 @@ struct Config {
   SamplingConfig sampling{.max_tokens = 4096};
   /// Reasoning behavior requested from the provider.
   ReasoningMode reasoning_mode{ReasoningMode::provider_default};
+  /// Whether requests ask Claude to cache their prompt, so that the next tool round or
+  /// turn reads what it repeats at a tenth of the input price or less.
+  ///
+  /// Opt-in (`false` by default): what a request adds is written to the cache for five
+  /// minutes at 1.25 times the input price. Enable it for multi-round or multi-turn
+  /// Anthropic workloads whose prompts are followed up within five minutes, and leave
+  /// it off for one-shot prompts or Anthropic-compatible endpoints that reject a
+  /// top-level `cache_control`. Claude leaves a prompt below the model's minimum size
+  /// uncached, at no extra cost.
+  ///
+  /// Only the Anthropic dialect supports this; Harness::create() and
+  /// Harness::validate() reject `prompt_caching = true` with the OpenAI-compatible
+  /// dialect, whose servers cache on their own. Usage reports what was read and
+  /// written.
+  bool prompt_caching{false};
   /// Retry behavior for transient pre-output failures.
   RetryPolicy retry{};
   /// Network time bounds.

@@ -208,8 +208,7 @@ TEST_CASE("Anthropic stream rejects events after the completion claims the respo
   CHECK(late.error().category == ErrorCategory::protocol);
 }
 
-// An Anthropic-compatible server can send thinking without a request for it.
-// Each skipped block still holds its index.
+// Current Claude models think without being asked to. Each block holds its index.
 constexpr std::string_view thinking_stream = R"(event: message_start
 data: {"type":"message_start","message":{"type":"message","content":[],"stop_reason":null}}
 
@@ -257,7 +256,7 @@ data: {"type":"message_stop"}
 
 )";
 
-TEST_CASE("Anthropic stream decoder skips thinking and redacted thinking blocks") {
+TEST_CASE("Anthropic stream decoder keeps thinking apart from the content") {
   const auto adapter = make_provider_adapter(ProviderDialect::anthropic);
   REQUIRE(adapter);
   ProviderDecodeState state{};
@@ -274,4 +273,11 @@ TEST_CASE("Anthropic stream decoder skips thinking and redacted thinking blocks"
   CHECK(tool.name == "lookup");
   CHECK(tool.arguments.text == R"({"city":"Boston"})");
   CHECK(completed.finish_reason == FinishReason::tool_use);
+  REQUIRE(completed.thinking.size() == 2);
+  CHECK(completed.thinking[0].position == 0);
+  const auto& text = std::get<ThinkingText>(completed.thinking[0].value);
+  CHECK(text.thinking == "Hidden reasoning.");
+  CHECK(text.signature == "c2lnbmF0dXJl");
+  CHECK(completed.thinking[1].position == 0);
+  CHECK(std::get<RedactedThinking>(completed.thinking[1].value).data == "cmVkYWN0ZWQ=");
 }

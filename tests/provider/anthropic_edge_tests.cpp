@@ -140,6 +140,36 @@ TEST_CASE("Anthropic finish and usage decoding covers every wire variant") {
   REQUIRE_FALSE(apply_usage(R"({"usage":{"input_tokens":"7"}})", usage));
   REQUIRE_FALSE(apply_usage(R"({"usage":{"output_tokens":"9"}})", usage));
 }
+TEST_CASE("Anthropic input usage adds up the three counts Claude reports") {
+  const auto adapter = anthropic_adapter();
+  ProviderDecodeState state;
+  REQUIRE(decode(
+      *adapter, "message_start",
+      R"({"type":"message_start","message":{"type":"message","content":[],"stop_reason":null,"usage":{"input_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":1}}})",
+      state));
+  const auto& usage = state.response.usage;
+  CHECK(usage.input_tokens == 1205);
+  CHECK(usage.cached_input_tokens == 1000);
+  CHECK(usage.cache_write_input_tokens == 200);
+  // The counts are cumulative, and one that is missing or null has not changed.
+  REQUIRE(decode(
+      *adapter, "message_delta",
+      R"({"type":"message_delta","delta":{"stop_reason":null},"usage":{"input_tokens":7,"cache_read_input_tokens":null,"output_tokens":9}})",
+      state));
+  CHECK(usage.input_tokens == 1207);
+  CHECK(usage.cached_input_tokens == 1000);
+  CHECK(usage.cache_write_input_tokens == 200);
+  CHECK(usage.output_tokens == 9);
+  for (const std::string_view member :
+       {"cache_read_input_tokens", "cache_creation_input_tokens"}) {
+    CAPTURE(member);
+    require_protocol(
+        decode(*adapter, "message_delta",
+               R"({"type":"message_delta","delta":{"stop_reason":null},"usage":{")" +
+                   std::string{member} + R"(":18446744073709551615}})",
+               state));
+  }
+}
 TEST_CASE("Anthropic reports output that could not match a schema, also mid-block") {
   const auto adapter = anthropic_adapter();
   constexpr std::string_view stopped =
@@ -304,7 +334,7 @@ TEST_CASE("Anthropic stream content deltas validate indexes, targets, and payloa
     require_protocol(decode(*adapter, "content_block_delta", body, tool));
   }
 }
-TEST_CASE("Anthropic stream skips thinking blocks but still validates them") {
+TEST_CASE("Anthropic stream validates thinking blocks and shows the host none") {
   const auto adapter = anthropic_adapter();
   constexpr std::array invalid_start{
       R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking"}})",
@@ -319,18 +349,23 @@ TEST_CASE("Anthropic stream skips thinking blocks but still validates them") {
   }
 
   // Thinking produces no event, no response block, and no semantic output, so
-  // a retry stays possible.
+  // a retry stays possible. Multiple signature_delta frames concatenate.
   auto thinking = started_state(*adapter, thinking_start);
   for (
       const auto body : {
           R"({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}})",
-          R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}})",
+          R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-"}})",
+          R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"part2"}})",
+          R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":""}})",
       }) {
     const auto skipped = decode(*adapter, "content_block_delta", body, thinking);
     REQUIRE(skipped);
     CHECK(skipped->empty());
   }
   CHECK(thinking.response.content.empty());
+  REQUIRE(thinking.response.thinking.size() == 1);
+  CHECK(std::get<ThinkingText>(thinking.response.thinking.front().value).signature ==
+        "sig-part2");
   CHECK_FALSE(thinking.semantic_output_consumed);
 
   constexpr std::array invalid_on_thinking{
@@ -356,7 +391,7 @@ TEST_CASE("Anthropic stream skips thinking blocks but still validates them") {
     require_protocol(decode(*adapter, "content_block_delta", body, text));
   }
 
-  // A skipped block holds its index: its stop is accepted, and the next block
+  // A thinking block holds its index: its stop is accepted, and the next block
   // takes the index after it.
   REQUIRE(decode(*adapter, "content_block_stop",
                  R"({"type":"content_block_stop","index":0})", thinking));
@@ -379,10 +414,36 @@ TEST_CASE("Anthropic stream skips thinking blocks but still validates them") {
       initial));
   REQUIRE(initial.response.content.size() == 1);
   CHECK(std::get<TextBlock>(initial.response.content.front()).text == "hi");
+  REQUIRE(initial.response.thinking.size() == 2);
+  CHECK(std::get<ThinkingText>(initial.response.thinking[0].value).signature == "sig");
   REQUIRE(decode(
       *adapter, "content_block_start",
       R"({"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}})",
       initial));
+}
+TEST_CASE("Anthropic closes the last block only for a response that stopped early") {
+  const auto adapter = anthropic_adapter();
+  const auto finish = [&adapter](const std::string_view reason) {
+    auto state = started_state(*adapter, thinking_start);
+    const auto body =
+        std::string{R"({"type":"message_delta","delta":{"stop_reason":")"} +
+        std::string{reason} + R"("}})";
+    if (!decode(*adapter, "message_delta", body, state)) {
+      return false;
+    }
+    REQUIRE(decode(*adapter, "message_stop", R"({"type":"message_stop"})", state));
+    return state.completed;
+  };
+  for (const auto reason : {"max_tokens", "model_context_window_exceeded", "refusal",
+                            "schema_enforcement_failed"}) {
+    CAPTURE(reason);
+    CHECK(finish(reason));
+  }
+  // The turn would go on with these, so a missing content_block_stop is an error.
+  for (const auto reason : {"end_turn", "stop_sequence", "tool_use"}) {
+    CAPTURE(reason);
+    CHECK_FALSE(finish(reason));
+  }
 }
 TEST_CASE("Anthropic stream message finish enforces lifecycle and usage") {
   const auto adapter = anthropic_adapter();

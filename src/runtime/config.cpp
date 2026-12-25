@@ -160,6 +160,9 @@ struct SamplingRules {
   if (auto status = validate_reasoning(config); !status) {
     return status;
   }
+  if (config.prompt_caching && config.dialect == ProviderDialect::openai_compatible) {
+    return invalid("prompt_caching requires the Anthropic provider dialect");
+  }
   return validate_sampling(config.sampling, config.dialect);
 }
 

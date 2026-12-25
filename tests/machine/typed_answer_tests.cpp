@@ -355,16 +355,43 @@ TEST_CASE("tool calls returned when no tools are available fail with protocol") 
 }
 
 TEST_CASE("a rejected answer and its correction must fit the exchange budget") {
+  auto response = text_response("Yes.");
+  response.thinking = {{.value = ThinkingText{.signature = "signature"}}};
+  // The size of the correction is the machine's own, so an unlimited turn measures it.
+  auto unlimited = make_typed_machine(true, tool_policy());
+  begin(unlimited);
+  const auto corrected = unlimited.on_model_completed(response, at(1ms));
+  const auto& messages = expect_action<IssueModelRequest>(corrected).request->messages;
+  REQUIRE(messages.size() == 3);
+  const auto needed =
+      message_payload_bytes(messages[1]) + message_payload_bytes(messages[2]);
+
   auto tools = tool_policy();
-  tools.max_exchange_bytes = 64;
+  tools.max_exchange_bytes = needed;
+  auto fitting = make_typed_machine(true, tools);
+  begin(fitting);
+  static_cast<void>(
+      expect_action<IssueModelRequest>(fitting.on_model_completed(response, at(1ms))));
+
+  tools.max_exchange_bytes = needed - 1;
   auto machine = make_typed_machine(true, tools);
   begin(machine);
-
-  const auto rejected = machine.on_model_completed(text_response("Yes."), at(1ms));
+  const auto rejected = machine.on_model_completed(response, at(1ms));
   const auto& error = expect_action<ErrorEvent>(rejected).error;
   CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
   CHECK(error.message ==
         "rejected answer exceeds the remaining Conversation byte limit");
+
+  // Thinking on a rejected answer is still bounded independently by max_exchange_bytes.
+  response.thinking = {{.value = ThinkingText{.thinking = std::string(needed + 1, 't'),
+                                              .signature = "sig"}}};
+  tools.max_exchange_bytes = needed;
+  auto over_thinking = make_typed_machine(true, tools);
+  begin(over_thinking);
+  const auto too_much_thinking =
+      over_thinking.on_model_completed(std::move(response), at(1ms));
+  CHECK(expect_action<ErrorEvent>(too_much_thinking).error.category ==
+        harnesscpp::ErrorCategory::resource_limit);
 }
 
 TEST_CASE("erased rejected answers refund their exchange bytes before commit") {

@@ -101,6 +101,7 @@ TEST_CASE("configuration accepts every valid shape") {
       with([](Config& c) { c.max_tool_calls_per_turn.reset(); }),
       with([](Config& c) { c.max_tool_calls_per_turn = 1; }),
       with([](Config& c) { c.timeouts.transfer = {}; }),
+      with([](Config& c) { c.prompt_caching = true; }),
       with([](Config& c) { c.reasoning_mode = harnesscpp::ReasoningMode::disabled; },
            openai_config()),
       // An unset max_tokens is omitted from the request; the server default applies.
@@ -227,6 +228,9 @@ TEST_CASE("configuration rejects each invalid field with its own message") {
              std::numeric_limits<std::uint8_t>::max());
        }),
        "reasoning_mode is invalid"},
+      {"OpenAI prompt caching",
+       with([](Config& c) { c.prompt_caching = true; }, openai_config()),
+       "prompt_caching requires the Anthropic provider dialect"},
       {"unknown dialect", with([](Config& c) {
          c.dialect = static_cast<harnesscpp::ProviderDialect>(
              std::numeric_limits<std::uint8_t>::max());
