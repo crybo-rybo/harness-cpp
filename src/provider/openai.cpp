@@ -66,13 +66,25 @@ struct OpenAiStreamOptions {
   schemacpp::literal<true> include_usage{};
 };
 
+struct[[= schemacpp::skip_null]] OpenAiJsonSchema {
+  std::string_view name;
+  std::optional<std::string_view> description;
+  const schemacpp::Json& schema;
+  StrictFlag strict;
+};
+
+struct OpenAiResponseFormat {
+  schemacpp::literal<"json_schema"> type{};
+  OpenAiJsonSchema json_schema;
+};
+
 struct[[= schemacpp::skip_null]] OpenAiBody {
   std::string_view model;
   std::vector<OpenAiMessage> messages;
   std::optional<std::vector<OpenAiTool>> tools;
-  // "required" makes the model call one of the offered tools on a typed turn;
-  // "none" disables further calls once an untyped turn spends its call budget.
-  std::optional<std::string_view> tool_choice;
+  // Disables further calls once a turn spends its call budget.
+  std::optional<schemacpp::literal<"none">> tool_choice;
+  std::optional<OpenAiResponseFormat> response_format;
   std::optional<double> temperature;
   std::optional<double> top_p;
   std::optional<std::uint32_t> max_tokens;
@@ -233,10 +245,24 @@ using JoinedText = std::deque<std::string>;
                     .name = tool.name,
                     .description = tool.description,
                     .parameters = tool.input_schema,
-                    .strict = strict_flag(tool),
+                    .strict = strict_flag(tool.strict),
                 },
         });
       });
+}
+
+[[nodiscard]] OpenAiResponseFormat response_format(const AnswerFormat& format) {
+  return OpenAiResponseFormat{
+      .json_schema =
+          {
+              .name = format.name,
+              .description = format.description.empty()
+                                 ? std::nullopt
+                                 : std::optional<std::string_view>{format.description},
+              .schema = format.wire_schema,
+              .strict = strict_flag(format.strict),
+          },
+  };
 }
 
 [[nodiscard]] Result<std::string> make_request_body(const Config& config,
@@ -261,16 +287,29 @@ using JoinedText = std::deque<std::string>;
     return std::unexpected(std::move(status.error()));
   }
 
+  if (request.answer_format) {
+    if (auto status =
+            embedded_object_root(request.answer_format->wire_schema.text,
+                                 "OpenAI answer schema must be a JSON object");
+        !status) {
+      return std::unexpected(std::move(status.error()));
+    }
+  }
+
   return encode_tools<OpenAiTool>(request, append_tool)
       .and_then([&](std::optional<std::vector<OpenAiTool>> tools) {
-        const auto has_tools = tools.has_value() && !tools->empty();
+        const auto disable_tools = tools.has_value() && request.disable_tools;
         const auto& sampling = request.sampling;
         const OpenAiBody body{
             .model = request.model,
             .messages = std::move(messages),
             .tools = std::move(tools),
-            .tool_choice = resolve_tool_choice<std::string_view>(has_tools, request,
-                                                                 "required", "none"),
+            .tool_choice = disable_tools ? std::optional{schemacpp::literal<"none">{}}
+                                         : std::nullopt,
+            .response_format =
+                request.answer_format
+                    ? std::optional{response_format(*request.answer_format)}
+                    : std::nullopt,
             .temperature = sampling.temperature,
             .top_p = sampling.top_p,
             .max_tokens = sampling.max_tokens,
@@ -583,6 +622,16 @@ struct Decoder {
 
 class OpenAiAdapter final : public ProviderAdapter {
 public:
+  [[nodiscard]] Result<AnswerFormat> answer_format(const schemacpp::Json& schema,
+                                                   const bool strict) const override {
+    return AnswerFormat{
+        .schema = schema,
+        .wire_schema = schema,
+        .strict = strict,
+        .beside_tools = true,
+    };
+  }
+
   [[nodiscard]] Result<TransportRequest>
   make_request(const Config& config, const ModelRequest& request) const override {
     return make_request_body(config, request).transform([&](std::string body) {

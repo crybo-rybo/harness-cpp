@@ -159,20 +159,25 @@ openai_tool_calls_json(const std::initializer_list<ToolUseBlock> blocks) {
 } // namespace stream_frames
 
 /// Builds the canonical six-event Anthropic text completion.
+///
+/// A typed turn's answer is such a text: pass the JSON object as `text`.
 /// @param text Assistant text delivered as one content delta.
 /// @param message_id Provider message identifier.
 /// @param request_id Correlation identifier carried in message_start; omitted
 /// when empty.
 /// @param input_tokens Prompt tokens reported by message_start.
 /// @param output_tokens Completion tokens reported by message_delta.
+/// @param stop_reason Anthropic stop reason reported by message_delta, such as
+/// `max_tokens` for a reply cut short or `refusal`.
 /// @return A complete Anthropic response body.
 [[nodiscard]] inline std::string anthropic_text_stream(
     const std::string_view text, const std::string_view message_id = "msg_test",
     const std::string_view request_id = {}, const std::uint32_t input_tokens = 2,
-    const std::uint32_t output_tokens = 2) {
+    const std::uint32_t output_tokens = 2,
+    const std::string_view stop_reason = "end_turn") {
   return stream_frames::anthropic_message_start(message_id, request_id, input_tokens) +
          stream_frames::anthropic_text_block(0, text) +
-         stream_frames::anthropic_message_end("end_turn", output_tokens);
+         stream_frames::anthropic_message_end(stop_reason, output_tokens);
 }
 
 /// Builds an Anthropic stream whose content is one or more tool_use blocks.
@@ -198,9 +203,7 @@ anthropic_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
 /// Builds an Anthropic stream whose content is a text block followed by one or
 /// more tool_use blocks.
 ///
-/// This is how a model typically answers a typed turn: a sentence of prose, then
-/// the call to the response tool carrying the answer. Reported output tokens are
-/// the block count, the text block included.
+/// Reported output tokens are the block count, the text block included.
 /// @param text Assistant text delivered as one content delta before the calls.
 /// @param blocks Calls the assistant announces after the text, in order.
 /// @param message_id Provider message identifier.
@@ -223,15 +226,19 @@ anthropic_text_tool_stream(const std::string_view text,
 ///
 /// A role chunk, one content delta, a finish chunk, a usage chunk, then the
 /// terminating sentinel. An empty `text` still emits the content delta, because
-/// a compatible server streaming nothing is itself a case worth scripting.
+/// a compatible server streaming nothing is itself a case worth scripting. A typed
+/// turn's answer is such a text: pass the JSON object as `text`.
 /// @param text Assistant text delivered as one content delta.
 /// @param completion_id Chat-completion identifier repeated by every chunk.
 /// @param prompt_tokens Prompt tokens reported by the usage chunk.
 /// @param completion_tokens Completion tokens reported by the usage chunk.
+/// @param finish_reason OpenAI finish reason reported by the finish chunk, such as
+/// `length` for a reply cut short or `content_filter`.
 /// @return A complete OpenAI-compatible response body.
 [[nodiscard]] inline std::string openai_text_stream(
     const std::string_view text, const std::string_view completion_id = "chatcmpl-test",
-    const std::uint32_t prompt_tokens = 4, const std::uint32_t completion_tokens = 2) {
+    const std::uint32_t prompt_tokens = 4, const std::uint32_t completion_tokens = 2,
+    const std::string_view finish_reason = "stop") {
   const auto prefix = stream_frames::openai_chunk_prefix(completion_id);
   return std::format(
       R"({0}[{{"index":0,"delta":{{"role":"assistant"}},"finish_reason":null}}]}})"
@@ -239,7 +246,7 @@ anthropic_text_tool_stream(const std::string_view text,
       R"({0}[{{"index":0,"delta":{{"content":{1}}},"finish_reason":null}}]}})"
       "\n\n{2}",
       prefix, schemacpp::escape_json_string(text),
-      stream_frames::openai_stream_end(prefix, "stop", prompt_tokens,
+      stream_frames::openai_stream_end(prefix, finish_reason, prompt_tokens,
                                        completion_tokens));
 }
 
@@ -271,10 +278,8 @@ openai_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
 /// Builds an OpenAI-compatible stream that delivers text and then announces one
 /// or more tool calls.
 ///
-/// This is how a model typically answers a typed turn: a sentence of prose, then
-/// the call to the response tool carrying the answer. The finish reason is a
-/// parameter because a server forcing a tool call may report `stop` rather than
-/// `tool_calls`, which is itself a case worth scripting.
+/// The finish reason is a parameter because a stream cut short or filtered
+/// mid-call is itself a case worth scripting.
 /// @param text Assistant text delivered as one content delta before the calls.
 /// @param blocks Calls the assistant announces, in tool_calls order.
 /// @param completion_id Chat-completion identifier repeated by every chunk.

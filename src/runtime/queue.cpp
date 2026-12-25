@@ -43,6 +43,8 @@ std::size_t event_payload_bytes(const WorkerEvent& event) noexcept {
           return value.text.size();
         } else if constexpr (std::is_same_v<Event, ToolCallEvent>) {
           return tool_call_bytes(value);
+        } else if constexpr (std::is_same_v<Event, AnswerEvent>) {
+          return value.answer.text.size();
         } else if constexpr (std::is_same_v<Event, CompletionEvent>) {
           // The transcript and the calls dropped at the tool-round limit are
           // already reserved against the Conversation budget, and delivery only

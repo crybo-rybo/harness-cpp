@@ -381,61 +381,50 @@ TEST_CASE("send() refuses a moved-from ToolRegistry in ConversationConfig::tools
   CHECK(added.error().category == ErrorCategory::invalid_state);
 }
 
-TEST_CASE("structured turns check response-format collisions against "
-          "ConversationConfig::tools") {
+TEST_CASE("structured turns do not collide with ConversationConfig::tools or "
+          "Harness::tools() names") {
   struct Note {
     std::string text{};
   };
   constexpr auto dialect = ProviderDialect::anthropic;
-  auto fixture = make_harness_fixture(
-      config_for(dialect),
-      {tool_reply(dialect, "look", R"({"text":"dusk"})", "answer-look"),
-       tool_reply(dialect, "respond", R"({"text":"done"})", "answer-respond")});
+  const auto note_schema = std::string{schemacpp::input_schema_v<Note>};
+  auto fixture = make_harness_fixture(config_for(dialect),
+                                      {text_reply(dialect, R"({"text":"sold"})"),
+                                       text_reply(dialect, R"({"text":"dusk"})"),
+                                       text_reply(dialect, R"({"text":"done"})")});
   auto& harness = fixture.harness;
   REQUIRE(harness.tools().add<^^look>());
   REQUIRE(harness.tools().add_dynamic(
-      {.name = "respond", .input_schema = {.text = R"({"type":"object"})"}},
+      {.name = "answer", .input_schema = {.text = R"({"type":"object"})"}},
       [](schemacpp::Json input) -> harnesscpp::Result<schemacpp::Json> {
         return input;
       }));
 
   auto conversation =
       Conversation::create({.tools = tools_of(std::make_shared<Merchant>())});
-
-  // Collides with ConversationConfig::tools ("trade").
-  const auto collided =
-      harness.send_structured(conversation, "Trade.",
-                              harnesscpp::ResponseFormat{
-                                  .name = "trade",
-                                  .schema = {.text = R"({"type":"object"})"},
-                              });
-  REQUIRE_FALSE(collided);
-  CHECK(collided.error().category == ErrorCategory::invalid_argument);
-  CHECK_FALSE(conversation.busy());
-
-  // Allowed: "look" exists only in shadowed harness.tools().
-  const auto looked = unwrap(
-      harness.send_and_wait_structured(conversation, "Look.",
-                                       harnesscpp::ResponseFormat{
-                                           .name = "look",
-                                           .schema = {.text = R"({"type":"object"})"},
-                                       }));
-  REQUIRE(looked.structured);
-  CHECK(looked.structured->text == R"({"text":"dusk"})");
-
-  // Allowed: ask<T>() uses "respond", which exists only in shadowed harness.tools().
-  const auto asked = unwrap(harness.ask<Note>(conversation, "Report."));
-  CHECK(asked.value.text == "done");
-
-  // Collides once "respond" is registered in ConversationConfig::tools.
   REQUIRE(conversation.config().tools->add_dynamic(
-      {.name = "respond", .input_schema = {.text = R"({"type":"object"})"}},
+      {.name = "answer", .input_schema = {.text = R"({"type":"object"})"}},
       [](schemacpp::Json input) -> harnesscpp::Result<schemacpp::Json> {
         return input;
       }));
-  const auto blocked = harness.ask<Note>(conversation, "Report again.");
-  REQUIRE_FALSE(blocked);
-  CHECK(blocked.error().category == ErrorCategory::invalid_argument);
+
+  // Same name as a tool in ConversationConfig::tools ("trade") succeeds.
+  const auto traded = unwrap(harness.send_and_wait_structured(
+      conversation, "Trade.",
+      harnesscpp::ResponseFormat{.name = "trade", .schema = {.text = note_schema}}));
+  REQUIRE(traded.structured);
+  CHECK(traded.structured->text == R"({"text":"sold"})");
+
+  // Same name as a tool in Harness::tools() ("look") succeeds.
+  const auto looked = unwrap(harness.send_and_wait_structured(
+      conversation, "Look.",
+      harnesscpp::ResponseFormat{.name = "look", .schema = {.text = note_schema}}));
+  REQUIRE(looked.structured);
+  CHECK(looked.structured->text == R"({"text":"dusk"})");
+
+  // Default format name ("answer") succeeds even when a tool is named "answer".
+  const auto asked = unwrap(harness.ask<Note>(conversation, "Report."));
+  CHECK(asked.value.text == "done");
   CHECK_FALSE(conversation.busy());
 }
 

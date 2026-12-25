@@ -20,7 +20,7 @@ sequenceDiagram
         App->>IO: Tool results or rejections
         IO->>Model: Continue the turn
     end
-    Model-->>IO: Text or a typed response
+    Model-->>IO: Text or a typed answer
     IO-->>App: Deliver events through update()
     App->>App: Commit a successful turn and notify the caller
 ```
@@ -36,8 +36,9 @@ sequenceDiagram
   apply to future turns.
 - [Harness](../include/harnesscpp/harness.hpp) owns the registry and the network
   worker. It handles provider requests, streaming, retries and tool rounds.
-  With `ask<T>()` or `send<T>()`, it also offers a response tool called `respond`.
-  An invalid answer can go back to the model for correction, consuming a round.
+  With `ask<T>()` or `send<T>()`, it also sends the answer's schema as the
+  provider's response format. The application thread validates the answer inside
+  `update()`. An invalid one goes back to the model for correction, consuming a round.
 - [Conversation](../include/harnesscpp/conversation.hpp) commits the whole
   exchange before the completion callback. Failure or cancellation leaves the
   previous history intact. Any external changes a tool made still stand.

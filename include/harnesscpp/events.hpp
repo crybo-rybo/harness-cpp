@@ -96,7 +96,8 @@ struct ToolCall {
 struct Completion {
   /// Completed turn.
   TurnId turn_id{};
-  /// Final assistant text.
+  /// Final assistant text. Empty for a turn sent with a ResponseFormat, whose reply is
+  /// the answer in `structured`.
   std::string text{};
   /// Provider-neutral finish reason.
   FinishReason finish_reason{FinishReason::unknown};
@@ -106,12 +107,11 @@ struct Completion {
   std::uint32_t attempt_count{};
   /// Sanitized provider request identifier for the completion.
   std::string provider_request_id{};
-  /// Tool rounds that ran before the final response, including rounds in which a
-  /// response-tool answer was rejected.
+  /// Tool rounds that ran before the final response. Each rejected answer of a turn
+  /// sent with a ResponseFormat counts as one more.
   std::uint32_t tool_round_count{};
   /// Tool calls the model issued across those rounds, including unknown tools
-  /// and calls whose handler failed. Calls to a ResponseFormat's response tool
-  /// are counted by answer_attempt_count instead.
+  /// and calls whose handler failed.
   std::uint32_t tool_call_count{};
   /// Calls refused before their handler ran, by on_tool_request or by
   /// Config::max_tool_calls_per_turn. Every refusal is also counted by
@@ -124,16 +124,13 @@ struct Completion {
   /// size is bounded by ResourceLimits::max_conversation_bytes during the turn and
   /// is never charged to ResourceLimits::max_queued_event_bytes_per_turn.
   std::vector<ToolCallBlock> unexecuted_tool_calls{};
-  /// The validated answer of a turn sent with a ResponseFormat, as the canonical
-  /// JSON object the model passed to the response tool. Empty for a turn sent
-  /// without one. When engaged, finish_reason is completed and `text` holds only
-  /// the prose the final response carried beside the answer, which may be empty.
+  /// The validated answer of a turn sent with a ResponseFormat, as a canonical JSON
+  /// object. Empty for a turn sent without one. When engaged, finish_reason is
+  /// completed.
   std::optional<schemacpp::Json> structured{};
-  /// Calls the model made to the response tool across the turn, the accepted one
-  /// included. Rejected attempts, whether their answer failed validation or the
-  /// call was not made on its own, use tool rounds but are absent from committed
-  /// history. Response tool calls are never host tool calls, so none of them is
-  /// counted by tool_call_count. Zero for a turn sent without a ResponseFormat.
+  /// Answers the model gave across the turn, the accepted one included. Rejected
+  /// answers use tool rounds but are absent from committed history. Zero for a turn
+  /// sent without a ResponseFormat.
   std::uint32_t answer_attempt_count{};
 };
 
@@ -152,37 +149,44 @@ template <typename Answer> struct Answered {
 
 /// Host-thread check of a candidate answer, run inside Harness::update().
 ///
-/// It receives the canonical JSON object the model passed to the response tool.
-/// Success accepts the answer and completes the turn. An error rejects it: the
-/// model receives {"error": model_message} as the call's result and the loop
-/// continues, so the model can correct itself. An error without a model_message,
-/// or a validator that throws, gives the model the fixed text a failing tool
-/// handler gives it.
+/// It receives the model's reply as a canonical JSON object. Success accepts the
+/// answer and completes the turn. An error rejects it: the model is told its
+/// model_message and asked for a corrected object, which costs a tool round. An error
+/// without a model_message, or a validator that throws, gives the model a fixed text.
 using AnswerValidator = std::move_only_function<Status(const schemacpp::Json&)>;
 
-/// Asks a turn to end with a structured answer instead of free text.
+/// Asks a turn to end with a JSON object of a given shape instead of free text.
 ///
-/// The turn's request offers the model one extra tool, the response tool, whose
-/// input schema is `schema`, and requires the model to call a tool. The model
-/// answers by calling it, on its own, with the answer as the arguments.
+/// The schema goes to the provider's structured outputs, which constrain the text of
+/// the model's reply. The model can still call tools first; both dialects send the
+/// response format alongside any registered tools.
 /// harnesscpp::response_format<Answer>() builds one from a reflected type,
 /// with a generated schema and a decoder, strict by default, as its validator.
 struct ResponseFormat {
-  /// Name of the response tool the model calls with its answer. It must not be
-  /// empty or name a registered tool.
-  std::string name{"respond"};
-  /// Description of the response tool shown to the model. Empty selects harness-cpp's
-  /// default, which tells the model to call it exactly once, on its own, with its
-  /// final answer.
+  /// Name OpenAI requires for the schema: 1 to 64 letters, digits, `_` or `-`.
+  /// Anthropic has no use for it.
+  std::string name{"answer"};
+  /// Optional text that tells the model what the answer is for. Only the
+  /// OpenAI-compatible dialect sends it; the schema's own descriptions reach every
+  /// model.
   std::string description{};
-  /// JSON Schema object describing the answer, sent as the response tool's input
-  /// schema.
+  /// JSON Schema object describing the answer. Its property order reaches the model,
+  /// which generally answers in that order.
+  ///
+  /// Claude accepts fewer keywords than JSON Schema has. A bound such as `minimum` is
+  /// sent to it as a sentence in the description instead. A schema with an object whose
+  /// keys are not listed, a value without a type, or a type that contains itself cannot
+  /// be sent to it at all, so the turn is refused with ErrorCategory::invalid_argument.
   schemacpp::Json schema{};
   /// Optional check of each candidate answer on the host thread. Empty accepts
   /// any JSON object, since harness-cpp does not implement general JSON Schema
   /// validation.
   AnswerValidator validate{};
-  /// Asks the provider to hold the model to `schema`; see ToolDefinition::strict.
+  /// Says that `schema` already keeps to what Claude's structured outputs and OpenAI's
+  /// strict mode accept, as one generated with schemacpp::SchemaMode::strict does. It
+  /// is then sent as it is, with `"strict": true` on the OpenAI-compatible dialect.
+  /// When false, harness-cpp rewrites what Claude would refuse and omits `"strict"` on
+  /// the OpenAI-compatible dialect.
   bool strict{false};
 };
 
@@ -257,10 +261,10 @@ using ToolAdmissionCallback =
 /// Callbacks are supplied to Harness::send() and are attached from the moment the turn
 /// is accepted, so no event can precede them. They are detached only by
 /// Turn::disconnect() or Harness::disconnect(), which clears all of them at once and
-/// lets the turn run on undelivered. The tool hooks see registered and unknown
-/// tools only: calls to a ResponseFormat's response tool reach neither of them.
+/// lets the turn run on undelivered.
 struct TurnCallbacks {
-  /// Observes coalesced fragments of streamed assistant text.
+  /// Observes coalesced fragments of streamed assistant text. It never fires for a turn
+  /// sent with a ResponseFormat: that text is the JSON of an answer not yet accepted.
   TextDeltaCallback on_text_delta{};
   /// Consulted once before each tool handler runs, after
   /// Config::max_tool_calls_per_turn has admitted the call and only when the requested
@@ -302,7 +306,7 @@ struct TurnCallbacks {
 
 /// Callbacks for a turn sent with Harness::send<Answer>().
 ///
-/// These are TurnCallbacks with one difference: on_finished receives the decoded
+/// These are TurnCallbacks without on_text_delta, and on_finished receives the decoded
 /// answer beside its Completion, as Harness::ask<Answer>() returns it. The value
 /// is the one the turn's validator accepted, so the host does not decode
 /// Completion::structured itself, and the validators of `Answer`
@@ -311,14 +315,10 @@ struct TurnCallbacks {
 ///
 /// @tparam Answer The reflected answer aggregate the turn was asked for.
 template <typename Answer> struct AnswerCallbacks {
-  /// Observes coalesced fragments of streamed assistant text; see
-  /// TurnCallbacks::on_text_delta.
-  TextDeltaCallback on_text_delta{};
-  /// Admits or refuses each tool call; see TurnCallbacks::on_tool_request. Calls to
-  /// the response tool do not reach it.
+  /// Admits or refuses each tool call; see TurnCallbacks::on_tool_request.
   ToolAdmissionCallback on_tool_request{};
   /// Observes tool calls after their results are posted; see
-  /// TurnCallbacks::on_tool_call. Calls to the response tool do not reach it.
+  /// TurnCallbacks::on_tool_call.
   ToolCallCallback on_tool_call{};
   /// When non-empty, invoked once under the rules of TurnCallbacks::on_finished,
   /// with the answer and its Completion on success, and with the terminal Error on

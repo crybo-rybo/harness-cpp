@@ -19,7 +19,7 @@ namespace harnesscpp::detail {
 
 class WorkerActor final {
 public:
-  WorkerActor(Config config, std::unique_ptr<ProviderAdapter> provider,
+  WorkerActor(Config config, std::shared_ptr<const ProviderAdapter> provider,
               std::shared_ptr<Transport> transport,
               std::shared_ptr<CommandQueue> commands,
               std::shared_ptr<EventQueue> events, std::uint64_t retry_jitter_seed);
@@ -41,8 +41,9 @@ private:
   wait_for_retry(TurnMachine& machine, const ScheduleRetryWake& wake,
                  const std::shared_ptr<std::atomic<bool>>& cancelled,
                  const std::stop_token& stopped);
+  // Waits for a tool result or an answer's verdict.
   [[nodiscard]] std::optional<MachineAction>
-  wait_for_tool(TurnMachine& machine, const SendTurnCommand& turn,
+  wait_for_host(TurnMachine& machine, const SendTurnCommand& turn,
                 const std::stop_token& stopped);
   [[nodiscard]] Status consume_sse_events(TurnMachine& machine, AttemptState& state);
   [[nodiscard]] Result<ModelResponse> finish_stream(TurnMachine& machine,
@@ -56,7 +57,7 @@ private:
   [[nodiscard]] std::size_t streamed_event_limit() const noexcept;
 
   Config config_{};
-  std::unique_ptr<ProviderAdapter> provider_{};
+  std::shared_ptr<const ProviderAdapter> provider_{};
   std::shared_ptr<Transport> transport_{};
   std::shared_ptr<CommandQueue> commands_{};
   std::shared_ptr<EventQueue> events_{};

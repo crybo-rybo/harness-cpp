@@ -23,8 +23,8 @@ enum class TransitionOp : std::uint8_t {
   attempt_failed,
   retry_wake,
   tool_result,
-  tool_failure,
-  answer_accepted,
+  host_failure,
+  answer_verdict,
   cancel,
 };
 
@@ -32,8 +32,8 @@ constexpr std::array all_ops{
     TransitionOp::begin,           TransitionOp::text_delta,
     TransitionOp::semantic_output, TransitionOp::model_completed,
     TransitionOp::attempt_failed,  TransitionOp::retry_wake,
-    TransitionOp::tool_result,     TransitionOp::tool_failure,
-    TransitionOp::answer_accepted, TransitionOp::cancel,
+    TransitionOp::tool_result,     TransitionOp::host_failure,
+    TransitionOp::answer_verdict,  TransitionOp::cancel,
 };
 
 [[nodiscard]] bool invoke_op(TurnMachine& machine, const TransitionOp op) {
@@ -46,7 +46,7 @@ constexpr std::array all_ops{
     machine.on_semantic_output();
     return false;
   case TransitionOp::model_completed:
-    return machine.on_model_completed(text_response()).has_value();
+    return machine.on_model_completed(text_response(), at(0ms)).has_value();
   case TransitionOp::attempt_failed:
     return machine
         .on_attempt_failed(error(harnesscpp::ErrorCategory::protocol), at(0ms))
@@ -55,11 +55,11 @@ constexpr std::array all_ops{
     return machine.on_retry_wake(at(100ms)).has_value();
   case TransitionOp::tool_result:
     return machine.on_tool_result(tool_result("call-1", "{}"), at(0ms)).has_value();
-  case TransitionOp::tool_failure:
-    return machine.on_tool_failure(error(harnesscpp::ErrorCategory::resource_limit))
+  case TransitionOp::host_failure:
+    return machine.on_host_failure(error(harnesscpp::ErrorCategory::resource_limit))
         .has_value();
-  case TransitionOp::answer_accepted:
-    return machine.on_answer_accepted("call-1").has_value();
+  case TransitionOp::answer_verdict:
+    return machine.on_answer_verdict(std::nullopt, at(0ms)).has_value();
   case TransitionOp::cancel:
     return machine.cancel().has_value();
   }
@@ -129,7 +129,7 @@ TEST_CASE("non-streaming completion emits one transactional commit intent") {
       .usage = {.input_tokens = 4, .output_tokens = 2},
       .provider_request_id = "provider-id",
   };
-  const auto action = machine.on_model_completed(std::move(response));
+  const auto action = machine.on_model_completed(std::move(response), at(0ms));
   const auto& command = expect_action<CompletionEvent>(action);
 
   CHECK(command.turn_id == turn_id);
@@ -158,7 +158,7 @@ TEST_CASE("empty text blocks are dropped before the exchange is committed") {
       .content = {TextBlock{.text = ""}, TextBlock{.text = "hi"}},
       .finish_reason = FinishReason::completed,
   };
-  const auto action = machine.on_model_completed(std::move(response));
+  const auto action = machine.on_model_completed(std::move(response), at(0ms));
   const auto& command = expect_action<CompletionEvent>(action);
 
   // The transcript opens with the turn's user message.
@@ -182,7 +182,7 @@ TEST_CASE("a response carrying no content fails the turn instead of committing")
       .content = std::move(content),
       .finish_reason = FinishReason::completed,
   };
-  const auto action = machine.on_model_completed(std::move(response));
+  const auto action = machine.on_model_completed(std::move(response), at(0ms));
   const auto& error = expect_action<ErrorEvent>(action).error;
 
   CHECK(error.category == harnesscpp::ErrorCategory::protocol);
@@ -195,7 +195,7 @@ TEST_CASE("a tool round starts without the response's empty text block") {
   begin(machine);
 
   const auto published = machine.on_model_completed(
-      tool_response({TextBlock{.text = ""}, tool_call("call-1", "lookup")}));
+      tool_response({TextBlock{.text = ""}, tool_call("call-1", "lookup")}), at(0ms));
   CHECK(only_tool_call(published).call.id == "call-1");
 
   const auto issued = machine.on_tool_result(
@@ -206,10 +206,12 @@ TEST_CASE("a tool round starts without the response's empty text block") {
       at(1ms));
   static_cast<void>(expect_action<IssueModelRequest>(issued));
 
-  const auto completed = machine.on_model_completed({
-      .content = {TextBlock{.text = "done"}},
-      .finish_reason = FinishReason::completed,
-  });
+  const auto completed = machine.on_model_completed(
+      {
+          .content = {TextBlock{.text = "done"}},
+          .finish_reason = FinishReason::completed,
+      },
+      at(0ms));
   const auto& commit = expect_action<CompletionEvent>(completed);
 
   // user, assistant tool round, tool results, final assistant.
@@ -230,7 +232,7 @@ TEST_CASE("terminal transitions release the model request snapshot") {
   REQUIRE(history.use_count() == 2);
 
   SECTION("completion") {
-    const auto completed = machine.on_model_completed(text_response());
+    const auto completed = machine.on_model_completed(text_response(), at(0ms));
     static_cast<void>(expect_action<CompletionEvent>(completed));
     CHECK(history.use_count() == 1);
   }
@@ -266,7 +268,7 @@ TEST_CASE("text deltas enter streaming and preserve attempt correlation") {
   CHECK(second->text == "lo");
   CHECK(machine.attempt_count() == 1);
 
-  const auto completed = machine.on_model_completed(text_response());
+  const auto completed = machine.on_model_completed(text_response(), at(0ms));
   static_cast<void>(expect_action<CompletionEvent>(completed));
 }
 
@@ -503,6 +505,12 @@ TEST_CASE("cancellation terminates every live phase without I/O") {
     enter_awaiting_tool(machine);
     static_cast<void>(expect_action<CancelledEvent>(machine.cancel()));
   }
+
+  SECTION("awaiting answer") {
+    auto machine = make_machine();
+    enter_awaiting_answer(machine);
+    static_cast<void>(expect_action<CancelledEvent>(machine.cancel()));
+  }
 }
 
 TEST_CASE("request phases reject illegal transitions without mutation") {
@@ -538,9 +546,16 @@ TEST_CASE("waiting phases reject illegal transitions without mutation") {
 
   SECTION("awaiting tool accepts only a tool result or cancel") {
     check_illegal_transitions(
-        ops_except(std::array{TransitionOp::tool_result, TransitionOp::tool_failure,
+        ops_except(std::array{TransitionOp::tool_result, TransitionOp::host_failure,
                               TransitionOp::cancel}),
         enter_awaiting_tool);
+  }
+
+  SECTION("awaiting answer accepts only a verdict, a host failure or cancel") {
+    check_illegal_transitions(
+        ops_except(std::array{TransitionOp::answer_verdict, TransitionOp::host_failure,
+                              TransitionOp::cancel}),
+        enter_awaiting_answer);
   }
 }
 
@@ -571,7 +586,7 @@ TEST_CASE("terminal state ignores every later event") {
     std::optional<MachineAction> ended;
     switch (terminal_op) {
     case TransitionOp::model_completed:
-      ended = machine.on_model_completed(text_response());
+      ended = machine.on_model_completed(text_response(), at(0ms));
       break;
     case TransitionOp::attempt_failed:
       ended = machine.on_attempt_failed(error(harnesscpp::ErrorCategory::protocol),

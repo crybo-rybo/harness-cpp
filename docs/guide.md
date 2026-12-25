@@ -137,8 +137,8 @@ nested JSON as strings, any reflected `add()` takes an optional
 validators still run on the decoded values. Set `.validate_defaults = true` to
 check initializers for omitted or recovered members too.
 
-harness-cpp rejects duplicate object keys anywhere in model tool arguments, including
-typed answers, before canonicalization. The turn fails with `protocol` before
+harness-cpp rejects duplicate object keys anywhere in model tool arguments, before
+canonicalization. The turn fails with `protocol` before
 any call in that batch reaches the host. If you also coerce JSON inside strings,
 set `.reject_duplicate_keys = true` to check the decoded strings.
 
@@ -204,7 +204,7 @@ struct Batch {
    at `$.records` before the tool runs. The model receives
    `$.records must be an array`.
 3. The next call sends `"records":[{"id":1},{"id":2}]`. The tool returns a
-   count of two and the metadata. The final `respond` call sends
+   count of two and the metadata. The model's last reply is
    `{"count":2,"code":"T0s="}`. `ask<Receipt>()` returns the count and the
    bytes of `OK` in a `std::vector<std::byte>`.
 
@@ -217,8 +217,8 @@ for decoded-size checks and encoded byte budgets.
 
 ## Have the provider enforce a schema
 
-Claude and OpenAI can hold a model to a schema while it writes a tool call. Use
-`schemacpp::SchemaMode::strict` for a tool or a typed answer:
+Claude and OpenAI can hold a model to a schema while it writes. Both take only part of
+JSON Schema for this. `schemacpp::SchemaMode::strict` generates a schema in that part:
 
 ```cpp
 using schemacpp::SchemaMode::strict;
@@ -227,22 +227,26 @@ auto added = tools.add<^^water, strict>();
 auto answer = harness.ask<Verdict, strict>(conversation, question);
 ```
 
-harness-cpp then sends a schema in the form both providers take, with
-`"strict":true` beside it. `add<Args, strict>(metadata, handler)`,
-`add<strict>(toolbox)`, `send<Answer, strict>()` and
-`response_format<Answer, strict>()` do the same.
+A strict tool is sent with `"strict":true`. `add<Args, strict>(metadata, handler)` and
+`add<strict>(toolbox)` do the same. Other tools are sent without it, and the model can
+then miss the schema.
+
+A typed answer goes through the provider's structured outputs in every mode. In strict
+mode its schema is sent as it is, with `"strict":true` on the OpenAI-compatible
+dialect. Otherwise harness-cpp rewrites for Claude what Claude refuses and sends the
+OpenAI-compatible dialect the schema without `"strict":true`.
 
 - Every member is required. A default and a rule without a usable keyword, such as
-  a `range`, move into the description. Your C++ type still checks every call, so
-  a value out of range goes back to the model as before.
+  a `range`, move into the description. Your C++ type still checks every call and
+  answer, so a value out of range goes back to the model as before.
 - A type that has no strict form does not compile, and the error names the member.
   Maps, `Json`, tuples and recursive types are such types, and so is a parameter
   with a default argument.
 - Providers limit the strict tools and optional members in a request. See the
   [schema-cpp guide](https://github.com/crybo-rybo/schema-cpp/blob/v0.12.0/docs/guide.md#strict-schemas).
-- If Claude cannot match the schema, the turn fails with `protocol` and
-  `provider_detail` is `anthropic:schema_enforcement_failed`. None of that
-  response's tools run. You can send the message again.
+- If Claude cannot match a schema, none of that response's tools run. A typed turn asks
+  again, which costs one of `Config::max_tool_rounds`. Any other turn fails with
+  `protocol`, and `provider_detail` is `anthropic:schema_enforcement_failed`.
 
 For a schema you wrote yourself, set `ToolDefinition::strict` or
 `ResponseFormat::strict`. A tool bound with `schemacpp::bind` and then moved into
@@ -276,11 +280,10 @@ auto turn = harness.send(conversation, text, std::move(callbacks));
 ```
 
 `Config::max_tool_calls_per_turn` limits the calls in one turn, and
-`Config::max_tool_rounds` (8 by default) limits the round trips. Once an untyped
-turn spends its call limit, follow-up requests disable further tool calls on the
-wire (`tool_choice: "none"` / `{"type": "none"}`); typed turns keep the response
-tool callable. harness-cpp cannot undo what a tool already did when a turn fails or is
-cancelled.
+`Config::max_tool_rounds` (8 by default) limits the round trips. Once a turn spends
+its call limit, follow-up requests disable further tool calls on the wire
+(`tool_choice: "none"` / `{"type": "none"}`). harness-cpp cannot undo what a tool
+already did when a turn fails or is cancelled.
 
 ## Get a typed answer
 
@@ -291,7 +294,9 @@ struct Verdict {
   [[= schemacpp::description{"Is the claim true?"}]] bool supported;
 };
 
-const std::string question = "Is the moon made of cheese?";
+const std::string question =
+    "Is this claim supported? Explain why in one sentence. "
+    "Claim: the moon is made of cheese.";
 const auto answer = harness.ask<Verdict>(conversation, question);
 if (!answer) {
   std::cerr << harnesscpp::describe(answer.error()) << '\n';
@@ -302,11 +307,27 @@ const Verdict& verdict = answer->value;
 std::cout << verdict.reason << '\n';
 ```
 
-The model can still call your tools first. A reply of the wrong shape goes back to
-it with the reason. `send<Verdict>()` is the main-loop form: its `on_finished`
-receives the same result. `ask<Answer>()`, `send<Answer>()`, and
+The model can still call your tools first. The struct's schema goes out through the
+provider's structured outputs, and every answer is also decoded and checked here.
+One that fails goes back to the model with the reason and the schema. Each correction
+costs one of `Config::max_tool_rounds`, and a turn that runs out of rounds fails with
+`max_tool_rounds`. Only the accepted answer enters the history.
+
+`send<Verdict>()` is the main-loop form: its `on_finished`
+receives the same result. It streams no text, because the text is the JSON of an
+answer not yet accepted. `ask<Answer>()`, `send<Answer>()`, and
 `harnesscpp::response_format<Answer>()` also take an optional
 `schemacpp::DecodeOptions` (strict by default; the schema is unchanged).
+
+Both dialects send the response format alongside any registered tools. Ollama holds
+the model to the schema without showing it to the model, so say in your message what
+you want in each member. The descriptions alone do not reach the model there.
+
+Claude accepts a smaller part of JSON Schema. A bound such as
+`schemacpp::range{.min = 1}` reaches it as a sentence in the member's description, and
+your type still enforces it. An answer type cannot be sent to Claude if it holds a map,
+a `Json`, `JsonObject` or `JsonArray` member, or itself. The turn is then refused with
+`invalid_argument` and the path of the member.
 
 The same compact schema option works on each typed answer API. For example,
 a comparison can reuse the definition of `Verdict` twice.

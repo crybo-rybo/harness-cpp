@@ -9,6 +9,7 @@
 #include "runtime/turn_impl.hpp"
 #include "runtime/worker.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -47,66 +48,67 @@ namespace {
   return detail::mix_seed(seed);
 }
 
-// What the model is told the response tool is for when the host leaves the
-// description empty. It says how to answer, not what the answer means; the
-// schema's own descriptions carry that.
-constexpr std::string_view default_response_description =
-    "Give your final answer by calling this tool exactly once, on its own, after "
-    "any other tool calls have returned. Its input is the answer.";
-
-// A typed turn's response tool, validated and frozen for the request, and the
+// A typed turn's answer format, validated and frozen for the request, and the
 // validator its route runs.
 struct PreparedResponse {
-  std::shared_ptr<const ToolDefinition> tool{};
+  std::shared_ptr<const detail::AnswerFormat> format{};
   AnswerValidator validate{};
 };
 
-// A response tool that shared a name with a registered tool could not be told
-// apart from it, so the collision is refused before the turn is accepted.
+// The names OpenAI accepts for a response format.
+[[nodiscard]] bool valid_format_name(const std::string_view name) noexcept {
+  return !name.empty() && name.size() <= 64 &&
+         std::ranges::all_of(name, [](const char character) {
+           return (character >= 'a' && character <= 'z') ||
+                  (character >= 'A' && character <= 'Z') ||
+                  (character >= '0' && character <= '9') || character == '_' ||
+                  character == '-';
+         });
+}
+
 [[nodiscard]] Result<PreparedResponse>
-prepare_response(std::optional<ResponseFormat> format, const ToolRegistry& tools) {
-  if (!format) {
+prepare_response(std::optional<ResponseFormat> requested,
+                 const detail::ProviderAdapter& provider) {
+  if (!requested) {
     return PreparedResponse{};
   }
-  if (format->name.empty()) {
+  if (!valid_format_name(requested->name)) {
     return std::unexpected(detail::make_error(
-        ErrorCategory::invalid_argument, "response format name must not be empty"));
+        ErrorCategory::invalid_argument,
+        "response format name must be 1 to 64 letters, digits, '_' or '-'"));
   }
-  if (tools.contains(format->name)) {
-    return std::unexpected(detail::make_error(ErrorCategory::invalid_argument,
-                                              "response format name \"" + format->name +
-                                                  "\" is a registered tool"));
-  }
-  auto schema = detail::compact_schema(format->schema.text, "response format schema");
-  if (!schema) {
-    return std::unexpected(std::move(schema.error()));
-  }
-  auto description = format->description.empty()
-                         ? std::string{default_response_description}
-                         : std::move(format->description);
-  return PreparedResponse{
-      .tool = std::make_shared<const ToolDefinition>(ToolDefinition{
-          .name = std::move(format->name),
-          .description = std::move(description),
-          .input_schema = std::move(*schema),
-          .strict = format->strict,
-      }),
-      .validate = std::move(format->validate),
-  };
+  return detail::compact_schema(requested->schema.text, "response format schema")
+      .and_then([&](const schemacpp::Json& schema) -> Result<detail::AnswerFormat> {
+        const auto view = schemacpp::JsonView::parse(schema.text);
+        if (!view || !detail::schema_describes_object(*view)) {
+          return std::unexpected(detail::make_error(
+              ErrorCategory::invalid_argument,
+              "response format schema root must describe a JSON object"));
+        }
+        return provider.answer_format(schema, requested->strict);
+      })
+      .transform([&requested](detail::AnswerFormat format) {
+        format.name = std::move(requested->name);
+        format.description = std::move(requested->description);
+        return PreparedResponse{
+            .format = std::make_shared<const detail::AnswerFormat>(std::move(format)),
+            .validate = std::move(requested->validate),
+        };
+      });
 }
 
 } // namespace
 
 class Harness::Impl final {
 public:
-  Impl(Config config, std::unique_ptr<detail::ProviderAdapter> provider,
+  Impl(Config config, std::shared_ptr<const detail::ProviderAdapter> provider,
        std::shared_ptr<detail::Transport> transport, ToolRegistry tools,
        const std::uint64_t retry_jitter_seed)
-      : config_(std::move(config)),
+      : config_(std::move(config)), provider_(std::move(provider)),
         commands_(std::make_shared<detail::CommandQueue>(transport)),
         events_(std::make_shared<detail::EventQueue>()), pump_(events_),
         tools_(std::move(tools)),
-        worker_([config = config_, provider = std::move(provider),
+        worker_([config = config_, provider = provider_,
                  transport = std::move(transport), commands = commands_,
                  events = events_,
                  retry_jitter_seed](const std::stop_token& stopped) mutable {
@@ -147,7 +149,7 @@ public:
       return std::unexpected(std::move(status.error()));
     }
     auto& registry = settings.tools ? *settings.tools : tools_;
-    auto response = prepare_response(std::move(format), registry);
+    auto response = prepare_response(std::move(format), *provider_);
     if (!response) {
       return std::unexpected(std::move(response.error()));
     }
@@ -195,14 +197,13 @@ public:
             .max_tool_calls = config_.max_tool_calls_per_turn,
             .callbacks = std::move(callbacks),
             .validate_answer = std::move(response->validate),
-            .response_tool_name = response->tool ? response->tool->name : std::string{},
         });
     auto request = detail::ModelRequest{
         .system_prompt = settings.system_prompt,
         .history = conversation->messages,
         .messages = std::move(messages),
         .tools = std::move(tools.schemas),
-        .response_tool = std::move(response->tool),
+        .answer_format = std::move(response->format),
         .model = settings.model.value_or(config_.model),
         .sampling = settings.sampling
                         ? detail::merge_sampling(config_.sampling, *settings.sampling)
@@ -221,6 +222,7 @@ public:
   }
 
   Config config_{};
+  std::shared_ptr<const detail::ProviderAdapter> provider_{};
   std::shared_ptr<detail::CommandQueue> commands_{};
   std::shared_ptr<detail::EventQueue> events_{};
   detail::PumpState pump_;

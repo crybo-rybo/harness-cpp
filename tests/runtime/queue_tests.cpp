@@ -73,11 +73,14 @@ TEST_CASE("payload accounting reports the turn and bytes of every event kind") {
                           .unknown_key = "extra"}},
           },
   }};
+  const harnesscpp::detail::WorkerEvent answer{harnesscpp::detail::AnswerEvent{
+      .turn_id = turn_id, .answer = schemacpp::Json{.text = R"({"a":1})"}}};
   const harnesscpp::detail::WorkerEvent cancelled{
       harnesscpp::detail::CancelledEvent{.turn_id = turn_id}};
   CHECK(harnesscpp::detail::event_turn_id(text) == turn_id);
   CHECK(harnesscpp::detail::event_payload_bytes(text) == 4);
   CHECK(harnesscpp::detail::event_payload_bytes(error) == 29 + 3 + 7 + 5);
+  CHECK(harnesscpp::detail::event_payload_bytes(answer) == 7);
   CHECK(harnesscpp::detail::event_payload_bytes(cancelled) == 0);
 }
 

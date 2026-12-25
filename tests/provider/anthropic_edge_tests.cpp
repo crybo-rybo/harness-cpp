@@ -140,7 +140,7 @@ TEST_CASE("Anthropic finish and usage decoding covers every wire variant") {
   REQUIRE_FALSE(apply_usage(R"({"usage":{"input_tokens":"7"}})", usage));
   REQUIRE_FALSE(apply_usage(R"({"usage":{"output_tokens":"9"}})", usage));
 }
-TEST_CASE("Anthropic discards a response that could not match a strict schema") {
+TEST_CASE("Anthropic reports output that could not match a schema, also mid-block") {
   const auto adapter = anthropic_adapter();
   constexpr std::string_view stopped =
       R"({"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"}})";
@@ -149,27 +149,25 @@ TEST_CASE("Anthropic discards a response that could not match a strict schema") 
   start_anthropic_message(*adapter, absent);
   auto open = tool_state(*adapter);
   for (auto* state : {&absent, &open}) {
-    const auto result = decode(*adapter, "message_delta", stopped, *state);
-    REQUIRE_FALSE(result);
-    CHECK(result.error().category == ErrorCategory::protocol);
-    CHECK(result.error().message == "Anthropic response did not match a strict schema");
-    CHECK(result.error().provider_detail == "anthropic:schema_enforcement_failed");
-    CHECK(result.error().provider_message.empty());
+    REQUIRE(decode(*adapter, "message_delta", stopped, *state));
+    CHECK(state->response.schema_enforcement_failed);
+    CHECK(state->response.schema_enforcement_message.empty());
+    CHECK(decode(*adapter, "message_stop", R"({"type":"message_stop"})", *state));
+    CHECK(state->completed);
   }
 
   ProviderDecodeState explained;
   start_anthropic_message(*adapter, explained);
-  const auto explained_result = decode(
+  REQUIRE(decode(
       *adapter, "message_delta",
       R"({"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed",)"
       R"("stop_details":{"explanation":"output violated required property"}}})",
-      explained);
-  REQUIRE_FALSE(explained_result);
-  CHECK(explained_result.error().category == ErrorCategory::protocol);
-  CHECK(explained_result.error().provider_detail ==
-        "anthropic:schema_enforcement_failed");
-  CHECK(explained_result.error().provider_message ==
+      explained));
+  CHECK(explained.response.schema_enforcement_failed);
+  CHECK(explained.response.schema_enforcement_message ==
         "output violated required property");
+  CHECK(decode(*adapter, "message_stop", R"({"type":"message_stop"})", explained));
+  CHECK(explained.completed);
 }
 TEST_CASE("Anthropic endpoint normalization appends the Messages path once") {
   const auto adapter = anthropic_adapter();
