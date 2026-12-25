@@ -6,9 +6,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <harnesscpp/conversation.hpp>
+#include <schemacpp/codec.hpp>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace harnesscpp::detail {
@@ -22,11 +25,13 @@ namespace {
 }
 
 [[nodiscard]] bool positive_limits(const ResourceLimits& limits) noexcept {
-  return limits.max_pending_turns > 0 && limits.max_sse_event_bytes > 0 &&
-         limits.max_response_bytes > 0 && limits.max_tool_arguments_bytes > 0 &&
-         limits.max_tool_result_bytes > 0 &&
-         limits.max_queued_event_bytes_per_turn > 0 &&
-         limits.max_conversation_bytes > 0;
+  bool all_positive = true;
+  schemacpp::for_each_field(limits, [&](const auto&, const auto& value) noexcept {
+    static_assert(std::is_same_v<decltype(value), const std::size_t&>,
+                  "positive_limits must be taught how to check this field type");
+    all_positive = all_positive && value > 0;
+  });
+  return all_positive;
 }
 
 [[nodiscard]] bool valid_http_url(const std::string_view value) noexcept {
