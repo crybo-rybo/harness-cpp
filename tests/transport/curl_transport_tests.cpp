@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <condition_variable>
@@ -12,13 +11,12 @@
 #include <curl/curl.h>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/testing/scripted_server.hpp>
+#include <harnesscpp/turn_id.hpp>
 #include <limits>
 #include <mutex>
 #include <optional>
-#include <stop_token>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -27,6 +25,7 @@ namespace {
 using harnesscpp::ErrorCategory;
 using harnesscpp::detail::BodyChunkSink;
 using harnesscpp::detail::CurlTransport;
+using harnesscpp::detail::FinishedTransfer;
 using harnesscpp::detail::TransportRequest;
 using harnesscpp::detail::TransportResult;
 using harnesscpp::testing::ScriptedResponse;
@@ -81,14 +80,35 @@ only_request(const ScriptedServer& server) {
   }};
 }
 
-// One synchronous transfer on a fresh transport with neither cancellation
-// signal raised.
+constexpr auto no_deadline = std::chrono::steady_clock::time_point::max();
+constexpr harnesscpp::TurnId first_turn{1};
+constexpr harnesscpp::TurnId second_turn{2};
+
+// Drives the transport until a transfer ends by itself.
+[[nodiscard]] FinishedTransfer next_finished(CurlTransport& transport) {
+  while (true) {
+    auto finished = transport.poll(no_deadline);
+    if (!finished.empty()) {
+      REQUIRE(finished.size() == 1);
+      return std::move(finished.front());
+    }
+  }
+}
+
+// One transfer from start to end on `transport`.
 [[nodiscard]] harnesscpp::Result<TransportResult>
-perform_with(const TransportRequest& request, BodyChunkSink& sink) {
+perform_on(CurlTransport& transport, const TransportRequest& request,
+           const BodyChunkSink& sink) {
+  if (auto started = transport.start(first_turn, request, sink); !started) {
+    return std::unexpected(std::move(started.error()));
+  }
+  return next_finished(transport).result;
+}
+
+[[nodiscard]] harnesscpp::Result<TransportResult>
+perform_with(const TransportRequest& request, const BodyChunkSink& sink) {
   CurlTransport transport;
-  std::stop_source shutdown;
-  const std::atomic cancelled{false};
-  return transport.perform(request, shutdown.get_token(), cancelled, sink);
+  return perform_on(transport, request, sink);
 }
 
 struct Outcome {
@@ -99,56 +119,8 @@ struct Outcome {
 // perform_with, collecting whatever reaches the sink.
 [[nodiscard]] Outcome perform_once(const TransportRequest& request) {
   Outcome outcome;
-  auto sink = append_to(outcome.body);
-  outcome.result = perform_with(request, sink);
+  outcome.result = perform_with(request, append_to(outcome.body));
   return outcome;
-}
-
-enum class Interrupt { none, cancel_turn, stop_harness };
-
-struct TimedOutcome {
-  harnesscpp::Result<TransportResult> result;
-  // Time the worker took to finish once the server had the request.
-  std::chrono::steady_clock::duration elapsed{};
-};
-
-// Runs one transfer on a worker thread against a server that holds its
-// response, then raises `interrupt` once the request has arrived.
-[[nodiscard]] TimedOutcome perform_on_worker(ScriptedServer& server,
-                                             const TransportRequest& request,
-                                             const Interrupt interrupt) {
-  CurlTransport transport;
-  std::string body;
-  auto sink = append_to(body);
-  std::stop_source shutdown;
-  std::atomic cancelled{false};
-  std::optional<harnesscpp::Result<TransportResult>> outcome;
-  std::jthread worker{[&] {
-    outcome = transport.perform(request, shutdown.get_token(), cancelled, sink);
-  }};
-  // A CHECK, not a REQUIRE: the worker must still be interrupted and joined.
-  CHECK(server.wait_for_request(1));
-  if (interrupt == Interrupt::stop_harness) {
-    shutdown.request_stop();
-  } else if (interrupt == Interrupt::cancel_turn) {
-    cancelled.store(true, std::memory_order_release);
-  }
-  if (interrupt != Interrupt::none) {
-    transport.wake();
-  }
-  const auto started = std::chrono::steady_clock::now();
-  worker.join();
-  return {
-      .result = std::move(*outcome),
-      .elapsed = std::chrono::steady_clock::now() - started,
-  };
-}
-
-[[nodiscard]] harnesscpp::Error error_after(const Interrupt interrupt) {
-  auto server = held_server();
-  const auto outcome = perform_on_worker(server, request(server.url()), interrupt);
-  REQUIRE_FALSE(outcome.result);
-  return outcome.result.error();
 }
 
 // Replaces the loopback IP literal in a scripted server URL with a hostname so
@@ -193,14 +165,6 @@ struct StalledLookup {
     cv.wait(lock, [this, count] { return started >= count; });
   }
 
-  void release() {
-    {
-      const std::scoped_lock lock{mutex};
-      released = true;
-    }
-    cv.notify_all();
-  }
-
   void release_and_drain() {
     std::unique_lock lock{mutex};
     released = true;
@@ -218,29 +182,6 @@ struct StalledLookup {
     return peak_active;
   }
 };
-
-// Runs one transfer against a stalled lookup and cancels it once `ready` returns.
-template <typename Ready>
-[[nodiscard]] TimedOutcome cancel_during_lookup(CurlTransport& transport,
-                                                const TransportRequest& req,
-                                                Ready&& ready) {
-  std::string body;
-  auto sink = append_to(body);
-  std::stop_source shutdown;
-  std::atomic cancelled{false};
-  std::optional<harnesscpp::Result<TransportResult>> outcome;
-  std::jthread worker{
-      [&] { outcome = transport.perform(req, shutdown.get_token(), cancelled, sink); }};
-  ready();
-  const auto started = std::chrono::steady_clock::now();
-  cancelled.store(true, std::memory_order_release);
-  transport.wake();
-  worker.join();
-  return {
-      .result = std::move(*outcome),
-      .elapsed = std::chrono::steady_clock::now() - started,
-  };
-}
 
 } // namespace
 
@@ -522,14 +463,15 @@ TEST_CASE("curl transport confines an echoed request to the provider message") {
 
 TEST_CASE("curl transport fails a silent response after the idle bound") {
   using namespace std::chrono_literals;
-  auto server = held_server();
+  const auto server = held_server();
   auto silent_request = request(server.url());
   silent_request.timeouts.connect = 1s;
   silent_request.timeouts.idle = 1s;
   silent_request.timeouts.transfer = std::nullopt;
 
-  const auto [result, elapsed] =
-      perform_on_worker(server, silent_request, Interrupt::none);
+  const auto started = std::chrono::steady_clock::now();
+  const auto result = perform_once(silent_request).result;
+  const auto elapsed = std::chrono::steady_clock::now() - started;
 
   REQUIRE_FALSE(result);
   CHECK(result.error().category == ErrorCategory::network);
@@ -549,15 +491,16 @@ TEST_CASE("curl transport fails a silent response after the idle bound") {
 
 TEST_CASE("curl transport fails a held response after the total transfer bound") {
   using namespace std::chrono_literals;
-  auto server = held_server();
+  const auto server = held_server();
   auto bounded_request = request(server.url());
   bounded_request.timeouts.connect = 1s;
   // The idle bound is far away, so only the total transfer bound can end this.
   bounded_request.timeouts.idle = 30s;
   bounded_request.timeouts.transfer = 1s;
 
-  const auto [result, elapsed] =
-      perform_on_worker(server, bounded_request, Interrupt::none);
+  const auto started = std::chrono::steady_clock::now();
+  const auto result = perform_once(bounded_request).result;
+  const auto elapsed = std::chrono::steady_clock::now() - started;
 
   REQUIRE_FALSE(result);
   CHECK(result.error().category == ErrorCategory::network);
@@ -569,35 +512,45 @@ TEST_CASE("curl transport fails a held response after the total transfer bound")
   CHECK(elapsed < 10s);
 }
 
-TEST_CASE("curl transport handles cancellation signals before network IO") {
+TEST_CASE("a cancelled transfer ends unreported while another one completes") {
+  auto server = ScriptedServer::create();
+  REQUIRE(server);
+  server->enqueue({.match = "one", .body_chunks = {"one"}, .hold = true});
+  server->enqueue({.match = "two", .body_chunks = {"two"}, .hold = true});
   CurlTransport transport;
-  auto cancelled_request = request("http://127.0.0.1:1/");
-  std::string body;
-  auto sink = append_to(body);
-  std::stop_source shutdown;
-  const std::atomic cancelled{true};
+  std::string first_body;
+  std::string second_body;
+  auto first_request = request(server->url());
+  first_request.body = "one";
+  auto second_request = request(server->url());
+  second_request.body = "two";
+  REQUIRE(transport.start(first_turn, std::move(first_request), append_to(first_body)));
+  REQUIRE(
+      transport.start(second_turn, std::move(second_request), append_to(second_body)));
+  CHECK(transport.in_flight() == 2);
+  while (server->requests().size() < 2) {
+    REQUIRE(
+        transport.poll(std::chrono::steady_clock::now() + std::chrono::milliseconds{10})
+            .empty());
+  }
 
-  const auto turn_result =
-      transport.perform(cancelled_request, shutdown.get_token(), cancelled, sink);
-  REQUIRE_FALSE(turn_result);
-  CHECK(turn_result.error().category == ErrorCategory::cancelled);
+  transport.cancel(first_turn);
+  CHECK(transport.in_flight() == 1);
+  server->release("two");
+  const auto finished = next_finished(transport);
 
-  const std::atomic active{false};
-  shutdown.request_stop();
-  const auto shutdown_result =
-      transport.perform(cancelled_request, shutdown.get_token(), active, sink);
-  REQUIRE_FALSE(shutdown_result);
-  CHECK(shutdown_result.error().category == ErrorCategory::cancelled);
+  CHECK(finished.turn_id == second_turn);
+  CHECK(finished.result);
+  CHECK(transport.in_flight() == 0);
+  CHECK(first_body.empty());
+  CHECK(second_body == "two");
 }
 
-TEST_CASE("an interrupted transfer reports which signal ended it") {
-  const auto turn_error = error_after(Interrupt::cancel_turn);
-  CHECK(turn_error.category == ErrorCategory::cancelled);
-  CHECK(turn_error.message == "transfer cancelled");
-
-  const auto shutdown_error = error_after(Interrupt::stop_harness);
-  CHECK(shutdown_error.category == ErrorCategory::cancelled);
-  CHECK(shutdown_error.message == "transfer cancelled by harness shutdown");
+TEST_CASE("a wake that comes before the wait still ends it") {
+  CurlTransport transport;
+  transport.wake();
+  // Without the wake this waits for libcurl's longest poll, past the suite's timeout.
+  CHECK(transport.poll(no_deadline).empty());
 }
 
 TEST_CASE("curl transport never forwards redirect bodies to the response sink") {
@@ -652,8 +605,7 @@ TEST_CASE("curl transport validates request and headers before network IO") {
   REQUIRE_FALSE(result);
   CHECK(result.error().category == ErrorCategory::invalid_config);
 
-  BodyChunkSink missing_sink;
-  result = perform_with(request("http://127.0.0.1:1/"), missing_sink);
+  result = perform_with(request("http://127.0.0.1:1/"), BodyChunkSink{});
   REQUIRE_FALSE(result);
   CHECK(result.error().category == ErrorCategory::invalid_state);
 }
@@ -668,15 +620,12 @@ TEST_CASE("consecutive transfers reuse one connection") {
   server->enqueue({.raw_response = keep_alive, .keep_alive = true});
   server->enqueue({.raw_response = keep_alive, .keep_alive = false});
   CurlTransport transport;
-  std::stop_source shutdown;
-  const std::atomic cancelled{false};
 
   for (int attempt = 0; attempt < 2; ++attempt) {
     INFO("attempt " << attempt);
     std::string received;
-    auto sink = append_to(received);
-    const auto result = transport.perform(request(server->url() + "/v1/messages"),
-                                          shutdown.get_token(), cancelled, sink);
+    const auto result = perform_on(transport, request(server->url() + "/v1/messages"),
+                                   append_to(received));
     REQUIRE(result);
     CHECK(result->status_code == 200);
     CHECK(received == body);
@@ -887,11 +836,14 @@ TEST_CASE("repeated cancellations against a stalled host share one DNS lookup") 
   // single in-flight lookup rather than spawning eight detached resolver threads.
   for (std::size_t round = 0; round < 8; ++round) {
     CAPTURE(round);
-    const auto [result, elapsed] = cancel_during_lookup(
-        transport, request(url), [&] { lookup.wait_for_started(1); });
-    REQUIRE_FALSE(result);
-    CHECK(result.error().category == ErrorCategory::cancelled);
-    CHECK(elapsed < 500ms);
+    std::string body;
+    REQUIRE(transport.start(first_turn, request(url), append_to(body)));
+    CHECK(transport.in_flight() == 1);
+    lookup.wait_for_started(1);
+    const auto started = std::chrono::steady_clock::now();
+    transport.cancel(first_turn);
+    CHECK(std::chrono::steady_clock::now() - started < 500ms);
+    CHECK(transport.in_flight() == 0);
   }
   CHECK(lookup.started_count() == 1);
   CHECK(lookup.peak_active_count() == 1);
@@ -902,11 +854,7 @@ TEST_CASE("repeated cancellations against a stalled host share one DNS lookup") 
   short_req.timeouts.connect = 30ms;
   {
     std::string body;
-    auto sink = append_to(body);
-    std::stop_source shutdown;
-    const std::atomic cancelled{false};
-    const auto timed_out =
-        transport.perform(short_req, shutdown.get_token(), cancelled, sink);
+    const auto timed_out = perform_on(transport, short_req, append_to(body));
     REQUIRE_FALSE(timed_out);
     CHECK(timed_out.error().category == ErrorCategory::network);
     CHECK(timed_out.error().retryable);
@@ -918,11 +866,7 @@ TEST_CASE("repeated cancellations against a stalled host share one DNS lookup") 
   // connects through CURLOPT_RESOLVE.
   lookup.release_and_drain();
   std::string body;
-  auto sink = append_to(body);
-  std::stop_source shutdown;
-  const std::atomic cancelled{false};
-  const auto completed =
-      transport.perform(request(url), shutdown.get_token(), cancelled, sink);
+  const auto completed = perform_on(transport, request(url), append_to(body));
 
   REQUIRE(completed);
   CHECK(completed->status_code == 200);
@@ -948,11 +892,13 @@ TEST_CASE(
   // Fill both resolver slots with distinct stalled hosts and cancel promptly.
   for (std::size_t slot = 0; slot < cap; ++slot) {
     const auto url = "http://slow-" + std::to_string(slot) + ".example:1/";
-    const auto [result, elapsed] = cancel_during_lookup(
-        transport, request(url), [&] { lookup.wait_for_started(slot + 1); });
-    REQUIRE_FALSE(result);
-    CHECK(result.error().category == ErrorCategory::cancelled);
-    CHECK(elapsed < 500ms);
+    std::string body;
+    REQUIRE(transport.start(first_turn, request(url), append_to(body)));
+    lookup.wait_for_started(slot + 1);
+    const auto started = std::chrono::steady_clock::now();
+    transport.cancel(first_turn);
+    CHECK(std::chrono::steady_clock::now() - started < 500ms);
+    CHECK(transport.in_flight() == 0);
   }
   CHECK(lookup.started_count() == cap);
   CHECK(lookup.peak_active_count() == cap);
@@ -964,21 +910,19 @@ TEST_CASE(
   capped_req.timeouts.connect = 30ms;
   {
     std::string body;
-    auto sink = append_to(body);
-    std::stop_source shutdown;
-    const std::atomic cancelled{false};
-    const auto timed_out =
-        transport.perform(capped_req, shutdown.get_token(), cancelled, sink);
+    const auto timed_out = perform_on(transport, capped_req, append_to(body));
     REQUIRE_FALSE(timed_out);
     CHECK(timed_out.error().category == ErrorCategory::network);
     CHECK(timed_out.error().message == "transfer timed out");
   }
   for (std::size_t extra = 3; extra < 8; ++extra) {
     const auto url = "http://slow-" + std::to_string(extra) + ".example:1/";
-    const auto [result, elapsed] = cancel_during_lookup(transport, request(url), [] {});
-    REQUIRE_FALSE(result);
-    CHECK(result.error().category == ErrorCategory::cancelled);
-    CHECK(elapsed < 500ms);
+    std::string body;
+    REQUIRE(transport.start(first_turn, request(url), append_to(body)));
+    const auto started = std::chrono::steady_clock::now();
+    transport.cancel(first_turn);
+    CHECK(std::chrono::steady_clock::now() - started < 500ms);
+    CHECK(transport.in_flight() == 0);
   }
   CHECK(lookup.started_count() == cap);
   CHECK(lookup.peak_active_count() == cap);
@@ -986,12 +930,8 @@ TEST_CASE(
   // Once the stalled lookups finish, slots recover and new hosts resolve normally.
   lookup.release_and_drain();
   std::string body;
-  auto sink = append_to(body);
-  std::stop_source shutdown;
-  const std::atomic cancelled{false};
-  const auto recovered =
-      transport.perform(request(hostname_url(server, "recovered.example")),
-                        shutdown.get_token(), cancelled, sink);
+  const auto recovered = perform_on(
+      transport, request(hostname_url(server, "recovered.example")), append_to(body));
   REQUIRE(recovered);
   CHECK(recovered->status_code == 200);
   CHECK(body == R"({"text":"recovered"})");
@@ -1002,14 +942,37 @@ TEST_CASE("curl transport reports an empty DNS result as a retryable network err
   CurlTransport transport{
       [](const std::string_view) -> std::vector<std::string> { return {}; }, 2};
   std::string body;
-  auto sink = append_to(body);
-  std::stop_source shutdown;
-  const std::atomic cancelled{false};
 
-  const auto result = transport.perform(request("http://missing.example:1/"),
-                                        shutdown.get_token(), cancelled, sink);
+  const auto result =
+      perform_on(transport, request("http://missing.example:1/"), append_to(body));
   REQUIRE_FALSE(result);
   CHECK(result.error().category == ErrorCategory::network);
   CHECK(result.error().retryable);
   CHECK(result.error().message == "network transfer failed");
+}
+
+TEST_CASE("a stalled DNS lookup does not block another transfer") {
+  const auto server = serve({.body_chunks = {R"({"text":"fast"})"}});
+  StalledLookup lookup;
+  CurlTransport transport{
+      [&lookup](const std::string_view host) { return lookup(host); }, 2};
+
+  std::string slow_body;
+  std::string fast_body;
+  REQUIRE(transport.start(first_turn, request("http://slow.example:1/"),
+                          append_to(slow_body)));
+  lookup.wait_for_started(1);
+  REQUIRE(transport.start(second_turn, request(server.url()), append_to(fast_body)));
+  CHECK(transport.in_flight() == 2);
+
+  const auto finished = next_finished(transport);
+  CHECK(finished.turn_id == second_turn);
+  REQUIRE(finished.result);
+  CHECK(finished.result->status_code == 200);
+  CHECK(fast_body == R"({"text":"fast"})");
+  CHECK(transport.in_flight() == 1);
+
+  transport.cancel(first_turn);
+  CHECK(transport.in_flight() == 0);
+  lookup.release_and_drain();
 }

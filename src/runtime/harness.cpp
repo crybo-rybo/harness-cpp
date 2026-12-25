@@ -10,7 +10,6 @@
 #include "runtime/worker.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cstdint>
@@ -102,7 +101,7 @@ prepare_response(std::optional<ResponseFormat> requested,
 class Harness::Impl final {
 public:
   Impl(Config config, std::shared_ptr<const detail::ProviderAdapter> provider,
-       std::shared_ptr<detail::Transport> transport, ToolRegistry tools,
+       std::shared_ptr<detail::CurlTransport> transport, ToolRegistry tools,
        const std::uint64_t retry_jitter_seed)
       : config_(std::move(config)), provider_(std::move(provider)),
         commands_(std::make_shared<detail::CommandQueue>(transport)),
@@ -182,14 +181,13 @@ public:
     const auto max_exchange_bytes =
         config_.limits.max_conversation_bytes - payload_bytes - text.size();
     auto tools = detail::ToolRegistryAccess::snapshot(registry);
-    auto cancelled = std::make_shared<std::atomic<bool>>(false);
     auto messages = std::vector<Message>{};
     messages.push_back(Message{
         .role = Role::user,
         .content = {TextBlock{.text = std::move(text)}},
     });
     auto route = std::make_shared<detail::TurnRoute>(
-        turn_id, cancelled, commands_, conversation,
+        turn_id, commands_, conversation,
         detail::TurnRouteOptions{
             .tools = std::move(tools.entries),
             .max_tool_result_bytes = config_.limits.max_tool_result_bytes,
@@ -215,7 +213,6 @@ public:
     commands_->push(detail::SendTurnCommand{
         .turn_id = turn_id,
         .request = std::move(request),
-        .cancelled = std::move(cancelled),
         .max_exchange_bytes = max_exchange_bytes,
     });
     return route;
@@ -331,8 +328,8 @@ Result<Completion> Harness::wait_for_turn(Conversation& conversation,
         detail::make_error(ErrorCategory::invalid_state,
                            "send_and_wait cannot run from inside an update callback"));
   }
-  // on_finished is guaranteed exactly once per accepted turn, so it alone decides
-  // when this loop stops.
+  // on_finished runs exactly once for each accepted turn, unless a callback or tool
+  // disconnects the turn.
   std::optional<Result<Completion>> outcome;
   auto turn_result = send_turn(
       conversation, std::move(user_message_text),
@@ -351,17 +348,26 @@ Result<Completion> Harness::wait_for_turn(Conversation& conversation,
   // the turn first. The turn keeps running and still commits its history.
   auto turn = std::move(*turn_result);
   try {
-    while (!outcome) {
+    while (true) {
       static_cast<void>(update());
-      if (!outcome) {
-        impl_->events_->wait_for_data();
+      if (outcome) {
+        return std::move(*outcome);
       }
+      const auto* const route = impl_->pump_.find_route(turn.id());
+      if (route == nullptr || route->disconnected()) {
+        return std::unexpected(Error{
+            .category = ErrorCategory::invalid_state,
+            .message = "the turn was disconnected during the wait, so its outcome is "
+                       "not reported",
+            .turn_id = turn.id(),
+        });
+      }
+      impl_->events_->wait_for_data();
     }
   } catch (...) {
     static_cast<void>(turn.disconnect());
     throw;
   }
-  return std::move(*outcome);
 }
 
 UpdateStats Harness::update(const UpdateOptions options) {

@@ -239,8 +239,7 @@ TEST_CASE("provider detail policy accepts only bounded structured identifiers") 
   CHECK(sanitize_provider_detail("p:" + std::string(127, 'x')).empty());
 }
 
-TEST_CASE("curl error classification prefers consumer errors and cancellation causes") {
-  using harnesscpp::detail::curl_error::AbortCause;
+TEST_CASE("curl error classification prefers the consumer's error") {
   using harnesscpp::detail::curl_error::classify;
 
   const harnesscpp::Error callback{
@@ -253,8 +252,7 @@ TEST_CASE("curl error classification prefers consumer errors and cancellation ca
       .turn_id = harnesscpp::TurnId{42},
       .provider_request_id = "body-request",
   };
-  const auto preserved =
-      classify(CURLE_FILESIZE_EXCEEDED, callback, AbortCause::harness_shutdown);
+  const auto preserved = classify(CURLE_FILESIZE_EXCEEDED, callback);
   CHECK(preserved.category == callback.category);
   CHECK(preserved.message == callback.message);
   CHECK(preserved.provider_detail == callback.provider_detail);
@@ -263,18 +261,9 @@ TEST_CASE("curl error classification prefers consumer errors and cancellation ca
   CHECK(preserved.turn_id == callback.turn_id);
   CHECK(preserved.attempt == callback.attempt);
   CHECK(preserved.provider_request_id == callback.provider_request_id);
-
-  const auto turn =
-      classify(CURLE_COULDNT_CONNECT, std::nullopt, AbortCause::turn_cancelled);
-  check_category(turn, ErrorCategory::cancelled, false, "transfer cancelled");
-
-  const auto shutdown = classify(CURLE_OK, std::nullopt, AbortCause::harness_shutdown);
-  check_category(shutdown, ErrorCategory::cancelled, false,
-                 "transfer cancelled by harness shutdown");
 }
 
 TEST_CASE("curl error classification maps transfer codes onto error categories") {
-  using harnesscpp::detail::curl_error::AbortCause;
   using harnesscpp::detail::curl_error::classify;
 
   struct Case {
@@ -311,7 +300,7 @@ TEST_CASE("curl error classification maps transfer codes onto error categories")
 
   for (const auto& test_case : cases) {
     CAPTURE(test_case.code);
-    const auto error = classify(test_case.code, std::nullopt, AbortCause::none);
+    const auto error = classify(test_case.code, std::nullopt);
     check_category(error, test_case.category, test_case.retryable, test_case.message);
   }
 }

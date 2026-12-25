@@ -2,12 +2,10 @@
 
 #include "core/turn_events.hpp"
 
-#include <atomic>
 #include <cstddef>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/turn_id.hpp>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -17,7 +15,6 @@ namespace harnesscpp::detail {
 struct SendTurnCommand {
   TurnId turn_id{};
   ModelRequest request{};
-  std::shared_ptr<std::atomic<bool>> cancelled{};
   std::size_t max_exchange_bytes{std::numeric_limits<std::size_t>::max()};
 };
 

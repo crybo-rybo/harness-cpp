@@ -299,6 +299,8 @@ TEST_CASE("configuration rejects a zero value for every resource limit") {
   };
   const auto [name, member] = GENERATE(
       LimitCase{"max_pending_turns", &harnesscpp::ResourceLimits::max_pending_turns},
+      LimitCase{"max_concurrent_requests",
+                &harnesscpp::ResourceLimits::max_concurrent_requests},
       LimitCase{"max_sse_event_bytes",
                 &harnesscpp::ResourceLimits::max_sse_event_bytes},
       LimitCase{"max_response_bytes", &harnesscpp::ResourceLimits::max_response_bytes},

@@ -504,23 +504,30 @@ TEST_CASE("constraint and validator rejections reach the observer as issues") {
   CHECK(requests[1].body.find("reserved") == std::string::npos);
 }
 
-TEST_CASE("a queued turn waits for the active turn's app-thread tool round") {
-  auto fixture = make_harness_fixture(
-      test_config(), {scripted_response(two_tool_stream, "tool-request"),
-                      scripted_response(final_stream, "first-final-request"),
-                      scripted_response(final_stream, "second-final-request")});
-  auto& harness = fixture.harness;
-  auto& first_conversation = fixture.conversation;
-  REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition("first_tool"),
-                                      static_handler(R"({"queue":1})")));
+TEST_CASE("another turn's request goes out during a tool round") {
+  auto config = test_config();
+  // One slot: the second request can only go out if a tool round holds none.
+  config.limits.max_concurrent_requests = 1;
+  auto fixture =
+      make_harness_fixture(config, {scripted_response(two_tool_stream, "tool-request"),
+                                    scripted_response(final_stream, "other-request"),
+                                    scripted_response(final_stream, "final-request")});
+  auto& [server, harness, first_conversation] = fixture;
+  bool overlapped = false;
+  REQUIRE(harness.tools().add_dynamic(
+      ordinal_tool_definition("first_tool"),
+      [&](const schemacpp::Json&) -> harnesscpp::Result<schemacpp::Json> {
+        overlapped = server.wait_for_request(2);
+        return schemacpp::Json{.text = "{}"};
+      }));
   REQUIRE(harness.tools().add_dynamic(ordinal_tool_definition("second_tool"),
-                                      static_handler(R"({"queue":2})")));
+                                      static_handler("{}")));
 
   auto second_conversation = harnesscpp::Conversation::create();
   bool first_completed = false;
   bool second_completed = false;
   auto first_turn = harness.send(
-      first_conversation, "first queued turn",
+      first_conversation, "turn with tools",
       {
           .on_finished =
               [&first_completed](harnesscpp::Result<harnesscpp::Completion> finished) {
@@ -528,7 +535,7 @@ TEST_CASE("a queued turn waits for the active turn's app-thread tool round") {
               },
       });
   auto second_turn = harness.send(
-      second_conversation, "second queued turn",
+      second_conversation, "other turn",
       {
           .on_finished =
               [&second_completed](harnesscpp::Result<harnesscpp::Completion> finished) {
@@ -539,13 +546,13 @@ TEST_CASE("a queued turn waits for the active turn's app-thread tool round") {
   REQUIRE(second_turn);
   REQUIRE(pump_until(harness, [&] { return first_completed && second_completed; }));
 
-  const auto recorded = fixture.server.requests();
+  CHECK(overlapped);
+  const auto recorded = server.requests();
   REQUIRE(recorded.size() == 3);
-  CHECK(recorded[0].body.find("first queued turn") != std::string::npos);
-  CHECK(recorded[1].body.find("first queued turn") != std::string::npos);
-  CHECK(recorded[1].body.find(R"("tool_use_id":"call-a")") != std::string::npos);
-  CHECK(recorded[2].body.find("second queued turn") != std::string::npos);
-  CHECK(recorded[2].body.find("call-a") == std::string::npos);
+  CHECK(recorded[0].body.find("turn with tools") != std::string::npos);
+  CHECK(recorded[1].body.find("other turn") != std::string::npos);
+  CHECK(recorded[1].body.find("call-a") == std::string::npos);
+  CHECK(recorded[2].body.find(R"("tool_use_id":"call-a")") != std::string::npos);
   CHECK(first_conversation.message_count() == 4);
   CHECK(second_conversation.message_count() == 2);
 }

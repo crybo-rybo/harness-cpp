@@ -23,6 +23,13 @@ namespace harnesscpp {
 /// A Harness never owns the host's main loop. Asynchronous work progresses on its
 /// worker while the host periodically calls update() to deliver application-facing
 /// activity.
+///
+/// Turns of different Conversations run at the same time, so a slow answer or a retry
+/// in one does not hold up another. A tool handler runs inside update() and delays the
+/// callbacks of all turns until it returns. The callbacks of one turn arrive in order
+/// and its outcome comes last. There is no order between turns: one that was sent
+/// later can finish first.
+///
 /// Use the Harness and its associated handles from one host thread; concurrent
 /// application access is not internally synchronized.
 class Harness final {
@@ -201,6 +208,9 @@ public:
   /// - An exception thrown by another turn's callback propagates out of this call and
   ///   disconnects the waited turn; that turn keeps running and still commits its
   ///   history.
+  /// - If a callback or tool handler disconnects the waited turn, the call returns
+  ///   ErrorCategory::invalid_state with the turn's id, because its outcome can no
+  ///   longer reach the caller. That turn keeps running, too.
   /// @param conversation Conversation that receives the exchange on success.
   /// @param user_message User text sent to the configured model.
   /// @return The successful completion or terminal error.

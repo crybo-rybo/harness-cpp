@@ -389,6 +389,15 @@ The time budget cannot interrupt a tool that is already running.
 Dropping the `Turn` handle does nothing to the turn. A conversation runs one turn
 at a time, and a second `send()` on it fails with `busy`.
 
+Different conversations run at the same time. A slow answer or a retry in one of them
+does not hold up the rest. A slow tool does not hold up their requests, but it runs on
+your thread, so all callbacks wait until it returns. Outcomes arrive in the order in
+which the turns finish, not in the order in which you sent them. At most
+`limits.max_concurrent_requests` requests are open at once, 4 by default. The rest wait
+until one ends. Set it to 1 for a local server that handles one request at a time, as
+Ollama does unless `OLLAMA_NUM_PARALLEL` is set. Otherwise a request can reach
+`timeouts.idle` while the server still works on others.
+
 ## Run several characters
 
 Characters can share one Harness and still differ in model, sampling and tools.
@@ -574,5 +583,11 @@ auto harness = harnesscpp::Harness::create(config);
 ```
 
 `server->requests()` returns what harness-cpp sent.
+
+Set `response.hold` to keep a turn in flight until your test calls `server->release()`.
+If several turns run at once, their requests arrive in no fixed order. Set
+`response.match` to text from one request, such as its user message, and only that
+request gets the response. `server->release("that text")` then continues only that turn.
+
 [testing_scripted.cpp](../examples/testing_scripted.cpp) is a whole test with a
 tool call.

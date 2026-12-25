@@ -8,10 +8,10 @@
 #include <arpa/inet.h>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cctype>
 #include <charconv>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -39,8 +39,8 @@ constexpr std::size_t maximum_request_id_bytes = 256;
 
 // curl_multi_poll cannot be told to wait forever, but nothing depends on this value:
 // wake() ends the wait, and libcurl shortens it to its own next timer, which the
-// connect and idle bounds always keep armed.
-constexpr int poll_ceiling_ms = 60'000;
+// connect and idle bounds of a transfer always keep armed.
+constexpr auto longest_wait = std::chrono::milliseconds{60'000};
 
 struct EasyDeleter {
   void operator()(CURL* easy) const noexcept { curl_easy_cleanup(easy); }
@@ -72,9 +72,25 @@ struct AddrInfoDeleter {
 
 using AddrInfoList = std::unique_ptr<addrinfo, AddrInfoDeleter>;
 
-struct EasyLists {
-  curl_slist* headers{};
-  curl_slist* resolve{};
+} // namespace
+
+struct MultiWake final {
+  std::mutex mutex{};
+  CURLM* multi{};
+
+  explicit MultiWake(CURLM* handle) noexcept : multi(handle) {}
+
+  void wake() noexcept {
+    const std::scoped_lock lock{mutex};
+    if (multi != nullptr) {
+      static_cast<void>(curl_multi_wakeup(multi));
+    }
+  }
+
+  void detach() noexcept {
+    const std::scoped_lock lock{mutex};
+    multi = nullptr;
+  }
 };
 
 struct ResolveTarget {
@@ -82,22 +98,38 @@ struct ResolveTarget {
   std::string port{};
 };
 
-// Detaches an added easy handle at scope exit, which returns its connection to
-// the multi handle's cache for the next transfer. It must be destroyed before the
-// easy handle it names.
-struct MultiDetach {
-  CURLM* multi;
-  CURL* easy;
-
-  ~MultiDetach() { static_cast<void>(curl_multi_remove_handle(multi, easy)); }
+struct DnsLookup {
+  std::vector<std::string> addresses{};
+  bool done{false};
 };
 
-struct TransferContext {
-  CURL* easy{};
-  std::stop_token shutdown{};
-  const std::atomic<bool>* cancelled{};
-  BodyChunkSink* body_sink{};
-  std::size_t limit{};
+struct PendingDns {
+  ResolveTarget target{};
+  std::chrono::steady_clock::time_point deadline{};
+  std::shared_ptr<DnsLookup> lookup{};
+};
+
+// Never moved while its easy handle exists, because the handle points into it.
+struct CurlTransfer {
+  CurlTransfer() = default;
+  // Leaving the multi handle returns a finished transfer's connection to the cache for
+  // the next one, and closes that of an unfinished one. It has to happen before the
+  // easy handle is freed.
+  ~CurlTransfer() {
+    if (multi != nullptr) {
+      static_cast<void>(curl_multi_remove_handle(multi, easy.get()));
+    }
+  }
+
+  CurlTransfer(const CurlTransfer&) = delete;
+  CurlTransfer& operator=(const CurlTransfer&) = delete;
+
+  TurnId turn_id{};
+  TransportRequest request{};
+  BodyChunkSink body_sink{};
+  HeaderList headers{};
+  HeaderList resolve_list{};
+  std::optional<PendingDns> dns{};
   std::size_t received_bytes{};
   std::int32_t status_code{};
   std::string provider_request_id{};
@@ -106,8 +138,12 @@ struct TransferContext {
   // Bounded prefix of a non-2xx body, retained only long enough to extract the
   // provider's error token and message. Never delivered to the sink.
   std::string error_body{};
-  curl_error::AbortCause abort_cause{curl_error::AbortCause::none};
+  EasyHandle easy{};
+  // Set once the easy handle has joined it.
+  CURLM* multi{};
 };
+
+namespace {
 
 [[nodiscard]] bool valid_header_name(const std::string_view name) noexcept {
   if (name.empty()) {
@@ -193,13 +229,13 @@ detail_from_document(const schemacpp::JsonView& document,
 }
 
 // Header and body bytes count against the same budget.
-[[nodiscard]] Status account_bytes(TransferContext& context, const std::size_t bytes) {
-  if (context.received_bytes > context.limit ||
-      bytes > context.limit - context.received_bytes) {
+[[nodiscard]] Status account_bytes(CurlTransfer& transfer, const std::size_t bytes) {
+  const auto limit = transfer.request.limits.max_response_bytes;
+  if (transfer.received_bytes > limit || bytes > limit - transfer.received_bytes) {
     return std::unexpected(
         make_error(ErrorCategory::resource_limit, "response exceeds configured limit"));
   }
-  context.received_bytes += bytes;
+  transfer.received_bytes += bytes;
   return {};
 }
 
@@ -240,29 +276,29 @@ read_retry_after(const std::vector<std::string>& values) {
 }
 
 // Runs one libcurl data callback. A failure, returned or thrown, is recorded on
-// the context and reported to libcurl as a short write, which aborts the
+// the transfer and reported to libcurl as a short write, which aborts the
 // transfer; no exception crosses back into C.
 template <typename Accept>
 [[nodiscard]] std::size_t guarded_callback(void* userdata, const std::string_view data,
                                            const char* exception_message,
                                            Accept accept) noexcept {
-  auto& context = *static_cast<TransferContext*>(userdata);
+  auto& transfer = *static_cast<CurlTransfer*>(userdata);
   try {
-    auto status = accept(context, data);
+    auto status = accept(transfer, data);
     if (!status) {
-      context.callback_error = std::move(status.error());
+      transfer.callback_error = std::move(status.error());
       return 0;
     }
     return data.size();
   } catch (...) {
-    context.callback_error = make_error(ErrorCategory::protocol, exception_message);
+    transfer.callback_error = make_error(ErrorCategory::protocol, exception_message);
     return 0;
   }
 }
 
-[[nodiscard]] Status accept_header(TransferContext& context,
+[[nodiscard]] Status accept_header(CurlTransfer& transfer,
                                    const std::string_view line) {
-  if (auto status = account_bytes(context, line.size()); !status) {
+  if (auto status = account_bytes(transfer, line.size()); !status) {
     return status;
   }
   const auto field = trim(line);
@@ -272,9 +308,9 @@ template <typename Accept>
   // Libcurl reports status lines, fields and trailers in wire order. Reset only
   // response metadata, never the combined byte count, at each status line.
   if (field.starts_with("HTTP/")) {
-    context.status_code = 0;
-    context.provider_request_id.clear();
-    context.retry_after_values.clear();
+    transfer.status_code = 0;
+    transfer.provider_request_id.clear();
+    transfer.retry_after_values.clear();
     return {};
   }
   const auto colon = field.find(':');
@@ -290,12 +326,12 @@ template <typename Accept>
       return std::unexpected(
           make_error(ErrorCategory::protocol, "invalid response length"));
     }
-    if (*length > context.limit) {
+    if (*length > transfer.request.limits.max_response_bytes) {
       return std::unexpected(make_error(ErrorCategory::resource_limit,
                                         "response exceeds configured limit"));
     }
   } else if (transport_policy::header_name_equal(name, "retry-after")) {
-    context.retry_after_values.emplace_back(value);
+    transfer.retry_after_values.emplace_back(value);
   } else if (transport_policy::header_name_equal(name, "request-id") ||
              transport_policy::header_name_equal(name, "x-request-id") ||
              transport_policy::header_name_equal(name, "anthropic-request-id")) {
@@ -303,29 +339,28 @@ template <typename Accept>
       return std::unexpected(make_error(ErrorCategory::protocol,
                                         "provider request identifier is too large"));
     }
-    context.provider_request_id = value;
+    transfer.provider_request_id = value;
   }
   return {};
 }
 
-[[nodiscard]] Status accept_body(TransferContext& context,
-                                 const std::string_view chunk) {
-  if (context.status_code == 0) {
-    const auto code = read_response_code(context.easy);
+[[nodiscard]] Status accept_body(CurlTransfer& transfer, const std::string_view chunk) {
+  if (transfer.status_code == 0) {
+    const auto code = read_response_code(transfer.easy.get());
     if (!code) {
       return std::unexpected(
           make_error(ErrorCategory::protocol, "missing HTTP response status"));
     }
-    context.status_code = *code;
+    transfer.status_code = *code;
   }
-  if (auto status = account_bytes(context, chunk.size()); !status) {
+  if (auto status = account_bytes(transfer, chunk.size()); !status) {
     return status;
   }
-  if (context.status_code < 200 || context.status_code >= 300) {
-    transport_policy::append_error_body(context.error_body, chunk);
+  if (transfer.status_code < 200 || transfer.status_code >= 300) {
+    transport_policy::append_error_body(transfer.error_body, chunk);
     return {};
   }
-  auto status = (*context.body_sink)(chunk);
+  auto status = transfer.body_sink(chunk);
   if (!status) {
     auto error = std::move(status.error());
     if (error.message.empty()) {
@@ -348,20 +383,6 @@ std::size_t body_callback(char* data, const std::size_t size, const std::size_t 
                           void* userdata) noexcept {
   return guarded_callback(userdata, std::string_view{data, size * count},
                           "response body processing failed", accept_body);
-}
-
-// Records why the transfer is being abandoned, so that finish_transfer reports the
-// right kind of cancellation.
-[[nodiscard]] bool cancellation_requested(TransferContext& context) noexcept {
-  if (context.shutdown.stop_requested()) {
-    context.abort_cause = curl_error::AbortCause::harness_shutdown;
-    return true;
-  }
-  if (context.cancelled->load(std::memory_order_acquire)) {
-    context.abort_cause = curl_error::AbortCause::turn_cancelled;
-    return true;
-  }
-  return false;
 }
 
 [[nodiscard]] Result<HeaderList> build_headers(const std::vector<HttpHeader>& headers) {
@@ -548,20 +569,9 @@ dns_deadline(const TransportTimeouts& timeouts) noexcept {
   return std::chrono::steady_clock::now() + bound;
 }
 
-[[nodiscard]] std::optional<Error>
-cancellation_error(const std::stop_token& shutdown,
-                   const std::atomic<bool>& cancelled) {
-  if (shutdown.stop_requested()) {
-    return curl_error::cancelled(curl_error::AbortCause::harness_shutdown);
-  }
-  if (cancelled.load(std::memory_order_acquire)) {
-    return curl_error::cancelled(curl_error::AbortCause::turn_cancelled);
-  }
-  return std::nullopt;
-}
-
-[[nodiscard]] Status configure_easy(CURL* easy, const TransportRequest& request,
-                                    const EasyLists lists, TransferContext& context) {
+[[nodiscard]] Status configure_easy(CurlTransfer& transfer) {
+  auto* const easy = transfer.easy.get();
+  const auto& request = transfer.request;
   CURLcode code{CURLE_OK};
   auto set_opt = [&](const CURLoption option, const auto value) noexcept {
     if (code == CURLE_OK) {
@@ -572,17 +582,17 @@ cancellation_error(const std::stop_token& shutdown,
   set_opt(CURLOPT_POST, 1L);
   set_opt(CURLOPT_POSTFIELDS, request.body.data());
   set_opt(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
-  set_opt(CURLOPT_HTTPHEADER, lists.headers);
-  if (lists.resolve != nullptr) {
-    set_opt(CURLOPT_RESOLVE, lists.resolve);
+  set_opt(CURLOPT_HTTPHEADER, transfer.headers.get());
+  if (transfer.resolve_list) {
+    set_opt(CURLOPT_RESOLVE, transfer.resolve_list.get());
   }
   set_opt(CURLOPT_NOSIGNAL, 1L);
   set_opt(CURLOPT_MAXFILESIZE_LARGE,
           static_cast<curl_off_t>(request.limits.max_response_bytes));
   set_opt(CURLOPT_WRITEFUNCTION, body_callback);
-  set_opt(CURLOPT_WRITEDATA, &context);
+  set_opt(CURLOPT_WRITEDATA, &transfer);
   set_opt(CURLOPT_HEADERFUNCTION, header_callback);
-  set_opt(CURLOPT_HEADERDATA, &context);
+  set_opt(CURLOPT_HEADERDATA, &transfer);
   set_opt(CURLOPT_CONNECTTIMEOUT_MS, saturated_milliseconds(request.timeouts.connect));
   set_opt(CURLOPT_LOW_SPEED_LIMIT, 1L);
   set_opt(CURLOPT_LOW_SPEED_TIME, idle_timeout_seconds(request.timeouts.idle));
@@ -614,84 +624,54 @@ cancellation_error(const std::stop_token& shutdown,
   return {};
 }
 
-[[nodiscard]] Status validate_execution(Status startup_status,
-                                        const std::stop_token& shutdown,
-                                        const std::atomic<bool>& cancelled) {
-  if (!startup_status) {
-    return std::unexpected(std::move(startup_status.error()));
-  }
-  if (auto aborted = cancellation_error(shutdown, cancelled)) {
-    return std::unexpected(std::move(*aborted));
-  }
-  return {};
-}
-
-[[nodiscard]] Result<CURLcode> drive_transfer(CURLM* multi, TransferContext& context) {
-  int running = 0;
-  while (true) {
-    if (cancellation_requested(context)) {
-      return CURLE_ABORTED_BY_CALLBACK;
-    }
-    if (curl_multi_perform(multi, &running) != CURLM_OK) {
-      return std::unexpected(
-          make_error(ErrorCategory::network, "libcurl transfer driver failed", true));
-    }
-    if (running == 0) {
-      break;
-    }
-    int ready = 0;
-    if (curl_multi_poll(multi, nullptr, 0, poll_ceiling_ms, &ready) != CURLM_OK) {
-      return std::unexpected(
-          make_error(ErrorCategory::network, "libcurl transfer wait failed", true));
-    }
-  }
-
-  int messages_remaining = 0;
-  while (auto* message = curl_multi_info_read(multi, &messages_remaining)) {
-    if (message->msg == CURLMSG_DONE) {
-      return message->data.result;
-    }
-  }
-  return std::unexpected(
-      make_error(ErrorCategory::protocol, "libcurl transfer result is missing"));
-}
-
-[[nodiscard]] Result<TransportResult> finish_transfer(CURL* easy, const CURLcode code,
-                                                      TransferContext& context,
-                                                      const TransportRequest& request) {
+[[nodiscard]] Result<TransportResult> finish_transfer(CurlTransfer& transfer,
+                                                      const CURLcode code) {
   // A response can have no body, or a header callback can fail before the
   // first body chunk. Preserve its status on those paths too.
-  if (context.status_code == 0) {
-    context.status_code = read_response_code(easy).value_or(0);
+  if (transfer.status_code == 0) {
+    transfer.status_code = read_response_code(transfer.easy.get()).value_or(0);
   }
   if (code != CURLE_OK) {
-    auto error = curl_error::classify(static_cast<int>(code), context.callback_error,
-                                      context.abort_cause);
+    auto error = curl_error::classify(static_cast<int>(code), transfer.callback_error);
     if (error.provider_request_id.empty()) {
-      error.provider_request_id = context.provider_request_id;
+      error.provider_request_id = transfer.provider_request_id;
     }
     // An in-stream provider error arrives on a 2xx response, so carry the
     // status it arrived on rather than reporting no HTTP response at all.
-    if (error.http_status == 0 && context.status_code != 0) {
-      error.http_status = static_cast<std::uint16_t>(context.status_code);
+    if (error.http_status == 0 && transfer.status_code != 0) {
+      error.http_status = static_cast<std::uint16_t>(transfer.status_code);
     }
     return std::unexpected(std::move(error));
   }
-  if (context.status_code == 0) {
+  if (transfer.status_code == 0) {
     return std::unexpected(
         make_error(ErrorCategory::protocol, "missing HTTP response status"));
   }
-  if (context.status_code < 200 || context.status_code >= 300) {
-    auto error =
-        transport_policy::http_error(context.status_code, context.provider_request_id,
-                                     context.error_body, request.provider_namespace);
-    error.retry_after = read_retry_after(context.retry_after_values);
+  if (transfer.status_code < 200 || transfer.status_code >= 300) {
+    auto error = transport_policy::http_error(
+        transfer.status_code, transfer.provider_request_id, transfer.error_body,
+        transfer.request.provider_namespace);
+    error.retry_after = read_retry_after(transfer.retry_after_values);
     return std::unexpected(std::move(error));
   }
   return TransportResult{
-      .status_code = context.status_code,
-      .provider_request_id = std::move(context.provider_request_id),
+      .status_code = transfer.status_code,
+      .provider_request_id = std::move(transfer.provider_request_id),
   };
+}
+
+[[nodiscard]] int
+wait_milliseconds(const std::chrono::steady_clock::time_point deadline) noexcept {
+  if (deadline == std::chrono::steady_clock::time_point::max()) {
+    return static_cast<int>(longest_wait.count());
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (deadline <= now) {
+    return 0;
+  }
+  // Rounded up, so that a wait never ends just short of the deadline.
+  const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
+  return static_cast<int>(std::min(left, longest_wait).count());
 }
 
 } // namespace
@@ -835,20 +815,9 @@ std::string sanitize_provider_detail(const std::string_view detail) {
 
 namespace curl_error {
 
-Error cancelled(const AbortCause cause) {
-  const auto message = cause == AbortCause::harness_shutdown
-                           ? "transfer cancelled by harness shutdown"
-                           : "transfer cancelled";
-  return make_error(ErrorCategory::cancelled, message);
-}
-
-Error classify(const int code_value, const std::optional<Error>& callback_error,
-               const AbortCause abort_cause) {
+Error classify(const int code_value, const std::optional<Error>& callback_error) {
   if (callback_error) {
     return *callback_error;
-  }
-  if (abort_cause != AbortCause::none) {
-    return cancelled(abort_cause);
   }
   const auto code = static_cast<CURLcode>(code_value);
   if (code == CURLE_FILESIZE_EXCEEDED) {
@@ -928,17 +897,19 @@ Status curl_global_status() {
 // lookup, and cancellations across distinct stalled hosts never exceed
 // `max_concurrent` active resolver threads.
 struct DnsResolver final {
-  struct InFlightLookup {
+  enum class PollState : std::uint8_t { pending, ready, failed };
+
+  struct PollResult {
+    PollState state{PollState::pending};
     std::vector<std::string> addresses{};
-    bool done{false};
   };
 
   std::atomic<std::size_t> refs{1};
   HostLookup lookup_fn;
   std::size_t max_concurrent;
   std::mutex mutex_{};
-  std::condition_variable_any cv_{};
-  std::unordered_map<std::string, std::shared_ptr<InFlightLookup>> in_flight_{};
+  std::unordered_map<std::string, std::shared_ptr<DnsLookup>> in_flight_{};
+  std::vector<std::weak_ptr<MultiWake>> waiters_{};
 
   DnsResolver(HostLookup lookup, const std::size_t max_concurrent_lookups)
       : lookup_fn(std::move(lookup)),
@@ -955,16 +926,26 @@ struct DnsResolver final {
     }
   }
 
-  void wake() noexcept {
-    {
-      const std::scoped_lock lock{mutex_};
+  void register_waiter(const std::shared_ptr<MultiWake>& waiter) {
+    if (!waiter) {
+      return;
     }
-    cv_.notify_all();
+    const std::scoped_lock lock{mutex_};
+    std::erase_if(waiters_, [](const auto& existing) { return existing.expired(); });
+    waiters_.push_back(waiter);
   }
 
-  [[nodiscard]] std::shared_ptr<InFlightLookup>
+  void unregister_waiter(const MultiWake* target) noexcept {
+    const std::scoped_lock lock{mutex_};
+    std::erase_if(waiters_, [target](const auto& existing) {
+      const auto locked = existing.lock();
+      return !locked || locked.get() == target;
+    });
+  }
+
+  [[nodiscard]] std::shared_ptr<DnsLookup>
   start_lookup_locked(const std::string& host) {
-    auto lookup = std::make_shared<InFlightLookup>();
+    auto lookup = std::make_shared<DnsLookup>();
     const auto [entry, inserted] = in_flight_.emplace(host, lookup);
     if (!inserted) {
       return entry->second;
@@ -977,6 +958,7 @@ struct DnsResolver final {
         } catch (...) {
           addresses.clear();
         }
+        std::vector<std::shared_ptr<MultiWake>> to_wake;
         {
           const std::scoped_lock lock{self->mutex_};
           lookup->addresses = std::move(addresses);
@@ -986,10 +968,24 @@ struct DnsResolver final {
             self->in_flight_.erase(active);
           }
           // Release our handle under mutex_ so every read, write, and destruction
-          // of InFlightLookup is totally ordered by mutex_.
+          // of DnsLookup is totally ordered by mutex_.
           lookup.reset();
+          try {
+            to_wake.reserve(self->waiters_.size());
+            std::erase_if(self->waiters_, [&to_wake](const auto& weak) {
+              if (auto locked = weak.lock()) {
+                to_wake.push_back(std::move(locked));
+                return false;
+              }
+              return true;
+            });
+          } catch (...) {
+            to_wake.clear();
+          }
         }
-        self->cv_.notify_all();
+        for (const auto& waiter : to_wake) {
+          waiter->wake();
+        }
       }).detach();
     } catch (...) {
       in_flight_.erase(entry);
@@ -998,70 +994,32 @@ struct DnsResolver final {
     return lookup;
   }
 
-  [[nodiscard]] Result<std::shared_ptr<InFlightLookup>>
-  acquire_lookup(std::unique_lock<std::mutex>& lock, const std::string& host,
-                 const std::chrono::steady_clock::time_point deadline,
-                 const std::stop_token& shutdown, const std::atomic<bool>& cancelled) {
-    while (true) {
-      if (auto aborted = cancellation_error(shutdown, cancelled)) {
-        return std::unexpected(std::move(*aborted));
-      }
+  // Non-blockingly attaches `lookup` to an in-flight lookup for `host`, starting
+  // one if a concurrency slot is available, and reports whether it has finished.
+  [[nodiscard]] PollResult poll(const std::string& host,
+                                std::shared_ptr<DnsLookup>& lookup) {
+    const std::scoped_lock lock{mutex_};
+    if (!lookup) {
       if (const auto found = in_flight_.find(host); found != in_flight_.end()) {
-        return found->second;
-      }
-      if (in_flight_.size() < max_concurrent) {
-        auto lookup = start_lookup_locked(host);
+        lookup = found->second;
+      } else if (in_flight_.size() < max_concurrent) {
+        lookup = start_lookup_locked(host);
         if (!lookup) {
-          return std::unexpected(
-              make_error(ErrorCategory::network, "network transfer failed", true));
+          return {.state = PollState::failed};
         }
-        return lookup;
+      } else {
+        return {.state = PollState::pending};
       }
-      if (std::chrono::steady_clock::now() >= deadline) {
-        return std::unexpected(
-            make_error(ErrorCategory::network, "transfer timed out", true));
-      }
-      static_cast<void>(cv_.wait_until(lock, shutdown, deadline, [&] {
-        return cancelled.load(std::memory_order_acquire) || in_flight_.contains(host) ||
-               in_flight_.size() < max_concurrent;
-      }));
     }
-  }
-
-  [[nodiscard]] Result<std::vector<std::string>>
-  resolve(const std::string& host, const std::chrono::steady_clock::time_point deadline,
-          const std::stop_token& shutdown, const std::atomic<bool>& cancelled) {
-    std::vector<std::string> addresses;
-    {
-      std::unique_lock lock{mutex_};
-      auto acquired = acquire_lookup(lock, host, deadline, shutdown, cancelled);
-      if (!acquired) {
-        return std::unexpected(std::move(acquired.error()));
-      }
-      // Destroyed before `lock` releases mutex_.
-      const auto lookup = std::move(*acquired);
-      while (!lookup->done) {
-        if (auto aborted = cancellation_error(shutdown, cancelled)) {
-          return std::unexpected(std::move(*aborted));
-        }
-        if (std::chrono::steady_clock::now() >= deadline) {
-          return std::unexpected(
-              make_error(ErrorCategory::network, "transfer timed out", true));
-        }
-        static_cast<void>(cv_.wait_until(lock, shutdown, deadline, [&] {
-          return lookup->done || cancelled.load(std::memory_order_acquire);
-        }));
-      }
-      if (auto aborted = cancellation_error(shutdown, cancelled)) {
-        return std::unexpected(std::move(*aborted));
-      }
-      addresses = lookup->addresses;
+    if (!lookup->done) {
+      return {.state = PollState::pending};
     }
+    auto addresses = lookup->addresses;
+    lookup.reset();
     if (addresses.empty()) {
-      return std::unexpected(
-          make_error(ErrorCategory::network, "network transfer failed", true));
+      return {.state = PollState::failed};
     }
-    return addresses;
+    return {.state = PollState::ready, .addresses = std::move(addresses)};
   }
 };
 
@@ -1075,7 +1033,7 @@ namespace {
 
 [[nodiscard]] DnsResolverHandle default_dns_resolver() {
   // Immortal (initial refcount 1 is never released) so a detached getaddrinfo
-  // thread returning during static teardown never touches a destroyed mutex or cv.
+  // thread returning during static teardown never touches a destroyed mutex.
   static auto* const instance =
       new DnsResolver(system_host_lookup, default_max_concurrent_dns_lookups);
   return instance->retain();
@@ -1093,99 +1051,241 @@ CurlTransport::CurlTransport(HostLookup lookup,
 
 CurlTransport::CurlTransport(DnsResolverHandle resolver)
     : multi_(curl_global_status() ? curl_multi_init() : nullptr),
+      wake_handle_(multi_ != nullptr ? std::make_shared<MultiWake>(multi_) : nullptr),
       resolver_(std::move(resolver)) {
-#if CURL_AT_LEAST_VERSION(8, 20, 0)
-  // Resolver threads belong to the multi handle from this version on, so its cleanup
-  // needs the same permission not to wait for them that each transfer has.
   if (multi_ != nullptr) {
+#if CURL_AT_LEAST_VERSION(8, 20, 0)
+    // Resolver threads belong to the multi handle from this version on, so its cleanup
+    // needs the same permission not to wait for them that each transfer has.
     static_cast<void>(curl_multi_setopt(multi_, CURLMOPT_QUICK_EXIT, 1L));
-  }
 #endif
+    if (resolver_) {
+      resolver_->register_waiter(wake_handle_);
+    }
+  }
 }
 
 CurlTransport::~CurlTransport() {
+  if (wake_handle_) {
+    wake_handle_->detach();
+  }
+  if (resolver_) {
+    resolver_->unregister_waiter(wake_handle_.get());
+  }
+  transfers_.clear();
   if (multi_ != nullptr) {
     static_cast<void>(curl_multi_cleanup(multi_));
   }
 }
 
-// Reports a failed construction before any transfer is attempted.
 Status CurlTransport::status() const {
   if (auto status = curl_global_status(); !status) {
     return status;
   }
-  if (multi_ == nullptr) {
+  // Every command reaches the worker through a wake, and libcurl creates the handle
+  // even when it could not open the pipe that carries one. A spare wake does no harm.
+  if (multi_ == nullptr || curl_multi_wakeup(multi_) != CURLM_OK) {
     return std::unexpected(
         make_error(ErrorCategory::network, "libcurl multi handle creation failed"));
   }
   return {};
 }
 
-void CurlTransport::wake() noexcept {
-  if (resolver_) {
-    resolver_->wake();
+Status CurlTransport::attach_to_multi(CurlTransfer& transfer) {
+  transfer.easy.reset(curl_easy_init());
+  if (!transfer.easy) {
+    return std::unexpected(
+        make_error(ErrorCategory::network, "libcurl request initialization failed"));
   }
-  if (multi_ != nullptr) {
-    static_cast<void>(curl_multi_wakeup(multi_));
+  if (auto status = configure_easy(transfer); !status) {
+    return status;
+  }
+  if (curl_multi_add_handle(multi_, transfer.easy.get()) != CURLM_OK) {
+    return std::unexpected(
+        make_error(ErrorCategory::network, "libcurl transfer setup failed", true));
+  }
+  transfer.multi = multi_;
+  return {};
+}
+
+void CurlTransport::advance_pending_dns(
+    std::vector<FinishedTransfer>& finished,
+    std::chrono::steady_clock::time_point& earliest_deadline) {
+  const auto now = std::chrono::steady_clock::now();
+  for (auto it = transfers_.begin(); it != transfers_.end();) {
+    auto& transfer = **it;
+    if (!transfer.dns) {
+      ++it;
+      continue;
+    }
+    const auto polled =
+        resolver_->poll(transfer.dns->target.host, transfer.dns->lookup);
+    if (polled.state == DnsResolver::PollState::pending) {
+      if (now >= transfer.dns->deadline) {
+        finished.push_back({
+            .turn_id = transfer.turn_id,
+            .result = std::unexpected(
+                make_error(ErrorCategory::network, "transfer timed out", true)),
+        });
+        it = transfers_.erase(it);
+        continue;
+      }
+      earliest_deadline = std::min(earliest_deadline, transfer.dns->deadline);
+      ++it;
+      continue;
+    }
+    if (polled.state == DnsResolver::PollState::failed) {
+      finished.push_back({
+          .turn_id = transfer.turn_id,
+          .result = std::unexpected(
+              make_error(ErrorCategory::network, "network transfer failed", true)),
+      });
+      it = transfers_.erase(it);
+      continue;
+    }
+    auto resolve_list = build_resolve_list(transfer.dns->target, polled.addresses);
+    transfer.dns.reset();
+    if (!resolve_list) {
+      finished.push_back({
+          .turn_id = transfer.turn_id,
+          .result = std::unexpected(std::move(resolve_list.error())),
+      });
+      it = transfers_.erase(it);
+      continue;
+    }
+    transfer.resolve_list = std::move(*resolve_list);
+    if (auto status = attach_to_multi(transfer); !status) {
+      finished.push_back({
+          .turn_id = transfer.turn_id,
+          .result = std::unexpected(std::move(status.error())),
+      });
+      it = transfers_.erase(it);
+      continue;
+    }
+    ++it;
   }
 }
 
-Result<TransportResult> CurlTransport::perform(const TransportRequest& request,
-                                               const std::stop_token shutdown,
-                                               const std::atomic<bool>& cancelled,
-                                               BodyChunkSink& body_sink) {
-  if (auto status = validate_execution(this->status(), shutdown, cancelled); !status) {
-    return std::unexpected(std::move(status.error()));
+void CurlTransport::fail_all_transfers(std::vector<FinishedTransfer>& finished) {
+  for (const auto& transfer : transfers_) {
+    auto error =
+        make_error(ErrorCategory::network, "libcurl transfer driver failed", true);
+    error.provider_request_id = transfer->provider_request_id;
+    finished.push_back({transfer->turn_id, std::unexpected(std::move(error))});
   }
+  transfers_.clear();
+}
+
+Status CurlTransport::start(const TurnId turn_id, TransportRequest request,
+                            BodyChunkSink body_sink) {
+  assert(std::ranges::none_of(transfers_, [turn_id](const auto& existing) {
+    return existing->turn_id == turn_id;
+  }));
   if (auto status = transport_policy::validate_request(request, body_sink); !status) {
-    return std::unexpected(std::move(status.error()));
+    return status;
+  }
+  if (multi_ == nullptr) {
+    return std::unexpected(
+        make_error(ErrorCategory::network, "libcurl multi handle creation failed"));
   }
   auto headers = build_headers(request.headers);
   if (!headers) {
     return std::unexpected(std::move(headers.error()));
   }
-  HeaderList resolve_list;
-  if (const auto target = extract_resolve_target(request)) {
-    auto addresses = resolver_->resolve(target->host, dns_deadline(request.timeouts),
-                                        shutdown, cancelled);
-    if (!addresses) {
-      return std::unexpected(std::move(addresses.error()));
+  auto transfer = std::make_unique<CurlTransfer>();
+  transfer->turn_id = turn_id;
+  transfer->request = std::move(request);
+  transfer->body_sink = std::move(body_sink);
+  transfer->headers = std::move(*headers);
+  if (auto target = extract_resolve_target(transfer->request)) {
+    PendingDns pending{
+        .target = std::move(*target),
+        .deadline = dns_deadline(transfer->request.timeouts),
+    };
+    const auto polled = resolver_->poll(pending.target.host, pending.lookup);
+    if (polled.state == DnsResolver::PollState::failed) {
+      return std::unexpected(
+          make_error(ErrorCategory::network, "network transfer failed", true));
     }
-    auto built = build_resolve_list(*target, *addresses);
-    if (!built) {
-      return std::unexpected(std::move(built.error()));
+    if (polled.state == DnsResolver::PollState::ready) {
+      auto resolve_list = build_resolve_list(pending.target, polled.addresses);
+      if (!resolve_list) {
+        return std::unexpected(std::move(resolve_list.error()));
+      }
+      transfer->resolve_list = std::move(*resolve_list);
+      if (auto status = attach_to_multi(*transfer); !status) {
+        return status;
+      }
+    } else {
+      transfer->dns = std::move(pending);
     }
-    resolve_list = std::move(*built);
+  } else {
+    if (auto status = attach_to_multi(*transfer); !status) {
+      return status;
+    }
   }
-  EasyHandle easy{curl_easy_init()};
-  if (!easy) {
-    return std::unexpected(
-        make_error(ErrorCategory::network, "libcurl request initialization failed"));
+  transfers_.push_back(std::move(transfer));
+  return {};
+}
+
+void CurlTransport::cancel(const TurnId turn_id) noexcept {
+  std::erase_if(transfers_, [turn_id](const auto& transfer) {
+    return transfer->turn_id == turn_id;
+  });
+}
+
+std::size_t CurlTransport::in_flight() const noexcept { return transfers_.size(); }
+
+std::vector<FinishedTransfer>
+CurlTransport::poll(const std::chrono::steady_clock::time_point deadline) {
+  std::vector<FinishedTransfer> finished;
+  auto effective_deadline = deadline;
+  advance_pending_dns(finished, effective_deadline);
+
+  const bool has_multi_transfers = std::ranges::any_of(
+      transfers_, [](const auto& transfer) { return transfer->multi != nullptr; });
+  if (has_multi_transfers) {
+    int count = 0;
+    if (curl_multi_perform(multi_, &count) != CURLM_OK) {
+      fail_all_transfers(finished);
+      return finished;
+    }
+    while (const auto* message = curl_multi_info_read(multi_, &count)) {
+      const auto ended =
+          std::ranges::find(transfers_, message->easy_handle,
+                            [](const auto& transfer) { return transfer->easy.get(); });
+      if (message->msg != CURLMSG_DONE || ended == transfers_.end()) {
+        continue;
+      }
+      finished.push_back({
+          .turn_id = (*ended)->turn_id,
+          .result = finish_transfer(**ended, message->data.result),
+      });
+      // Last, because libcurl frees the message with the transfer.
+      transfers_.erase(ended);
+    }
   }
-  TransferContext context{
-      .easy = easy.get(),
-      .shutdown = shutdown,
-      .cancelled = &cancelled,
-      .body_sink = &body_sink,
-      .limit = request.limits.max_response_bytes,
-  };
-  if (auto status = configure_easy(
-          easy.get(), request,
-          {.headers = headers->get(), .resolve = resolve_list.get()}, context);
-      !status) {
-    return std::unexpected(std::move(status.error()));
+
+  if (!finished.empty()) {
+    return finished;
   }
-  if (curl_multi_add_handle(multi_, easy.get()) != CURLM_OK) {
-    return std::unexpected(
-        make_error(ErrorCategory::network, "libcurl transfer setup failed", true));
+
+  if (curl_multi_poll(multi_, nullptr, 0, wait_milliseconds(effective_deadline),
+                      nullptr) != CURLM_OK) {
+    if (transfers_.empty()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{10});
+      return {};
+    }
+    fail_all_transfers(finished);
+    return finished;
   }
-  const MultiDetach detach{.multi = multi_, .easy = easy.get()};
-  auto code = drive_transfer(multi_, context);
-  if (!code) {
-    code.error().provider_request_id = context.provider_request_id;
-    return std::unexpected(std::move(code.error()));
+  return {};
+}
+
+void CurlTransport::wake() noexcept {
+  if (multi_ != nullptr) {
+    static_cast<void>(curl_multi_wakeup(multi_));
   }
-  return finish_transfer(easy.get(), *code, context, request);
 }
 
 } // namespace harnesscpp::detail

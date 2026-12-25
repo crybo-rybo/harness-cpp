@@ -12,7 +12,7 @@ Each link is relative to this checkout.
 - [Install and quickstart](README.md): CMake FetchContent and instructions for running the Ollama example.
 - [Task guide](docs/guide.md): registration, typed answers, tool policy, errors and persistence.
 - [Provider configuration](docs/providers.md): dialects, URLs and required capabilities.
-- [Architecture](docs/architecture.md): call update() on the host thread after asynchronous send().
+- [Architecture](docs/architecture.md): call update() on the host thread after asynchronous send(). Turns of different conversations run at the same time and finish in any order.
 - [Cookbook](docs/cookbook.md): build examples and inspect schemas offline.
 - [schema-cpp integration](docs/schemacpp.md): dependency setup, upgrading, canonical JSON, duplicate keys and Base64 byte limits.
 
@@ -22,13 +22,13 @@ Each link is relative to this checkout.
 - [Stateful tools](examples/tools.cpp): constrained arguments and refusals.
 - [Structured output](examples/typed_answer.cpp): ask<T> and result handling.
 - [Streaming](examples/main_loop.cpp): send, callbacks and update.
-- [Offline testing](examples/testing_scripted.cpp): link harness-cpp::testing for scripted HTTP.
+- [Offline testing](examples/testing_scripted.cpp): link harness-cpp::testing for scripted HTTP. Give each response a match text when several turns run at once.
 - [Offline batch and receipt](examples/typed_payloads.cpp): JsonObject, JsonArray, a corrected tool call and a typed Base64 reply.
 
 ## Reference
 
 - [Harness](include/harnesscpp/harness.hpp): blocking and asynchronous operations.
-- [Config](include/harnesscpp/config.hpp): defaults, limits and retries.
+- [Config](include/harnesscpp/config.hpp): defaults, limits, concurrent requests and retries.
 - [ToolRegistry](include/harnesscpp/tool_registry.hpp): reflected, pre-bound and dynamic tools.
 - [Callbacks](include/harnesscpp/events.hpp): tool requests, completion and typed answers.
 - [Conversation](include/harnesscpp/conversation.hpp): model, sampling and tools of one conversation, committed history, trimming and JSON restore.
