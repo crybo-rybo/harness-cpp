@@ -109,8 +109,9 @@ constexpr auto almanac_schema = std::string_view{
   };
 }
 
-[[nodiscard]] std::string encoded_body(const Config& config,
-                                       const ModelRequest& request) {
+// Harness::send() copies the model into the request; so does this.
+[[nodiscard]] std::string encoded_body(const Config& config, ModelRequest request) {
+  request.model = config.model;
   const auto adapter = make_provider_adapter(config.dialect);
   REQUIRE(adapter);
   const auto encoded = adapter->make_request(config, request);

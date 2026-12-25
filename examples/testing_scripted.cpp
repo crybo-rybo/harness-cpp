@@ -60,9 +60,9 @@ int main() {
     return 1;
   }
 
-  harnesscpp::ConversationConfig instructions;
-  instructions.system_prompt = "Use order_status to look up orders.";
-  auto conversation = harnesscpp::Conversation::create(instructions);
+  auto conversation = harnesscpp::Conversation::create({
+      .system_prompt = "Use order_status to look up orders.",
+  });
 
   const std::string question = "Where is order 1042?";
   const auto reply = harness->send_and_wait(conversation, question);

@@ -38,7 +38,7 @@ TEST_CASE("Conversation::create keeps any system prompt and saves it") {
 
   for (const auto& prompt : prompts) {
     auto created = harnesscpp::Conversation::create({.system_prompt = prompt});
-    CHECK(created.system_prompt() == prompt);
+    CHECK(created.config().system_prompt == prompt);
     CHECK(created.empty());
     CHECK(created.message_count() == 0);
 
@@ -46,7 +46,7 @@ TEST_CASE("Conversation::create keeps any system prompt and saves it") {
     REQUIRE(encoded);
     auto restored = harnesscpp::Conversation::from_json(*encoded);
     REQUIRE(restored);
-    CHECK(restored->system_prompt() == prompt);
+    CHECK(restored->config().system_prompt == prompt);
     CHECK(restored->empty());
     CHECK(restored->message_count() == 0);
 
@@ -57,7 +57,12 @@ TEST_CASE("Conversation::create keeps any system prompt and saves it") {
 }
 
 TEST_CASE("Conversation persistence uses a canonical versioned document") {
-  auto created = harnesscpp::Conversation::create();
+  // The model, sampling and tools are the host's settings, not history.
+  auto created = harnesscpp::Conversation::create({
+      .model = "model",
+      .sampling = harnesscpp::SamplingConfig{.temperature = 0.5},
+      .tools = harnesscpp::ToolRegistry{},
+  });
   auto empty = created.to_json();
   REQUIRE(empty);
   CHECK(empty->text == R"({"messages":[],"system_prompt":"","version":1})");
@@ -110,7 +115,7 @@ TEST_CASE(
   })";
   const auto restored = harnesscpp::Conversation::from_json({.text = input});
   REQUIRE(restored);
-  CHECK(restored->system_prompt() == "Guide carefully.");
+  CHECK(restored->config().system_prompt == "Guide carefully.");
   CHECK_FALSE(restored->busy());
 
   const auto& messages = restored->messages();
@@ -269,7 +274,9 @@ TEST_CASE("a moved-from Conversation reports an empty history and does not encod
   CHECK(source.empty());
   CHECK(source.message_count() == 0);
   CHECK(source.messages().empty());
-  CHECK(source.system_prompt().empty());
+  CHECK(source.turn_count() == 0);
+  CHECK(source.payload_bytes() == 0);
+  source.keep_last_turns(0);
   CHECK_FALSE(source.busy());
   const auto encoded = source.to_json();
   REQUIRE_FALSE(encoded);

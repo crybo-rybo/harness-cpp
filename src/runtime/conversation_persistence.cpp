@@ -167,14 +167,7 @@ Result<Conversation> Conversation::from_json(const schemacpp::Json& json) {
 
   auto impl = std::make_shared<Impl>();
   impl->config.system_prompt = std::move(document->system_prompt);
-  // Every counted byte is resident in the parsed document, so the sum cannot
-  // overflow; saturation only keeps the arithmetic obviously total.
-  impl->payload_bytes = impl->config.system_prompt.size();
-  for (const auto& message : document->messages) {
-    impl->payload_bytes = detail::saturating_payload_add(
-        impl->payload_bytes, detail::message_payload_bytes(message));
-  }
-  *impl->messages = std::move(document->messages);
+  impl->replace_history(std::move(document->messages));
   return Conversation{std::move(impl)};
 }
 

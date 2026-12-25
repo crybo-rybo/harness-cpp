@@ -7,6 +7,10 @@
 #include <system_error>
 #include <utility>
 
+namespace harnesscpp {
+struct ConversationConfig;
+} // namespace harnesscpp
+
 namespace harnesscpp::detail {
 
 // The longest Error::provider_message, which its documentation promises.
@@ -25,6 +29,16 @@ static_assert(minimum_queued_event_bytes_per_turn > terminal_event_reserve,
               "the per-turn queued-event minimum must exceed the terminal reserve");
 
 [[nodiscard]] Status validate_config(const Config& config);
+
+// Merges per-field sampling overrides onto a Harness's base sampling config.
+// Each engaged field in `override` wins; unset fields inherit from `base`.
+[[nodiscard]] SamplingConfig merge_sampling(const SamplingConfig& base,
+                                            const SamplingConfig& override) noexcept;
+
+// Checks what a Conversation overrides under the rules its Harness's Config passed.
+// A failure is ErrorCategory::invalid_argument, because send() reports it.
+[[nodiscard]] Status validate_conversation(const ConversationConfig& conversation,
+                                           const Config& config);
 
 template <typename Value, typename Operation>
 [[nodiscard]] Result<Value> translate_worker_start_failure(Operation&& operation) {

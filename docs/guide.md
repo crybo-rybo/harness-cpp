@@ -12,6 +12,8 @@ The headers under
 - [Refuse or limit tool calls](#refuse-or-limit-tool-calls)
 - [Get a typed answer](#get-a-typed-answer)
 - [Run in a main loop](#run-in-a-main-loop)
+- [Run several characters](#run-several-characters)
+- [Limit the history](#limit-the-history)
 - [Handle errors](#handle-errors)
 - [Save a conversation](#save-a-conversation)
 - [Test without a model](#test-without-a-model)
@@ -21,8 +23,8 @@ The headers under
 | Object | What it is |
 |---|---|
 | `ToolRegistry` | The tools the model may call |
-| `Harness` | A connection to one model. Owns the registry and a network thread |
-| `Conversation` | A system prompt and the message history. Many can share a Harness |
+| `Harness` | A connection to one model server, with a default model and tools. Owns a network thread |
+| `Conversation` | A system prompt and the message history, with its own model and tools if you like. Many can share a Harness |
 | `Turn` | One message and everything up to its final answer, tool calls included |
 
 A turn either succeeds and commits its messages to the conversation, or fails and
@@ -364,6 +366,82 @@ The time budget cannot interrupt a tool that is already running.
 Dropping the `Turn` handle does nothing to the turn. A conversation runs one turn
 at a time, and a second `send()` on it fails with `busy`.
 
+## Run several characters
+
+Characters can share one Harness and still differ in model, sampling and tools.
+Whatever a `ConversationConfig` leaves unset comes from the Harness.
+
+```cpp
+class Merchant {
+public:
+  [[= schemacpp::tool{"Sell an item to the player"}]]
+  schemacpp::Status sell(std::string item);
+};
+
+const auto mira = std::make_shared<Merchant>();
+harnesscpp::ToolRegistry tools;
+const auto added = tools.add(mira);
+if (!added) {
+  std::cerr << harnesscpp::describe(added.error()) << '\n';
+  return 1;
+}
+
+auto conversation = harnesscpp::Conversation::create({
+    .system_prompt = "You are Mira. You sell rope and lamps.",
+    .model = "qwen2.5:7b",
+    .sampling = harnesscpp::SamplingConfig{.temperature = 0.8},
+    .tools = std::move(tools),
+});
+```
+
+`sampling` inherits field by field from `Config::sampling`: fields set here override
+the Harness, and unset fields keep the Harness's value. Setting only
+`.temperature = 0.8` above keeps `Config::sampling.max_tokens` (and any `top_p` or
+`seed`) on both Anthropic and OpenAI-compatible servers.
+
+These tools take the place of `harness.tools()`, so add a tool that every character
+needs to each registry. Names are unique within one registry only, so each merchant
+can have its own `sell`, bound to its own object. An empty registry,
+`harnesscpp::ToolRegistry{}`, offers no tools.
+
+Keep a character's object and its conversation side by side. The conversation shares
+ownership of the object through its tools, so an object that also owned the
+conversation would never be destroyed.
+
+Change any of these settings through `conversation.config()`. The next `send()` uses
+the new values, and a turn that is already running keeps the old ones.
+
+```cpp
+conversation.config().system_prompt = "You are Mira. The shop is closed.";
+```
+
+`send()` fails with `invalid_argument` when the model is empty or the server's
+dialect does not accept the sampling values.
+
+## Limit the history
+
+A conversation grows with every turn. Long histories make replies slower and more
+expensive, and `send()` fails once `ResourceLimits::max_conversation_bytes` is
+reached. Drop the oldest turns before that:
+
+```cpp
+if (conversation.turn_count() > 40) {
+  conversation.keep_last_turns(20);
+}
+```
+
+A turn goes as a whole, with its tool calls and their results. The system prompt
+stays. Drop many turns now and then rather than one before every `send()`, because
+servers can reuse the start of a prompt only while it does not change.
+
+To keep to a size instead, halve the history until it fits:
+
+```cpp
+while (conversation.payload_bytes() > 100'000 && conversation.turn_count() > 1) {
+  conversation.keep_last_turns(conversation.turn_count() / 2);
+}
+```
+
 ## Handle errors
 
 Everything that can fail returns `harnesscpp::Result<T>`, a
@@ -431,7 +509,9 @@ if (!restored) {
 ```
 
 The document holds the system prompt and the committed messages.
-`conversation.messages()` reads them directly.
+`conversation.messages()` reads them directly. The model, sampling and tools are
+your application's settings, so they are not saved. Set them again through
+`restored->config()`.
 
 ## Test without a model
 

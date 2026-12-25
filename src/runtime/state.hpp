@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <harnesscpp/conversation.hpp>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace harnesscpp::detail {
@@ -16,9 +17,25 @@ struct ConversationState {
   // block before appending whenever an in-flight request still shares it.
   std::shared_ptr<std::vector<Message>> messages{
       std::make_shared<std::vector<Message>>()};
-  // The system prompt plus every committed message.
-  std::size_t payload_bytes{};
+  // Every committed message. The system prompt is left out because the host can
+  // change it at any time.
+  std::size_t history_bytes{};
   bool busy{false};
+
+  [[nodiscard]] std::size_t payload_bytes() const noexcept {
+    return saturating_payload_add(config.system_prompt.size(), history_bytes);
+  }
+
+  // Always installs a new block, so a request still in flight keeps the one it was
+  // sent with.
+  void replace_history(std::vector<Message> history) {
+    messages = std::make_shared<std::vector<Message>>(std::move(history));
+    history_bytes = 0;
+    for (const auto& message : *messages) {
+      history_bytes =
+          saturating_payload_add(history_bytes, message_payload_bytes(message));
+    }
+  }
 };
 
 } // namespace harnesscpp::detail

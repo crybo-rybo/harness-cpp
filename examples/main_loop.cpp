@@ -40,9 +40,7 @@ int main() {
     return 1;
   }
 
-  harnesscpp::ConversationConfig settings;
-  settings.system_prompt = "Be brief.";
-  auto conversation = harnesscpp::Conversation::create(settings);
+  auto conversation = harnesscpp::Conversation::create({.system_prompt = "Be brief."});
 
   int exit_code = 0;
   harnesscpp::TurnCallbacks callbacks;

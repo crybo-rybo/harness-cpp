@@ -227,6 +227,7 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
     TIMEOUT 15
     SOURCES
       integration/cancel_tests.cpp
+      integration/conversation_config_tests.cpp
       integration/curl_harness_tests.cpp
       integration/harness_edge_tests.cpp
       integration/harness_tests.cpp

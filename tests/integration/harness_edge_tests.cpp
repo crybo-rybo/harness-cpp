@@ -95,7 +95,7 @@ TEST_CASE("a completed turn publishes its history, busy state, and finished flag
       make_harness_fixture(test_config(), {scripted_response(completed_stream)});
   auto& harness = fixture.harness;
   auto conversation = harnesscpp::Conversation::create({.system_prompt = "Be brief."});
-  CHECK(conversation.system_prompt() == "Be brief.");
+  CHECK(conversation.config().system_prompt == "Be brief.");
   CHECK_FALSE(conversation.busy());
 
   bool finished = false;

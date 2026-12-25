@@ -31,5 +31,5 @@ Each link is relative to this checkout.
 - [Config](include/harnesscpp/config.hpp): defaults, limits and retries.
 - [ToolRegistry](include/harnesscpp/tool_registry.hpp): reflected, pre-bound and dynamic tools.
 - [Callbacks](include/harnesscpp/events.hpp): tool requests, completion and typed answers.
-- [Conversation](include/harnesscpp/conversation.hpp): committed history and JSON restore.
+- [Conversation](include/harnesscpp/conversation.hpp): model, sampling and tools of one conversation, committed history, trimming and JSON restore.
 - [Errors](include/harnesscpp/error.hpp): categories, the provider's own explanation, and describe() for a one-line log message.

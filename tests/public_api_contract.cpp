@@ -69,8 +69,20 @@ static_assert([] {
          config.dialect == harnesscpp::ProviderDialect::openai_compatible;
 }());
 
+static_assert(std::is_move_constructible_v<harnesscpp::ConversationConfig>);
+static_assert(std::is_move_assignable_v<harnesscpp::ConversationConfig>);
+static_assert(!std::is_copy_constructible_v<harnesscpp::ConversationConfig>);
+static_assert(!std::is_copy_assignable_v<harnesscpp::ConversationConfig>);
 static_assert(std::is_move_constructible_v<harnesscpp::Conversation>);
 static_assert(!std::is_copy_constructible_v<harnesscpp::Conversation>);
+static_assert(requires(harnesscpp::Conversation& conversation,
+                       const harnesscpp::Conversation& unchanged) {
+  { conversation.config() } -> std::same_as<harnesscpp::ConversationConfig&>;
+  { unchanged.config() } -> std::same_as<const harnesscpp::ConversationConfig&>;
+  { unchanged.turn_count() } noexcept -> std::same_as<std::size_t>;
+  { unchanged.payload_bytes() } noexcept -> std::same_as<std::size_t>;
+  { conversation.keep_last_turns(std::size_t{1}) } -> std::same_as<void>;
+});
 // A registry is a standalone value a host builds before any Harness exists, and
 // hands to Harness::create() by move. Copying it would duplicate handlers.
 static_assert(std::is_default_constructible_v<harnesscpp::ToolRegistry>);
