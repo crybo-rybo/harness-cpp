@@ -329,12 +329,26 @@ TEST_CASE("Claude's schema enforcement failure asks again and runs none of its c
            {{.id = "toolu_1", .name = "lookup", .arguments = R"({"topic":"moon"})"}},
            "msg_failed", "schema_enforcement_failed")),
        scripted_response(anthropic_text_stream(valid_answer))});
-  add_lookup(fixture);
+  const bool strict_tool = GENERATE(false, true);
+  bool ran = false;
+  const auto lookup = [&ran](LookupArguments) {
+    ran = true;
+    return 1;
+  };
+  auto& tools = fixture.harness.tools();
+  if (strict_tool) {
+    REQUIRE(tools.add<LookupArguments, schemacpp::SchemaMode::strict>(
+        {.name = "lookup"}, lookup));
+  } else {
+    REQUIRE(tools.add<LookupArguments>({.name = "lookup"}, lookup));
+  }
 
   const auto answered =
       unwrap(fixture.harness.ask<Verdict>(fixture.conversation, std::string{question}));
 
-  CHECK(answered.completion.answer_attempt_count == 2);
+  CHECK_FALSE(ran);
+  CHECK(answered.completion.answer_attempt_count == (strict_tool ? 1 : 2));
+  CHECK(answered.completion.tool_round_count == 1);
   CHECK(answered.completion.tool_call_count == 0);
   CHECK(body(fixture, 0).source() == body(fixture, 1).source());
   check_committed_answer(fixture.conversation);

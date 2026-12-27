@@ -151,6 +151,22 @@ void drop_empty_text_blocks(std::vector<ContentBlock>& content) {
   return last == nullptr ? std::string_view{} : last->text;
 }
 
+// A schema failure can stop either the answer or a strict tool call. Only the
+// final block identifies what the model was writing when it stopped.
+[[nodiscard]] bool stopped_in_strict_tool(const ModelRequest& request,
+                                          const ModelResponse& response) {
+  if (!request.tools || request.disable_tools || response.content.empty()) {
+    return false;
+  }
+  const auto* call = std::get_if<ToolCallBlock>(&response.content.back());
+  if (!call) {
+    return false;
+  }
+  return std::ranges::any_of(*request.tools, [call](const auto& tool) {
+    return tool.strict && tool.name == call->name;
+  });
+}
+
 // The schema goes along because the model may never have seen it. Ollama, for one,
 // enforces an answer format without showing it to the model.
 [[nodiscard]] std::string correction(const std::string_view reason,
@@ -238,7 +254,7 @@ TurnMachine::on_model_completed(ModelResponse response,
       }));
     }
     // Nothing the response holds can be sent back.
-    if (!answer_deferred()) {
+    if (!answer_deferred() && !stopped_in_strict_tool(*request_, response)) {
       ++answer_attempt_count_;
     }
     return spend_round()
