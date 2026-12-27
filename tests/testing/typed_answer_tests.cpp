@@ -225,6 +225,46 @@ TEST_CASE("an OpenAI-compatible server is asked for the answer's schema beside t
   CHECK(fixture.conversation.message_count() == 4);
 }
 
+TEST_CASE("a deferred answer request cannot invoke a registered tool") {
+  auto config = config_for(ProviderDialect::openai_compatible);
+  config.defer_answer_format = true;
+  const bool unexpected_call = GENERATE(false, true);
+  auto fixture = make_harness_fixture(
+      config,
+      {scripted_response(openai_text_stream("discard this draft")),
+       scripted_response(
+           unexpected_call ? openai_tool_stream({{.id = "call_1",
+                                                  .name = "lookup",
+                                                  .arguments = R"({"topic":"moon"})"}})
+                           : openai_text_stream(valid_answer))});
+  bool ran = false;
+  REQUIRE(fixture.harness.tools().add<LookupArguments>({.name = "lookup"},
+                                                       [&ran](LookupArguments) {
+                                                         ran = true;
+                                                         return 1;
+                                                       }));
+
+  const auto result =
+      fixture.harness.ask<Verdict>(fixture.conversation, std::string{question});
+
+  CHECK_FALSE(ran);
+  REQUIRE(fixture.server.requests().size() == 2);
+  CHECK(body(fixture, 0).find("tools"));
+  CHECK_FALSE(body(fixture, 0).find("response_format"));
+  CHECK_FALSE(body(fixture, 1).find("tools"));
+  CHECK(body(fixture, 1).find("response_format"));
+  CHECK(body(fixture, 1).find("messages")->size() == 1);
+  if (unexpected_call) {
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ErrorCategory::protocol);
+    CHECK(fixture.conversation.empty());
+  } else {
+    REQUIRE(result);
+    CHECK(result->completion.answer_attempt_count == 1);
+    check_committed_answer(fixture.conversation);
+  }
+}
+
 TEST_CASE("a rejected answer goes back with its reasons and the schema") {
   const auto dialect =
       GENERATE(ProviderDialect::anthropic, ProviderDialect::openai_compatible);

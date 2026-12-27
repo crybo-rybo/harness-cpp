@@ -68,7 +68,8 @@ struct PreparedResponse {
 
 [[nodiscard]] Result<PreparedResponse>
 prepare_response(std::optional<ResponseFormat> requested,
-                 const detail::ProviderAdapter& provider) {
+                 const detail::ProviderAdapter& provider,
+                 const bool defer_answer_format) {
   if (!requested) {
     return PreparedResponse{};
   }
@@ -87,7 +88,10 @@ prepare_response(std::optional<ResponseFormat> requested,
         }
         return provider.answer_format(schema, requested->strict);
       })
-      .transform([&requested](detail::AnswerFormat format) {
+      .transform([&requested, defer_answer_format](detail::AnswerFormat format) {
+        if (defer_answer_format) {
+          format.beside_tools = false;
+        }
         format.name = std::move(requested->name);
         format.description = std::move(requested->description);
         return PreparedResponse{
@@ -149,7 +153,8 @@ public:
       return std::unexpected(std::move(status.error()));
     }
     auto& registry = settings.tools ? *settings.tools : tools_;
-    auto response = prepare_response(std::move(format), *provider_);
+    auto response =
+        prepare_response(std::move(format), *provider_, config_.defer_answer_format);
     if (!response) {
       return std::unexpected(std::move(response.error()));
     }

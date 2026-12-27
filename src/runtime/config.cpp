@@ -157,6 +157,11 @@ struct SamplingRules {
   if (auto status = validate_auth(config); !status) {
     return status;
   }
+  if (config.defer_answer_format &&
+      config.dialect != ProviderDialect::openai_compatible) {
+    return invalid(
+        "defer_answer_format requires the OpenAI-compatible provider dialect");
+  }
   if (auto status = validate_reasoning(config); !status) {
     return status;
   }

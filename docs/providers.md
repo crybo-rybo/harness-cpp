@@ -49,13 +49,20 @@ auto harness = harnesscpp::Harness::create(config);
 For authenticated endpoints, pass the API key as the third argument to `chat`.
 The library adds the authorization header. Keep credentials out of source code.
 
+Some OpenAI-compatible servers skip tool calls when a request includes
+`response_format`. If you see this with Ollama, set `config.defer_answer_format = true`
+before creating the Harness. A typed turn with tools then starts without the answer
+format. When the model stops calling tools or reaches its call or round limit, the
+Harness requests the typed answer without tools. The server must accept tool history
+without tool definitions. Leave this off when your server supports both together.
+
 ## Check model and server capabilities
 
 | Feature | Anthropic | OpenAI-compatible server |
 |---|---|---|
 | Tools | `tools` | `tools`, with streamed calls |
 | Typed answers | `output_config.format`, from Claude Opus 4.5, Haiku 4.5 and Sonnet 4.6 on | `response_format` of type `json_schema` |
-| Typed answers with tools | Both in every request | Both in every request |
+| Typed answers with tools | Both in every request | Together by default, or separately with `defer_answer_format` |
 | `max_tool_calls_per_turn` | `tool_choice` of type `none` | `tool_choice` set to `none` |
 
 1. Try `send_and_wait()` with an empty registry to check streaming text.

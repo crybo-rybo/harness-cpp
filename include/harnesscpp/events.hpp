@@ -158,9 +158,9 @@ using AnswerValidator = std::move_only_function<Status(const schemacpp::Json&)>;
 /// Asks a turn to end with a JSON object of a given shape instead of free text.
 ///
 /// The schema goes to the provider's structured outputs, which constrain the text of
-/// the model's reply. The model can still call tools first; both dialects send the
-/// response format alongside any registered tools.
-/// harnesscpp::response_format<Answer>() builds one from a reflected type,
+/// the model's reply. Both dialects send the format alongside any registered tools
+/// by default. See Config::defer_answer_format for servers that require separate
+/// requests. harnesscpp::response_format<Answer>() builds one from a reflected type,
 /// with a generated schema and a decoder, strict by default, as its validator.
 struct ResponseFormat {
   /// Name OpenAI requires for the schema: 1 to 64 letters, digits, `_` or `-`.

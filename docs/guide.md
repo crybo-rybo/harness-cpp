@@ -319,9 +319,13 @@ answer not yet accepted. `ask<Answer>()`, `send<Answer>()`, and
 `harnesscpp::response_format<Answer>()` also take an optional
 `schemacpp::DecodeOptions` (strict by default; the schema is unchanged).
 
-Both dialects send the response format alongside any registered tools. Ollama holds
-the model to the schema without showing it to the model, so say in your message what
-you want in each member. The descriptions alone do not reach the model there.
+By default both dialects send the response format alongside any registered tools.
+If an OpenAI-compatible server skips tools when it sees the format, set
+`config.defer_answer_format = true` to ask for the answer in a separate request.
+This can cost an extra request even if the model calls no tools.
+
+Ollama can enforce a schema without showing the model its descriptions.
+Tell the model in your message what you want in each member.
 
 Claude accepts a smaller part of JSON Schema. A bound such as
 `schemacpp::range{.min = 1}` reaches it as a sentence in the member's description, and

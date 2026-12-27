@@ -214,6 +214,11 @@ struct Config {
   /// Names that collide with a harness-cpp-managed header are rejected by
   /// Harness::create() and Harness::validate().
   std::vector<HttpHeader> extra_headers{};
+  /// For OpenAI-compatible servers that cannot combine tools and structured outputs.
+  /// When a typed turn offers tools, wait until the model stops calling them or
+  /// reaches a call or round limit, then request the answer without tools. This
+  /// can cost an extra request. With no tools, the first request asks for the answer.
+  bool defer_answer_format{false};
 };
 
 } // namespace harnesscpp
