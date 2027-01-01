@@ -301,7 +301,12 @@ void WorkerActor::start_waiting_requests() {
 MachineTimePoint WorkerActor::next_retry() const noexcept {
   auto next = MachineTimePoint::max();
   for (const auto& [turn_id, turn] : turns_) {
-    next = std::min(next, turn.retry_at.value_or(turn.retry_window_end));
+    if (turn.retry_at) {
+      next = std::min(next, *turn.retry_at);
+    } else if (turn.retry_window_end < next) {
+      // The last tick of the window is still eligible for dispatch.
+      next = turn.retry_window_end + MachineTimePoint::duration{1};
+    }
   }
   return next;
 }
