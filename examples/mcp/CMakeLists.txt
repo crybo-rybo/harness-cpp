@@ -18,7 +18,27 @@ FetchContent_MakeAvailable(mcp-in-cpp)
 add_executable(mcp_tools mcp_tools.cpp mcp_integration_test.cpp)
 target_link_libraries(mcp_tools PRIVATE harness-cpp::testing mcp::mcp harnesscpp_project_options)
 
+add_library(harnesscpp_mcp_async STATIC async_mcp_tools.cpp)
+target_include_directories(harnesscpp_mcp_async PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(harnesscpp_mcp_async PUBLIC harness-cpp::harness-cpp mcp::mcp PRIVATE harnesscpp_project_options)
+
+add_executable(mcp_async_tools mcp_async_tools.cpp)
+target_link_libraries(mcp_async_tools PRIVATE harnesscpp_mcp_async harness-cpp::testing harnesscpp_project_options)
+
+add_executable(mcp_async_tests mcp_async_test.cpp)
+target_link_libraries(mcp_async_tests PRIVATE harnesscpp_mcp_async harness-cpp::testing harnesscpp_project_options)
+
 enable_testing()
 add_test(NAME mcp.in_process COMMAND mcp_tools)
 add_test(NAME mcp.stdio COMMAND mcp_tools --stdio)
-set_tests_properties(mcp.in_process mcp.stdio PROPERTIES TIMEOUT 30)
+add_test(NAME mcp.async.in_process COMMAND mcp_async_tools)
+add_test(NAME mcp.async.stdio COMMAND mcp_async_tools --stdio)
+add_test(NAME mcp.async.suite COMMAND mcp_async_tests)
+set_tests_properties(
+  mcp.in_process
+  mcp.stdio
+  mcp.async.in_process
+  mcp.async.stdio
+  mcp.async.suite
+  PROPERTIES TIMEOUT 30
+)

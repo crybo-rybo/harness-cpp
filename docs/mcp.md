@@ -67,6 +67,71 @@ override it for discovery and tool requests. Progress can restart the timer.
 The binding adds no retries. The client can refresh routing and resend once
 after a header mismatch.
 
-Discovery blocks the caller. Each tool call blocks `Harness::update()` and
-delays other turns on that thread. An update budget cannot interrupt the
-call, and cancelling a turn does not stop an in-flight MCP request.
+Discovery blocks the caller. With `mcp::bind_tools`, each tool call blocks
+`Harness::update()` and delays other turns on that thread; an update budget
+cannot interrupt the call, and cancelling a turn does not stop an in-flight
+MCP request.
+
+## Nonblocking MCP execution
+
+For frame-based apps or multi-conversation hosts, the standalone example
+project includes a reusable opt-in executor in
+[async_mcp_tools.hpp](../examples/mcp/async_mcp_tools.hpp) and a runnable
+example in [mcp_async_tools.cpp](../examples/mcp/mcp_async_tools.cpp). It
+registers discovered MCP tools through `ToolRegistry::add_deferred_dynamic()`
+and forwards `ToolReply::stop_token()` to each `mcp::Client::call_tool()` call
+so ordinary C++ tools stay synchronous while slow MCP calls run off the host
+thread.
+
+```cpp
+auto executor = harnesscpp::mcp_async::AsyncMcpExecutor::create({
+    .max_concurrency = 1, // serial by default; raise only for independent tools
+    .max_pending = 32,
+    .on_progress = [](const harnesscpp::mcp_async::ProgressEvent& event) {
+      // Runs on the host thread inside executor->drain_progress().
+    },
+});
+auto bound = executor->bind_tools(
+    tools, client,
+    {
+        .prefix = "store__",
+        .allowlist = std::vector<std::string>{"lookup", "reserve"},
+        .inactivity_timeout = std::chrono::seconds{5},
+        .total_timeout = std::chrono::seconds{30},
+    });
+```
+
+Pump `executor->drain_progress()` alongside `harness->update()` on the host
+thread. Run the nonblocking example and offline test suite from the same build
+directory:
+
+```sh
+./build/mcp-example/mcp_async_tools
+./build/mcp-example/mcp_async_tools --stdio
+./build/mcp-example/mcp_async_tests
+```
+
+- **Concurrency and queue bounds:** `max_concurrency` defaults to `1` (serial)
+  and allocates a fixed worker pool (never a thread per call, no detached
+  jobs). Opt into parallel execution for independent tools by setting
+  `max_concurrency > 1`, optionally narrowing parallelism to specific original
+  server tool names via `BindOptions::concurrent_tools`. Calls beyond
+  `max_concurrency + max_pending` fail immediately without blocking
+  `Harness::update()`. `harness-cpp` matches deferred results by call ID and
+  preserves provider ordering even when parallel MCP calls finish out of order.
+- **Cancellation, progress, and timeouts:** `Turn::cancel()`, `Harness::cancel()`,
+  and `~Harness()` immediately evict queued work (so cancelled queued calls
+  never start) and cancel in-flight MCP calls. Progress notifications are
+  coalesced per call in a bounded queue and delivered only on the host thread
+  from `drain_progress()` outside all locks; late progress and results are
+  suppressed after cancellation or teardown. `inactivity_timeout` forwards to
+  `mcp::CallOptions::timeout` (reset whenever the server sends progress), while
+  `total_timeout` enforces an overall wall-clock deadline per call that progress
+  cannot extend. Neither path retries timed-out or failed calls.
+- **Ownership and shutdown:** Keep borrowed server resources (an in-process
+  `mcp::Server` or `mcp::HttpClient`) alive until `AsyncMcpExecutor::shutdown()`
+  or `~AsyncMcpExecutor()` completes. Prefer destroying `Harness` before
+  `AsyncMcpExecutor`, or call `executor->shutdown()` explicitly before tearing
+  down borrowed resources; `shutdown()` cancels queued and in-flight calls,
+  joins all executor threads, discards undelivered progress, and releases
+  retained `mcp::Client` references even if `Harness` still lives.
