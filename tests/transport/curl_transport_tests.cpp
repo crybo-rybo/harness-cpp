@@ -844,6 +844,40 @@ TEST_CASE("sequential hostname transfers reuse DNS without occupying a resolver 
   CHECK(lookup.started_count() == 2);
 }
 
+TEST_CASE("DNS eviction drops the oldest answer and preserves a pending lookup") {
+  auto server = ScriptedServer::create();
+  REQUIRE(server);
+  StalledLookup stalled;
+  StalledLookup ready;
+  ready.release_and_drain();
+  CurlTransport transport{[&](std::string_view host) {
+                            return host == "pending.example" ? stalled(host)
+                                                             : ready(host);
+                          },
+                          2};
+  std::string body;
+  const auto slow = request(hostname_url(*server, "pending.example"));
+  REQUIRE(transport.start(first_turn, slow, append_to(body)));
+  stalled.wait_for_started(1);
+  transport.cancel(first_turn);
+
+  const auto fetch = [&](const TransportRequest& req) {
+    server->enqueue({.body_chunks = {"ok"}});
+    REQUIRE(perform_on(transport, req, append_to(body)));
+  };
+  // The resolver retains 64 completed answers in addition to active lookups.
+  for (int i = 0; i < 65; ++i) {
+    fetch(request(hostname_url(*server, "host-" + std::to_string(i) + ".example")));
+  }
+  fetch(request(hostname_url(*server, "host-64.example")));
+  CHECK(ready.started_count() == 65);
+  fetch(request(hostname_url(*server, "host-0.example")));
+  CHECK(ready.started_count() == 66);
+  stalled.release_and_drain();
+  fetch(slow);
+  CHECK(stalled.started_count() == 1);
+}
+
 TEST_CASE("a failed lookup does not poison the DNS cache") {
   const auto server = serve({.body_chunks = {"ok"}});
   const auto req = request(hostname_url(server, "retry.example"));
@@ -942,6 +976,8 @@ TEST_CASE("repeated cancellations against a stalled host share one DNS lookup") 
     CHECK(timed_out.error().message == "transfer timed out");
   }
   CHECK(lookup.started_count() == 1);
+
+  CHECK(server.requests().empty());
 
   // Once the stalled lookup finishes, a subsequent request resolves cleanly and
   // connects through CURLOPT_RESOLVE.

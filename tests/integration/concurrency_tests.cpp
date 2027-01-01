@@ -129,6 +129,41 @@ TEST_CASE("a retry expires while another request holds the only slot") {
   CHECK(fixture.server.requests().size() == 2);
 }
 
+TEST_CASE("an eligible retry waits for a slot and remains cancellable") {
+  auto config = test_config();
+  config.limits.max_concurrent_requests = 1;
+  config.retry.max_attempts = 2;
+  config.retry.initial_backoff = 0ms;
+  auto fixture =
+      make_harness_fixture(config, {{.match = "retrying", .status = 503, .hold = true},
+                                    answer_to("busy", held),
+                                    answer_to("retrying")});
+  Chat retrying{fixture.harness, "retrying"};
+  REQUIRE(fixture.server.wait_for_request(1));
+  // Queue the other turn first. With zero backoff the retry is already due
+  // when the server receives the other turn's request.
+  Chat busy{fixture.harness, "busy"};
+  fixture.server.release("retrying");
+  REQUIRE(fixture.server.wait_for_request(2));
+  REQUIRE(fixture.server.requests()[1].body.contains("busy"));
+
+  SECTION("a free slot starts the retry") {
+    fixture.server.release("busy");
+    REQUIRE(pump_until(fixture.harness,
+                       [&] { return busy.completed() && retrying.completed(); }));
+    CHECK(retrying.outcome->value().attempt_count == 2);
+    CHECK(fixture.server.requests().size() == 3);
+  }
+  SECTION("cancelling removes the retry from the queue") {
+    REQUIRE(retrying.turn.cancel());
+    REQUIRE(pump_until(fixture.harness, [&] { return retrying.outcome.has_value(); }));
+    CHECK(retrying.failure() == harnesscpp::ErrorCategory::cancelled);
+    fixture.server.release("busy");
+    REQUIRE(pump_until(fixture.harness, [&] { return busy.completed(); }));
+    CHECK(fixture.server.requests().size() == 2);
+  }
+}
+
 TEST_CASE("the request cap holds and frees its slots in the order of arrival") {
   auto config = test_config();
   config.limits.max_concurrent_requests = 2;

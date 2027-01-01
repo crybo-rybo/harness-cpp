@@ -392,6 +392,17 @@ TEST_CASE("elapsed retry cap rejects waits beyond the deadline") {
     static_cast<void>(expect_action<ErrorEvent>(failed));
   }
 
+  SECTION("the last tick of the retry window is eligible") {
+    auto machine = make_machine(policy);
+    begin(machine);
+    const auto failed =
+        machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network), at(0ms));
+    const auto& schedule = expect_action<ScheduleRetryWake>(failed);
+    CHECK(schedule.window_end == at(1s));
+    static_cast<void>(
+        expect_action<IssueModelRequest>(machine.on_retry_wake(schedule.window_end)));
+  }
+
   SECTION("delayed wake does not start an attempt after the deadline") {
     auto machine = make_machine(policy);
     begin(machine);
@@ -413,7 +424,7 @@ TEST_CASE("the retry window opens when the first attempt goes out") {
   machine.on_attempt_started(at(5s));
   const auto first =
       machine.on_attempt_failed(error(harnesscpp::ErrorCategory::network), at(5100ms));
-  static_cast<void>(expect_action<ScheduleRetryWake>(first));
+  CHECK(expect_action<ScheduleRetryWake>(first).window_end == at(6s));
   static_cast<void>(
       expect_action<IssueModelRequest>(machine.on_retry_wake(at(5300ms))));
 
