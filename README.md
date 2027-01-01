@@ -164,6 +164,7 @@ The [architecture guide](docs/architecture.md) explains the threading model.
 | Save and restore history | `Conversation::to_json()` and `from_json()` | [Persistence](docs/guide.md#save-a-conversation) |
 | Test without a model or API key | `testing::ScriptedServer` | [Scripted tool call](examples/testing_scripted.cpp) |
 | Pass JSON records and receive bytes | `JsonObject`, `JsonArray`, `std::vector<std::byte>` | [Offline typed reply](examples/typed_payloads.cpp) |
+| Call selected tools from an MCP server | `mcp::bind_tools()` and `ToolRegistry::add()` | [Opt-in MCP integration](docs/mcp.md) |
 
 ## Quickstart with Ollama
 

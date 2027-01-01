@@ -15,6 +15,7 @@ Each link is relative to this checkout.
 - [Architecture](docs/architecture.md): call update() on the host thread after asynchronous send(). Turns of different conversations run at the same time and finish in any order.
 - [Cookbook](docs/cookbook.md): build examples and inspect schemas offline.
 - [schema-cpp integration](docs/schemacpp.md): dependency setup, upgrading, canonical JSON, duplicate keys and Base64 byte limits.
+- [MCP integration (opt-in)](docs/mcp.md): binding selected MCP tools via `mcp::bind_tools()` and `ToolRegistry::add()`, timeouts, result formats and synchronous update-thread behavior.
 
 ## Compiled examples
 

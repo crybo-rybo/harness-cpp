@@ -96,6 +96,9 @@ auto weather_tools = schemacpp::bind<^^weather>();
 auto added = tools.add(std::move(weather_tools), std::move(tool_set), std::move(tool));
 ```
 
+See [Using MCP server tools](mcp.md) for a batch discovered on an MCP client
+and registered alongside a local function.
+
 The handlers are move-only, so an lvalue does not compile. The call consumes every
 argument even when it fails, so bind the tools again before you retry.
 
