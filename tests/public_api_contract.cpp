@@ -211,14 +211,6 @@ struct Verdict {
 struct Toolbox {
   [[= schemacpp::tool{"Echo a flag"}]] bool echo(bool flag) const { return flag; }
 };
-bool default_tool_reply_is_inert() {
-  harnesscpp::ToolReply<int> typed;
-  harnesscpp::ToolReply<void> empty;
-  harnesscpp::ToolReply<schemacpp::Json> raw;
-  return !typed.cancelled() && !typed.stop_token().stop_possible() &&
-         !typed.complete(1) && !typed.fail("no") && !empty.complete() &&
-         !raw.complete(schemacpp::Json{.text = "{}"});
-}
 
 } // namespace contract
 static_assert(requires(harnesscpp::Harness& harness,

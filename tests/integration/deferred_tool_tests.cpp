@@ -3,6 +3,7 @@
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <harnesscpp/harnesscpp.hpp>
@@ -126,6 +127,10 @@ TEST_CASE(
     std::uint32_t seen_round{};
     std::uint32_t seen_index{};
     std::jthread worker;
+    bool worker_cancelled_before = true;
+    bool worker_first_ok = false;
+    bool worker_second_ok = true;
+    bool worker_fail_ok = true;
 
     REQUIRE(fixture.harness.tools().add_deferred<TravelArgs>(
         {.name = "travel", .description = "Walk somewhere"},
@@ -136,21 +141,28 @@ TEST_CASE(
           seen_round = context.round;
           seen_index = context.index;
           worker = std::jthread{
-              [args = std::move(args), reply = std::move(reply)]() mutable {
-                CHECK_FALSE(reply.cancelled());
-                CHECK(reply.complete(TravelResult{
+              [&, args = std::move(args), reply = std::move(reply)]() mutable {
+                worker_cancelled_before = reply.cancelled();
+                worker_first_ok = reply.complete(TravelResult{
                     .arrived = true,
                     .place = args.destination + ":" + std::to_string(args.steps),
-                }));
+                });
                 // At-most-once: subsequent calls return false.
-                CHECK_FALSE(
-                    reply.complete(TravelResult{.arrived = false, .place = "again"}));
-                CHECK_FALSE(reply.fail("too late"));
+                worker_second_ok =
+                    reply.complete(TravelResult{.arrived = false, .place = "again"});
+                worker_fail_ok = reply.fail("too late");
               }};
         }));
 
     const auto completion =
         fixture.harness.send_and_wait(fixture.conversation, "Walk to the harbor");
+    if (worker.joinable()) {
+      worker.join();
+    }
+    CHECK_FALSE(worker_cancelled_before);
+    CHECK(worker_first_ok);
+    CHECK_FALSE(worker_second_ok);
+    CHECK_FALSE(worker_fail_ok);
     REQUIRE(completion);
     CHECK(completion->text == "Reached the harbor.");
     CHECK(completion->tool_round_count == 1);
@@ -174,17 +186,22 @@ TEST_CASE(
          scripted_response(anthropic_text_stream(R"({"summary":"value is 7"})"))});
 
     std::jthread worker;
+    bool worker_completed = false;
     REQUIRE(fixture.harness.tools().add_deferred_dynamic(
         raw_tool_definition("lookup"),
-        [&worker](schemacpp::Json args, harnesscpp::ToolReply<schemacpp::Json> reply) {
+        [&](schemacpp::Json args, harnesscpp::ToolReply<schemacpp::Json> reply) {
           worker = std::jthread{
-              [args = std::move(args), reply = std::move(reply)]() mutable {
-                CHECK(reply.complete(std::move(args)));
+              [&, args = std::move(args), reply = std::move(reply)]() mutable {
+                worker_completed = reply.complete(std::move(args));
               }};
         }));
 
     const auto answered =
         fixture.harness.ask<Answer>(fixture.conversation, "Look up value 7");
+    if (worker.joinable()) {
+      worker.join();
+    }
+    CHECK(worker_completed);
     REQUIRE(answered);
     CHECK(answered->value.summary == "value is 7");
     CHECK(answered->completion.tool_call_count == 1);
@@ -199,17 +216,24 @@ TEST_CASE(
                         scripted_response(anthropic_text_stream("Pinged."))});
 
     std::jthread worker;
+    bool first_ok = false;
+    bool second_ok = true;
     REQUIRE(fixture.harness.tools().add_deferred<TravelArgs>(
         {.name = "ping", .description = "Ping a destination"},
-        [&worker](TravelArgs, harnesscpp::ToolReply<void> reply) {
-          worker = std::jthread{[reply = std::move(reply)]() mutable {
-            CHECK(reply.complete());
-            CHECK_FALSE(reply.complete());
+        [&](TravelArgs, harnesscpp::ToolReply<void> reply) {
+          worker = std::jthread{[&, reply = std::move(reply)]() mutable {
+            first_ok = reply.complete();
+            second_ok = reply.complete();
           }};
         }));
 
     const auto completion =
         fixture.harness.send_and_wait(fixture.conversation, "Ping the dock");
+    if (worker.joinable()) {
+      worker.join();
+    }
+    CHECK(first_ok);
+    CHECK_FALSE(second_ok);
     REQUIRE(completion);
     CHECK(completion->text == "Pinged.");
     const auto requests = fixture.server.requests();
@@ -323,20 +347,24 @@ TEST_CASE(
   CHECK_FALSE(completion.has_value());
 
   // Resolve call-c BEFORE call-a from separate threads.
+  bool completed_c = false;
   {
-    std::jthread finish_c{[reply = std::move(*reply_c)]() mutable {
-      CHECK(reply.complete(TravelResult{.arrived = true, .place = "gamma"}));
+    std::jthread finish_c{[&completed_c, reply = std::move(*reply_c)]() mutable {
+      completed_c = reply.complete(TravelResult{.arrived = true, .place = "gamma"});
     }};
   }
+  CHECK(completed_c);
   REQUIRE(pump_until(fixture.harness, [&] { return observed_order.size() == 2; }));
   CHECK(observed_order == std::vector<std::string>{"call-b", "call-c"});
   CHECK(fixture.server.requests().size() == 1);
 
+  bool completed_a = false;
   {
-    std::jthread finish_a{[reply = std::move(*reply_a)]() mutable {
-      CHECK(reply.complete(TravelResult{.arrived = true, .place = "alpha"}));
+    std::jthread finish_a{[&completed_a, reply = std::move(*reply_a)]() mutable {
+      completed_a = reply.complete(TravelResult{.arrived = true, .place = "alpha"});
     }};
   }
+  CHECK(completed_a);
   REQUIRE(pump_until(fixture.harness, [&] { return completion.has_value(); }));
 
   // Observations fired in completion order on the host thread...
@@ -580,12 +608,14 @@ TEST_CASE("deferred results enforce tool byte limits and conversation byte limit
     bool sibling_stopped = false;
     const std::stop_callback on_sibling_stop{sibling_reply->stop_token(),
                                              [&] { sibling_stopped = true; }};
+    bool resolved_big = false;
     {
-      std::jthread resolver{[reply = std::move(*big_reply)]() mutable {
-        CHECK(reply.complete(
-            schemacpp::Json{.text = "\"" + std::string(200, 'x') + "\""}));
+      std::jthread resolver{[&resolved_big, reply = std::move(*big_reply)]() mutable {
+        resolved_big = reply.complete(
+            schemacpp::Json{.text = "\"" + std::string(200, 'x') + "\""});
       }};
     }
+    CHECK(resolved_big);
 
     REQUIRE(pump_until(fixture.harness, [&] { return outcome.has_value(); }));
     REQUIRE_FALSE(*outcome);
@@ -659,11 +689,12 @@ TEST_CASE("deferred results enforce tool byte limits and conversation byte limit
     std::optional<harnesscpp::ToolCall> observed;
     std::optional<harnesscpp::Completion> completion;
     std::jthread worker;
+    bool worker_completed = false;
     REQUIRE(fixture.harness.tools().add_deferred_dynamic(
         raw_tool_definition("raw"),
-        [&worker](schemacpp::Json, harnesscpp::ToolReply<schemacpp::Json> reply) {
-          worker = std::jthread{[reply = std::move(reply)]() mutable {
-            CHECK(reply.complete(schemacpp::Json{.text = "{broken"}));
+        [&](schemacpp::Json, harnesscpp::ToolReply<schemacpp::Json> reply) {
+          worker = std::jthread{[&, reply = std::move(reply)]() mutable {
+            worker_completed = reply.complete(schemacpp::Json{.text = "{broken"});
           }};
         }));
 
@@ -678,6 +709,10 @@ TEST_CASE("deferred results enforce tool byte limits and conversation byte limit
                 },
         }));
     REQUIRE(pump_until(fixture.harness, [&] { return completion.has_value(); }));
+    if (worker.joinable()) {
+      worker.join();
+    }
+    CHECK(worker_completed);
     REQUIRE(observed);
     CHECK(observed->is_error);
     CHECK(observed->result.text == R"({"error":"tool handler returned invalid JSON"})");
@@ -696,16 +731,21 @@ TEST_CASE("deferred results enforce tool byte limits and conversation byte limit
          scripted_response(anthropic_text_stream("ok"))});
 
     std::jthread worker;
+    bool worker_completed = false;
     REQUIRE(fixture.harness.tools().add_deferred_dynamic(
         raw_tool_definition("large"),
         [&](schemacpp::Json, harnesscpp::ToolReply<schemacpp::Json> reply) {
-          worker = std::jthread{[payload, reply = std::move(reply)]() mutable {
-            CHECK(reply.complete(schemacpp::Json{.text = payload}));
+          worker = std::jthread{[&, payload, reply = std::move(reply)]() mutable {
+            worker_completed = reply.complete(schemacpp::Json{.text = payload});
           }};
         }));
 
     const auto completion =
         fixture.harness.send_and_wait(fixture.conversation, "Return 16 KiB");
+    if (worker.joinable()) {
+      worker.join();
+    }
+    CHECK(worker_completed);
     REQUIRE(completion);
     CHECK(completion->text == "ok");
     CHECK(fixture.conversation.message_count() == 4);
@@ -759,13 +799,19 @@ TEST_CASE("cancelling while a deferred tool is pending ends the turn at once and
   CHECK_FALSE(fixture.conversation.busy());
 
   // Late completion from another thread does nothing and returns false.
+  bool late_cancelled = false;
+  bool late_complete = true;
+  bool late_fail = true;
   {
-    std::jthread late{[reply = std::move(*held)]() mutable {
-      CHECK(reply.cancelled());
-      CHECK_FALSE(reply.complete(TravelResult{.arrived = true, .place = "far"}));
-      CHECK_FALSE(reply.fail("late error"));
+    std::jthread late{[&, reply = std::move(*held)]() mutable {
+      late_cancelled = reply.cancelled();
+      late_complete = reply.complete(TravelResult{.arrived = true, .place = "far"});
+      late_fail = reply.fail("late error");
     }};
   }
+  CHECK(late_cancelled);
+  CHECK_FALSE(late_complete);
+  CHECK_FALSE(late_fail);
   static_cast<void>(fixture.harness.update());
   CHECK(observer_calls == 0);
 
@@ -811,11 +857,19 @@ TEST_CASE("resolving after Harness and Conversation destruction does nothing and
   CHECK(held->cancelled());
 
   // Resolve and destroy from another thread after Harness and Conversation are gone.
-  std::jthread late{[reply = std::move(*held)]() mutable {
-    CHECK(reply.cancelled());
-    CHECK_FALSE(reply.complete(TravelResult{.arrived = true, .place = "after"}));
-    CHECK_FALSE(reply.fail("after teardown"));
-  }};
+  bool late_cancelled = false;
+  bool late_complete = true;
+  bool late_fail = true;
+  {
+    std::jthread late{[&, reply = std::move(*held)]() mutable {
+      late_cancelled = reply.cancelled();
+      late_complete = reply.complete(TravelResult{.arrived = true, .place = "after"});
+      late_fail = reply.fail("after teardown");
+    }};
+  }
+  CHECK(late_cancelled);
+  CHECK_FALSE(late_complete);
+  CHECK_FALSE(late_fail);
 }
 
 TEST_CASE("another conversation completes a turn while a deferred tool is pending") {
@@ -1210,10 +1264,12 @@ TEST_CASE("multiple deferred completions before update() obey per-turn queued by
 
     REQUIRE(pump_until(fixture.harness, [&] { return replies.size() == 3; }));
     // Resolve all three off-thread BEFORE update() runs so all three enter EventQueue
-    // simultaneously.
+    // simultaneously. Record accept results on the worker and assert on the host.
+    std::size_t accepted_count = 0;
     {
-      std::jthread worker{[&] { resolve_all(replies); }};
+      std::jthread worker{[&] { accepted_count = resolve_all(replies); }};
     }
+    CHECK(accepted_count == 3);
 
     REQUIRE(pump_until(fixture.harness, [&] { return outcome.has_value(); }));
     CHECK_FALSE(fixture.conversation.busy());
@@ -1228,9 +1284,11 @@ TEST_CASE("multiple deferred completions before update() obey per-turn queued by
     // user/assistant/final messages <= 240 B).
     const std::string ok_json = "\"" + std::string(38, 'a') + "\"";
     auto [outcome, observed] = run_batch(config, true, [&](auto& replies) {
+      std::size_t accepted = 0;
       for (auto& reply : replies) {
-        CHECK(reply.complete(schemacpp::Json{.text = ok_json}));
+        accepted += reply.complete(schemacpp::Json{.text = ok_json}) ? 1 : 0;
       }
+      return accepted;
     });
     REQUIRE(outcome);
     CHECK(outcome->text == "ok");
@@ -1246,9 +1304,11 @@ TEST_CASE("multiple deferred completions before update() obey per-turn queued by
     // remaining_exchange_bytes before update() consumes them.
     const std::string big_json = "\"" + std::string(98, 'b') + "\"";
     auto [outcome, observed] = run_batch(config, false, [&](auto& replies) {
+      std::size_t accepted = 0;
       for (auto& reply : replies) {
-        CHECK(reply.complete(schemacpp::Json{.text = big_json}));
+        accepted += reply.complete(schemacpp::Json{.text = big_json}) ? 1 : 0;
       }
+      return accepted;
     });
     REQUIRE_FALSE(outcome);
     CHECK(outcome.error().category == harnesscpp::ErrorCategory::resource_limit);
@@ -1263,9 +1323,11 @@ TEST_CASE("multiple deferred completions before update() obey per-turn queued by
     const std::string model_msg(20, 'm');
     const std::string host_msg(480, 'h');
     auto [outcome, observed] = run_batch(config, true, [&](auto& replies) {
+      std::size_t accepted = 0;
       for (auto& reply : replies) {
-        CHECK(reply.fail(model_msg, host_msg));
+        accepted += reply.fail(model_msg, host_msg) ? 1 : 0;
       }
+      return accepted;
     });
     REQUIRE(outcome);
     CHECK(outcome->text == "ok");
@@ -1286,9 +1348,11 @@ TEST_CASE("multiple deferred completions before update() obey per-turn queued by
     const std::string model_msg(20, 'm');
     const std::string host_msg(900, 'h');
     auto [outcome, observed] = run_batch(config, false, [&](auto& replies) {
+      std::size_t accepted = 0;
       for (auto& reply : replies) {
-        CHECK(reply.fail(model_msg, host_msg));
+        accepted += reply.fail(model_msg, host_msg) ? 1 : 0;
       }
+      return accepted;
     });
     REQUIRE_FALSE(outcome);
     CHECK(outcome.error().category == harnesscpp::ErrorCategory::resource_limit);
@@ -1525,6 +1589,193 @@ TEST_CASE("stop_callback during Harness shutdown observes torn-down state and ca
     CHECK(callback_runs == 0);
     CHECK_FALSE(conversation.busy());
     CHECK(conversation.empty());
+  }
+
+  SECTION("shutdown notifies stop tokens before destroying callback and tool "
+          "captures") {
+    auto server = start_server();
+    server.enqueue(scripted_response(anthropic_tool_stream({
+        {.id = "call-1", .name = "pending_tool", .arguments = R"({"destination":"a"})"},
+        {.id = "call-2",
+         .name = "buffered_tool",
+         .arguments = R"({"destination":"b"})"},
+    })));
+    auto config = test_config();
+    config.base_url = server.url();
+    auto conversation = harnesscpp::Conversation::create();
+
+    struct CallbackOwnedJob {
+      std::mutex mutex{};
+      std::condition_variable cv{};
+      std::latch waiting{1};
+      std::atomic<bool>* saw_cancelled{};
+      std::vector<std::string>* order{};
+      std::jthread worker{};
+
+      ~CallbackOwnedJob() {
+        if (worker.joinable()) {
+          worker.join();
+        }
+        order->emplace_back("callback_capture_destroyed");
+      }
+    };
+
+    struct ToolCapture {
+      std::vector<std::string>* order{};
+      ~ToolCapture() { order->emplace_back("tool_capture_destroyed"); }
+    };
+
+    std::atomic<bool> worker_saw_cancelled{false};
+    std::vector<std::string> teardown_order;
+    auto job = std::make_shared<CallbackOwnedJob>();
+    job->saw_cancelled = &worker_saw_cancelled;
+    job->order = &teardown_order;
+    auto tool_capture = std::make_shared<ToolCapture>(&teardown_order);
+    std::optional<harnesscpp::ToolReply<TravelResult>> held;
+    std::size_t buffered_tool_runs = 0;
+
+    auto harness =
+        std::optional<harnesscpp::Harness>{unwrap(harnesscpp::Harness::create(config))};
+    REQUIRE(harness->tools().add_deferred<TravelArgs>(
+        {.name = "pending_tool", .description = "Stays pending"},
+        [&held, tool_capture](TravelArgs, harnesscpp::ToolReply<TravelResult> reply) {
+          (void)tool_capture;
+          held.emplace(std::move(reply));
+        }));
+    REQUIRE(harness->tools().add<TravelArgs>(
+        {.name = "buffered_tool", .description = "Must never run during teardown"},
+        [&buffered_tool_runs](TravelArgs) {
+          ++buffered_tool_runs;
+          return TravelResult{.arrived = true, .place = "never"};
+        }));
+
+    auto turn = unwrap(harness->send(
+        conversation, "Callback owns worker thread",
+        {.on_finished = [job](harnesscpp::Result<harnesscpp::Completion>) {}}));
+    REQUIRE(pump_one_until(*harness, [&] { return held.has_value(); }));
+
+    // Hand the reply to a thread owned exclusively by on_finished's capture.
+    // Wait on a condition_variable woken by stop_callback (bounded by 1s so a
+    // regression fails fast rather than hanging).
+    const auto stop_token = held->stop_token();
+    job->worker =
+        std::jthread{[job_ptr = job.get(), reply = std::move(*held)]() mutable {
+          const std::stop_callback wake{reply.stop_token(), [job_ptr] {
+                                          {
+                                            const std::scoped_lock lock{job_ptr->mutex};
+                                          }
+                                          job_ptr->cv.notify_one();
+                                        }};
+          job_ptr->waiting.count_down();
+          std::unique_lock lock{job_ptr->mutex};
+          job_ptr->cv.wait_for(lock, 1s, [&] { return reply.cancelled(); });
+          job_ptr->saw_cancelled->store(reply.cancelled(), std::memory_order_release);
+        }};
+    job->waiting.wait();
+
+    // Only on_finished now owns `job`, and only the registered tool owns
+    // `tool_capture`. Destroying `harness` must signal stop before releasing either.
+    job.reset();
+    tool_capture.reset();
+    CHECK_FALSE(worker_saw_cancelled.load(std::memory_order_acquire));
+
+    {
+      const std::stop_callback record_stop{
+          stop_token, [&] { teardown_order.emplace_back("stop_notified"); }};
+      harness.reset();
+    }
+
+    CHECK(worker_saw_cancelled.load(std::memory_order_acquire));
+    CHECK(buffered_tool_runs == 0);
+    CHECK(turn.finished());
+    CHECK(teardown_order == std::vector<std::string>{"stop_notified",
+                                                     "callback_capture_destroyed",
+                                                     "tool_capture_destroyed"});
+    CHECK_FALSE(conversation.busy());
+    CHECK(conversation.empty());
+  }
+
+  SECTION("active-to-active move assignment tears down the retiring Harness before "
+          "installing the replacement") {
+    auto server = start_server();
+    auto old_conv = harnesscpp::Conversation::create();
+    auto new_conv = harnesscpp::Conversation::create();
+    std::optional<harnesscpp::ToolReply<TravelResult>> old_reply;
+    std::optional<harnesscpp::ToolReply<TravelResult>> new_reply;
+    std::optional<harnesscpp::Completion> new_done;
+    std::size_t old_buffered = 0;
+    std::size_t old_callbacks = 0;
+
+    auto [harness, old_turn] =
+        setup(server, old_conv, old_reply, old_buffered, old_callbacks);
+
+    // Create a second active Harness whose first turn has the exact same TurnId (1).
+    auto new_tool_stream = scripted_response(
+        anthropic_tool_stream({{.id = "call-new",
+                                .name = "pending_tool",
+                                .arguments = R"({"destination":"new"})"}}));
+    new_tool_stream.match = "New harness turn";
+    server.enqueue(std::move(new_tool_stream));
+    auto new_final = scripted_response(anthropic_text_stream("replacement finished"));
+    new_final.match = R"("tool_use_id":"call-new")";
+    server.enqueue(std::move(new_final));
+
+    auto config = test_config();
+    config.base_url = server.url();
+    auto replacement = unwrap(harnesscpp::Harness::create(config));
+    REQUIRE(replacement.tools().add_deferred<TravelArgs>(
+        {.name = "pending_tool", .description = "Stays pending"},
+        [&new_reply](TravelArgs, harnesscpp::ToolReply<TravelResult> reply) {
+          new_reply.emplace(std::move(reply));
+        }));
+    auto new_turn = unwrap(replacement.send(
+        new_conv, "New harness turn",
+        {.on_finished = [&](harnesscpp::Result<harnesscpp::Completion> result) {
+          REQUIRE(result);
+          new_done = std::move(*result);
+        }}));
+    REQUIRE(old_turn.id() == new_turn.id());
+    REQUIRE(pump_until(replacement, [&] { return new_reply.has_value(); }));
+
+    bool old_stop_fired = false;
+    bool old_cancel_accepted = true;
+    bool old_disconnect_accepted = true;
+    std::size_t old_update_delivered = 99;
+    {
+      const std::stop_callback on_old_stop{
+          old_reply->stop_token(), [&] {
+            old_stop_fired = true;
+            // Calling into `harness` during retirement must see an inactive Harness
+            // and must not reach `replacement`'s same-ID turn.
+            old_cancel_accepted = harness.cancel(old_turn.id());
+            old_disconnect_accepted = harness.disconnect(old_turn.id());
+            old_update_delivered = harness.update().callbacks_delivered;
+          }};
+      harness = std::move(replacement);
+    }
+
+    CHECK(old_stop_fired);
+    CHECK_FALSE(old_cancel_accepted);
+    CHECK_FALSE(old_disconnect_accepted);
+    CHECK(old_update_delivered == 0);
+    CHECK(old_buffered == 0);
+    CHECK(old_callbacks == 0);
+    CHECK_FALSE(old_conv.busy());
+    CHECK(old_turn.finished());
+
+    // Self-move assignment leaves the live replacement Harness and its turn intact.
+    auto& self = harness;
+    harness = std::move(self);
+    CHECK_FALSE(new_reply->cancelled());
+    CHECK_FALSE(new_turn.finished());
+    CHECK(new_conv.busy());
+
+    // Resolving the replacement's pending reply completes its turn cleanly.
+    CHECK(new_reply->complete(TravelResult{.arrived = true, .place = "new"}));
+    REQUIRE(pump_until(harness, [&] { return new_done.has_value(); }));
+    CHECK(new_done->text == "replacement finished");
+    CHECK(new_conv.message_count() == 4);
+    CHECK_FALSE(new_conv.busy());
   }
 }
 

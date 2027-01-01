@@ -24,7 +24,6 @@ class ToolRegistry;
 namespace detail {
 class DeferredReplyState;
 struct DeferredReplySession;
-class ToolReplyAccess;
 
 // Type-erased move-only handle backing ToolReply<T>. Defined in the runtime so
 // public headers stay independent of EventQueue and internal runtime state.
@@ -273,12 +272,16 @@ public:
   ///
   /// Callers running off-thread or I/O work (such as an MCP client) may register a
   /// `std::stop_callback` on this token to abort in-flight work without polling.
-  /// Stop callbacks run synchronously on the host thread with no harness-cpp locks
-  /// held and after lifecycle state has been updated: during ~Harness(), pending
-  /// callbacks and queued tool calls are already discarded, Conversation::busy() is
-  /// false, Turn::finished() is true, and the Harness is inactive, so calls into
-  /// Harness or Turn will not dispatch pending work or callbacks. Safe to call from
-  /// any thread.
+  /// Per standard `std::stop_token` semantics, a callback runs synchronously on the
+  /// host thread when stop is requested later (during cancellation,
+  /// `Harness::update()`, or `~Harness()`), or immediately on the registering thread if
+  /// stop was already requested when the callback is constructed. Stop requests are
+  /// issued with no harness-cpp locks held and after lifecycle state has been updated:
+  /// during `~Harness()`, pending callbacks and queued tool calls are already
+  /// discarded, `Conversation::busy()` is false, `Turn::finished()` is true, and the
+  /// `Harness` is inactive, so calls into `Harness` or `Turn` will not dispatch pending
+  /// work or callbacks. Callback and tool captures are released after stop
+  /// notifications have been issued. Safe to call from any thread.
   /// @return A stop token tied to this call's turn lifetime, or an empty token for an
   /// inert reply.
   [[nodiscard]] std::stop_token stop_token() const noexcept {
@@ -292,7 +295,6 @@ private:
   detail::DeferredReplyHandle handle_{};
 
   friend class ToolRegistry;
-  friend class detail::ToolReplyAccess;
 };
 
 /// Move-only type-erased dynamic tool handler.

@@ -135,12 +135,11 @@ void PumpState::shutdown() noexcept {
       route->conversation_->busy = false;
       route->terminal_ = true;
     }
-    // Drop host closures and tool snapshots before notifying stop callbacks so no
-    // pending callback or tool work remains reachable during teardown.
-    route->callbacks_ = TurnCallbacks{};
-    route->validate_answer_ = AnswerValidator{};
-    route->tools_.reset();
-    route->deferred_budget_.reset();
+    // Make every route inaccessible and finished without destroying callback or tool
+    // captures yet: a capture may own a thread that waits on reply.cancelled() /
+    // stop_token() during its destructor.
+    route->disconnected_ = true;
+    route->terminal_delivered_ = true;
   }
   for (const auto& event : pending_callbacks_) {
     events_->release(event_turn_id(event.event), event.accounted_bytes,
@@ -150,10 +149,15 @@ void PumpState::shutdown() noexcept {
   while (auto event = events_->try_pop()) {
     events_->release(*event);
   }
-  // All lifecycle state is now torn down and consistent; notify pending deferred
-  // stop callbacks last, with no locks held.
+  // All lifecycle state is torn down and no queued work remains; issue stop
+  // notifications to every route first, with no locks held.
   for (const auto& route : dead_routes | std::views::values) {
     route->stop_deferred();
+  }
+  // Now release callback captures, validators, and tool snapshots after all
+  // deferred replies have been signalled to stop.
+  for (const auto& route : dead_routes | std::views::values) {
+    route->retire();
   }
 }
 

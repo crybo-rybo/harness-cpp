@@ -51,16 +51,6 @@ registered_tool(std::string name, harnesscpp::ToolHandler handler) {
       std::move(name), harnesscpp::detail::adapt_handler(std::move(handler)));
 }
 
-[[nodiscard]] inline harnesscpp::detail::ToolRegistrationPtr
-registered_deferred_tool(std::string name,
-                         harnesscpp::detail::DispatchedDeferredHandler handler) {
-  return std::make_shared<const harnesscpp::detail::RegisteredTool>(
-      harnesscpp::detail::RegisteredTool{
-          .definition = tool_definition(std::move(name)),
-          .deferred_handler = std::move(handler),
-      });
-}
-
 [[nodiscard]] inline harnesscpp::detail::FrozenToolEntries
 frozen_tools(harnesscpp::detail::ToolSnapshot tools) {
   return std::make_shared<const harnesscpp::detail::ToolSnapshot>(std::move(tools));

@@ -89,7 +89,7 @@ conversations keep streaming and completing turns normally.
 | Drop the handle | The turn and its callbacks continue. |
 | `cancel()` | End the turn at once, whether it waits for its place, the server, a retry or a tool. Any pending `ToolReply<T>` reports `cancelled() == true` and requests stop on its `stop_token()`. Continue pumping to observe the outcome. |
 | `disconnect()` | Stop callbacks. Tool execution and history updates can continue. |
-| Destroy the harness | Cancel outstanding work, discard pending callbacks and queued tool calls, clear `Turn` and `Conversation` state, join the worker, and notify pending `ToolReply<T>::stop_token()` callbacks last (never dispatching pending tools or callbacks during teardown). This does not wait for the server or pending deferred tools. |
+| Destroy the harness | Cancel outstanding work, discard pending callbacks and queued tool calls, clear `Turn` and `Conversation` state, join the worker, notify pending `ToolReply<T>::stop_token()` callbacks (never dispatching pending tools or callbacks during teardown), and then release callback and tool captures. This does not wait for the server or pending deferred tools. |
 
 See the [frame-loop example](../examples/main_loop.cpp), the
 [deferred-tools example](../examples/deferred_tools.cpp), and

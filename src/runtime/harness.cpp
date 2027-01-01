@@ -250,7 +250,11 @@ Harness::Harness(Harness&&) noexcept = default;
 
 Harness& Harness::operator=(Harness&& other) noexcept {
   if (this != &other) {
-    auto previous = std::move(impl_);
+    // Tear down the retiring runtime while this Harness is inactive so its stop
+    // callbacks cannot reach the replacement's turns (which may share TurnId values).
+    {
+      auto previous = std::move(impl_);
+    }
     impl_ = std::move(other.impl_);
   }
   return *this;

@@ -61,9 +61,10 @@ public:
   ///
   /// A request in flight is abandoned without waiting for the server. Undelivered
   /// callbacks and queued tool calls are discarded once destruction begins. Any
-  /// pending ToolReply<T>::stop_token() callbacks are notified only after the worker
-  /// has joined, pending work has been discarded, Conversation::busy() has cleared,
-  /// Turn::finished() reports true, and this Harness is inactive.
+  /// pending ToolReply<T>::stop_token() callbacks are notified after the worker has
+  /// joined, pending work has been discarded, Conversation::busy() has cleared,
+  /// Turn::finished() reports true, and this Harness is inactive — and before
+  /// callback or tool captures are destroyed.
   ~Harness();
 
   /// Moves ownership of the worker and all Harness state.
