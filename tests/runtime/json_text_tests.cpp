@@ -92,6 +92,30 @@ TEST_CASE("compact_schema drops whitespace and keeps the author's order and spel
   CHECK(deep.error().message == "test schema nests arrays and objects too deeply");
 }
 
+TEST_CASE("shared schema references respect the depth limit on every path") {
+  // Fifteen levels of four repeated alternatives describe over a billion paths
+  // to the same object. Visit the leaf directly first, then via the long path.
+  std::string definitions = R"("0":{"type":"object"})";
+  for (int level = 1; level <= 15; ++level) {
+    const auto ref = R"({"$ref":"#/$defs/)" + std::to_string(level - 1) + R"("})";
+    definitions += ",\"" + std::to_string(level) + R"(":{"anyOf":[)" + ref + "," + ref +
+                   "," + ref + "," + ref + "]}";
+  }
+  const auto describes_object = [&](const std::string& branch) {
+    const auto schema =
+        schemacpp::JsonView::parse(R"({"anyOf":[{"$ref":"#/$defs/0"},)" + branch +
+                                   R"(],"$defs":{)" + definitions + "}}");
+    REQUIRE(schema);
+    return harnesscpp::detail::schema_describes_object(*schema);
+  };
+  // The leaf is exactly 32 steps from the root. One extra choice is too deep.
+  CHECK(describes_object(R"({"$ref":"#/$defs/15"})"));
+  CHECK_FALSE(describes_object(R"({"oneOf":[{"$ref":"#/$defs/15"}]})"));
+  CHECK_FALSE(describes_object(R"({"$ref":"#/anyOf/1"})"));
+  CHECK_FALSE(describes_object(R"({"$ref":"#/$defs/missing"})"));
+  CHECK_FALSE(describes_object(R"({"type":"string"})"));
+}
+
 TEST_CASE("a JSON text rejection locates the fault and repeats none of the text") {
   const auto rejected =
       harnesscpp::detail::validate_json("{\"secret\":1,\n \"b\" 2}", category, failure);
