@@ -52,7 +52,12 @@ struct SamplingConfig {
   std::optional<double> temperature{};
   /// Optional nucleus-sampling probability.
   std::optional<double> top_p{};
-  /// Optional maximum number of output tokens requested from the provider.
+  /// Optional maximum number of output tokens requested from the provider. A
+  /// reasoning model's reasoning counts toward it.
+  ///
+  /// Plain text cut off at the limit completes with FinishReason::length. A response
+  /// that the limit leaves unusable, such as half a tool call, fails the turn with
+  /// ErrorCategory::resource_limit.
   ///
   /// The Anthropic Messages API requires this field, so the Anthropic dialect
   /// rejects an unset value. It is optional for the OpenAI-compatible dialect:
@@ -123,7 +128,8 @@ struct ResourceLimits {
   /// Maximum queued callback payload bytes retained for one turn: the text
   /// deltas, tool-call batches, and error diagnostics awaiting delivery.
   /// Completion payloads are charged to max_conversation_bytes instead, so a
-  /// completion that fits the Conversation limit is always deliverable.
+  /// completion that fits the Conversation limit is always deliverable. At least
+  /// 4096, of which 2048 are kept for the diagnostic of a failed turn.
   std::size_t max_queued_event_bytes_per_turn{std::size_t{2} * 1024 * 1024};
   /// Maximum Conversation payload bytes, including the system prompt, text, tool
   /// identifiers and names, and serialized arguments/results. JSON envelope syntax

@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <ranges>
 #include <schemacpp/json.hpp>
 #include <string>
@@ -62,11 +64,13 @@ saturating_deadline(const MachineTimePoint started,
         Error{.category = ErrorCategory::protocol,
               .message = "tool-call IDs must be unique within a turn"});
   }
-  // Canonicalization collapses repeated names. Reject ambiguity before a
-  // tool, answer validator or approval callback can see the surviving value.
-  auto arguments = parse_json_object(call.arguments.text, ErrorCategory::protocol,
-                                     "tool-call arguments must be a JSON object",
-                                     {.reject_duplicate_keys = true});
+  // A call may stream no argument text at all, which means no arguments.
+  // Canonicalization collapses repeated names. Reject ambiguity before a tool, answer
+  // validator or approval callback can see the surviving value.
+  auto arguments = parse_json_object(
+      call.arguments.text.empty() ? std::string_view{"{}"} : call.arguments.text,
+      ErrorCategory::protocol, "tool-call arguments must be a JSON object",
+      {.reject_duplicate_keys = true});
   if (!arguments) {
     return std::unexpected(std::move(arguments.error()));
   }
@@ -90,19 +94,38 @@ saturating_deadline(const MachineTimePoint started,
   return {};
 }
 
-// Why a typed turn's response ended it without an answer: the model gave its
-// output without calling any tool, which a server that ignores the required tool
-// choice allows, or ran out of tokens first.
-[[nodiscard]] std::string no_answer_message(const std::string_view answer_tool,
-                                            const FinishReason finish_reason) {
-  const auto truncated = finish_reason == FinishReason::length;
-  auto message = std::string{
-      truncated ? "model output reached its token limit before calling the response "
-                  "tool \""
-                : "model response did not call the response tool \""};
-  message.append(answer_tool);
-  message.append(truncated ? "\""
-                           : "\"; the server may not honor the required tool choice");
+// Why a response that reached its token limit is unusable, or nullopt when it is
+// not: only plain text that answers an untyped turn survives the cut. The arguments
+// of a call are not looked at, since text cut at the limit can still be valid JSON.
+[[nodiscard]] std::optional<std::string>
+token_limit_message(const ModelResponse& response, const std::string_view answer_tool,
+                    const std::optional<std::uint32_t> max_tokens) {
+  const auto cut_call =
+      std::ranges::any_of(response.content, [](const ContentBlock& block) {
+        return std::holds_alternative<ToolCallBlock>(block);
+      });
+  if (response.finish_reason != FinishReason::length ||
+      (!cut_call && answer_tool.empty() && !response.content.empty())) {
+    return std::nullopt;
+  }
+  std::string message{"model output filled the model's context window"};
+  if (!response.context_window_exceeded) {
+    message = "model output reached its token limit (SamplingConfig::max_tokens";
+    message.append(max_tokens ? " = " + std::to_string(*max_tokens)
+                              : " is not set, so the server chose the limit");
+    message.append(")");
+  }
+  message.append(" before ");
+  if (cut_call) {
+    message.append("finishing a tool call");
+  } else if (answer_tool.empty()) {
+    message.append("producing any text or tool call");
+  } else {
+    message.append("calling the response tool \"").append(answer_tool).append("\"");
+  }
+  if (response.content.empty() && !response.context_window_exceeded) {
+    message.append("; reasoning tokens count toward the limit");
+  }
   return message;
 }
 
@@ -199,6 +222,23 @@ std::optional<MachineAction> TurnMachine::on_model_completed(ModelResponse respo
     return std::nullopt;
   }
 
+  if (response.refusal) {
+    return finish_error(correlate(Error{
+        .category = ErrorCategory::refused,
+        .message = "the model or its provider refused the request",
+        .provider_detail = std::move(response.refusal->detail),
+        .provider_message = std::move(response.refusal->message),
+        .provider_request_id = std::move(response.provider_request_id),
+    }));
+  }
+  drop_empty_text_blocks(response.content);
+  // Checked before anything is parsed: a call cut short is rarely valid JSON, and
+  // the parse error would hide the cause.
+  if (auto cut =
+          token_limit_message(response, answer_tool_, request_->sampling.max_tokens)) {
+    return fail_response(ErrorCategory::resource_limit, std::move(*cut),
+                         std::move(response.provider_request_id));
+  }
   auto call_count = validate_response(response);
   if (!call_count) {
     auto error = std::move(call_count.error());
@@ -406,7 +446,9 @@ MachineAction TurnMachine::typed_response(ModelResponse response,
                                           const std::size_t call_count) {
   if (call_count == 0) {
     return fail_response(ErrorCategory::protocol,
-                         no_answer_message(answer_tool_, response.finish_reason),
+                         "model response did not call the response tool \"" +
+                             answer_tool_ +
+                             "\"; the server may not honor the required tool choice",
                          std::move(response.provider_request_id));
   }
   const auto answers =
@@ -597,7 +639,6 @@ MachineAction TurnMachine::fail_response(const ErrorCategory category,
 }
 
 Result<std::size_t> TurnMachine::validate_response(ModelResponse& response) const {
-  drop_empty_text_blocks(response.content);
   std::size_t call_count = 0;
   std::vector<std::string> response_ids;
   for (auto& block : response.content) {

@@ -32,4 +32,4 @@ Each link is relative to this checkout.
 - [ToolRegistry](include/harnesscpp/tool_registry.hpp): reflected and dynamic tools.
 - [Callbacks](include/harnesscpp/events.hpp): tool requests, completion and typed answers.
 - [Conversation](include/harnesscpp/conversation.hpp): committed history and JSON restore.
-- [Errors](include/harnesscpp/error.hpp): categories and diagnostics.
+- [Errors](include/harnesscpp/error.hpp): categories, the provider's own explanation, and describe() for a one-line log message.

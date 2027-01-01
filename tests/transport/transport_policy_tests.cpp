@@ -193,6 +193,7 @@ TEST_CASE("HTTP error detail extracts only a sanitized provider token") {
 
 TEST_CASE("a retained error body stops growing at the documented cap") {
   using harnesscpp::detail::transport_policy::append_error_body;
+  using harnesscpp::detail::transport_policy::http_error;
   using harnesscpp::detail::transport_policy::maximum_error_body_bytes;
 
   std::string body;
@@ -202,6 +203,19 @@ TEST_CASE("a retained error body stops growing at the documented cap") {
   CHECK(body.back() == 'b');
   append_error_body(body, "d");
   CHECK(body.size() == maximum_error_body_bytes);
+
+  // Truncated JSON bodies must not fall through to the plain-text message path.
+  std::string truncated_object;
+  append_error_body(truncated_object,
+                    R"({"error":{"type":"invalid_request_error","message":")" +
+                        std::string(maximum_error_body_bytes, 'x') + R"("}})");
+  const auto object_error = http_error(400, "req-1", truncated_object, "openai");
+  CHECK(object_error.provider_detail.empty());
+  CHECK(object_error.provider_message.empty());
+
+  const auto array_error = http_error(400, "req-2", " [{\"error\":\"cut", "openai");
+  CHECK(array_error.provider_detail.empty());
+  CHECK(array_error.provider_message.empty());
 }
 
 TEST_CASE("provider detail policy accepts only bounded structured identifiers") {

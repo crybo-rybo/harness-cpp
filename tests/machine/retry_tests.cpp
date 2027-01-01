@@ -24,6 +24,7 @@ TEST_CASE("retry classifier accepts only transient categories") {
   CHECK_FALSE(is_retryable(ErrorCategory::tool));
   CHECK_FALSE(is_retryable(ErrorCategory::max_tool_rounds));
   CHECK_FALSE(is_retryable(ErrorCategory::cancelled));
+  CHECK_FALSE(is_retryable(ErrorCategory::refused));
 }
 
 TEST_CASE("retry jitter is deterministic per Harness seed and decorrelated") {

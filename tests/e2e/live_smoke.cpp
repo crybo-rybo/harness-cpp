@@ -25,7 +25,7 @@ constexpr std::string_view lookup_code = "KESTREL-7319";
 
 [[nodiscard]] int report_error(std::string_view operation,
                                const harnesscpp::Error& error) {
-  std::cerr << operation << " failed: " << error.message << '\n';
+  std::cerr << operation << " failed: " << harnesscpp::describe(error) << '\n';
   return 1;
 }
 

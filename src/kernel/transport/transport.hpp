@@ -7,6 +7,7 @@
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/unique_function.hpp>
 #include <optional>
+#include <schemacpp/json.hpp>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -50,7 +51,7 @@ public:
 namespace transport_policy {
 
 // At most this much of a non-2xx body is retained, and only to extract the
-// provider's error token.
+// provider's error token and message.
 inline constexpr std::size_t maximum_error_body_bytes = std::size_t{8} * 1024;
 
 [[nodiscard]] bool header_name_equal(std::string_view left,
@@ -71,15 +72,20 @@ void append_error_body(std::string& body, std::string_view chunk);
 
 [[nodiscard]] Error http_error(std::int32_t status, const std::string& request_id);
 
-// http_error plus the provider token mined from the retained error body.
+// http_error plus the provider's token and message from the retained error body.
 [[nodiscard]] Error http_error(std::int32_t status, const std::string& request_id,
                                std::string_view body,
                                std::string_view provider_namespace);
 
-// Extracts the provider's own error token from a non-2xx response body. The
-// body itself, the provider message, and every other field are discarded.
+// Extracts the provider's own error token from a non-2xx response body.
 [[nodiscard]] std::string http_error_detail(std::string_view body,
                                             std::string_view provider_namespace);
+
+// The provider's explanation in a parsed error payload, in any of the shapes
+// servers send: `error.message`, a string `error`, `message`, or `detail`. Empty
+// when there is none. The text is raw: the worker, which knows the API key,
+// cleans it before it leaves the library.
+[[nodiscard]] std::string provider_message(const schemacpp::JsonView& payload);
 
 [[nodiscard]] bool valid_provider_token(std::string_view token) noexcept;
 [[nodiscard]] std::string sanitize_provider_detail(std::string_view detail);

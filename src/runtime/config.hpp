@@ -9,13 +9,17 @@
 
 namespace harnesscpp::detail {
 
+// The longest Error::provider_message, which its documentation promises.
+inline constexpr std::size_t maximum_provider_message_bytes = 1024;
+
 // The worker keeps this many bytes of every turn's queued-event budget for the
-// terminal event, so a turn's outcome always fits in the queue.
-inline constexpr std::size_t terminal_event_reserve = 512;
+// terminal event, so a turn's outcome always fits in the queue. It holds a full
+// provider message, detail, and request identifier beside harnesscpp's own message.
+inline constexpr std::size_t terminal_event_reserve = 2048;
 
 // The smallest max_queued_event_bytes_per_turn that validation accepts. It
 // exceeds the reserve, so the worker's streamed-event limit never underflows.
-inline constexpr std::size_t minimum_queued_event_bytes_per_turn = 1024;
+inline constexpr std::size_t minimum_queued_event_bytes_per_turn = 4096;
 
 static_assert(minimum_queued_event_bytes_per_turn > terminal_event_reserve,
               "the per-turn queued-event minimum must exceed the terminal reserve");

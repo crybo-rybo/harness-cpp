@@ -304,8 +304,9 @@ openai_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
 ///
 /// This is a plain HTTP error body, not a stream: pair it with
 /// `ScriptedResponse::status`, which decides the error's category and whether
-/// the runtime retries. The body only supplies the sanitized
-/// `openai:<type>` token the error carries as its provider_detail.
+/// the runtime retries. The body supplies the sanitized `openai:<type>` token the
+/// error carries as its provider_detail, and `scripted error` as its
+/// provider_message.
 /// @param status HTTP status the server reported, echoed as the numeric code.
 /// @param type Provider error type, for example `rate_limit_exceeded`.
 /// @return A complete OpenAI-compatible error body.
@@ -321,7 +322,8 @@ openai_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
 /// The Anthropic counterpart of openai_error_body: pair it with
 /// `ScriptedResponse::status`, which decides the error's category and whether
 /// the runtime retries, while the body supplies the sanitized
-/// `anthropic:<type>` provider_detail token.
+/// `anthropic:<type>` provider_detail token and `scripted error` as the
+/// provider_message.
 /// @param type Provider error type, for example `rate_limit_error`.
 /// @return A complete Anthropic error body.
 [[nodiscard]] inline std::string anthropic_error_body(const std::string_view type) {

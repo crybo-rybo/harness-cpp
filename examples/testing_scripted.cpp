@@ -18,7 +18,7 @@
 int main() {
   auto server = harnesscpp::testing::ScriptedServer::create();
   if (!server) {
-    std::cerr << server.error().message << '\n';
+    std::cerr << harnesscpp::describe(server.error()) << '\n';
     return 1;
   }
 
@@ -45,7 +45,7 @@ int main() {
   harnesscpp::ToolRegistry tools;
   const auto added = tools.add<^^order_status>();
   if (!added) {
-    std::cerr << added.error().message << '\n';
+    std::cerr << harnesscpp::describe(added.error()) << '\n';
     return 1;
   }
 
@@ -56,7 +56,7 @@ int main() {
   };
   auto harness = harnesscpp::Harness::create(config, std::move(tools));
   if (!harness) {
-    std::cerr << harness.error().message << '\n';
+    std::cerr << harnesscpp::describe(harness.error()) << '\n';
     return 1;
   }
 
@@ -64,14 +64,14 @@ int main() {
   instructions.system_prompt = "Use order_status to look up orders.";
   auto conversation = harnesscpp::Conversation::create(instructions);
   if (!conversation) {
-    std::cerr << conversation.error().message << '\n';
+    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
     return 1;
   }
 
   const std::string question = "Where is order 1042?";
   const auto reply = harness->send_and_wait(*conversation, question);
   if (!reply) {
-    std::cerr << reply.error().message << '\n';
+    std::cerr << harnesscpp::describe(reply.error()) << '\n';
     return 1;
   }
 

@@ -231,6 +231,7 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
       integration/harness_tests.cpp
       integration/openai_integration_tests.cpp
       integration/persistence_during_turn_tests.cpp
+      integration/provider_failure_tests.cpp
       integration/retry_timing_tests.cpp
       integration/runtime_edge_tests.cpp
       integration/tool_loop_tests.cpp

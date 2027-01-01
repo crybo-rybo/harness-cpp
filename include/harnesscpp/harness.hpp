@@ -111,8 +111,9 @@ public:
   /// ResponseFormat::validate on the host thread; Completion::structured then
   /// holds the answer's canonical JSON. A rejected answer is returned to the model
   /// as a tool error and costs a tool round, and a response that calls no tool at
-  /// all fails the turn with ErrorCategory::protocol. Calls to the response tool
-  /// never reach a handler, TurnCallbacks::on_tool_request,
+  /// all fails the turn with ErrorCategory::protocol, or with
+  /// ErrorCategory::resource_limit if the token limit cut it short. Calls to the
+  /// response tool never reach a handler, TurnCallbacks::on_tool_request,
   /// TurnCallbacks::on_tool_call, or Config::max_tool_calls_per_turn.
   ///
   /// It has its own name, rather than being another send() overload, so that

@@ -25,7 +25,7 @@ int main() {
   harnesscpp::ToolRegistry tools;
   const auto added = tools.add(game);
   if (!added) {
-    std::cerr << added.error().message << '\n';
+    std::cerr << harnesscpp::describe(added.error()) << '\n';
     return 1;
   }
 
@@ -36,7 +36,7 @@ int main() {
   };
   auto harness = harnesscpp::Harness::create(config, std::move(tools));
   if (!harness) {
-    std::cerr << harness.error().message << '\n';
+    std::cerr << harnesscpp::describe(harness.error()) << '\n';
     return 1;
   }
 
@@ -44,7 +44,7 @@ int main() {
   settings.system_prompt = "Be brief.";
   auto conversation = harnesscpp::Conversation::create(settings);
   if (!conversation) {
-    std::cerr << conversation.error().message << '\n';
+    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
     return 1;
   }
 
@@ -59,7 +59,7 @@ int main() {
   callbacks.on_finished =
       [&exit_code](const harnesscpp::Result<harnesscpp::Completion>& result) {
         if (!result) {
-          std::cerr << result.error().message << '\n';
+          std::cerr << harnesscpp::describe(result.error()) << '\n';
           exit_code = 1;
           return;
         }
@@ -69,7 +69,7 @@ int main() {
   const std::string question = "How is the player doing?";
   auto turn = harness->send(*conversation, question, std::move(callbacks));
   if (!turn) {
-    std::cerr << turn.error().message << '\n';
+    std::cerr << harnesscpp::describe(turn.error()) << '\n';
     return 1;
   }
 

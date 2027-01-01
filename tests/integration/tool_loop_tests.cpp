@@ -408,10 +408,10 @@ TEST_CASE("a queued turn waits for the active turn's app-thread tool round") {
 }
 
 TEST_CASE("tool call batches fail atomically at the event queue boundary") {
-  const std::string first_name(250, 'a');
-  const std::string second_name(250, 'b');
+  const std::string first_name(1024, 'a');
+  const std::string second_name(1024, 'b');
   auto config = test_config();
-  config.limits.max_queued_event_bytes_per_turn = 1024;
+  config.limits.max_queued_event_bytes_per_turn = 4096;
   auto fixture = make_harness_fixture(
       config, {scripted_response(large_tool_batch_stream(first_name, second_name),
                                  "tool-request")});
@@ -443,8 +443,8 @@ TEST_CASE("tool call batches fail atomically at the event queue boundary") {
 TEST_CASE("a tool result larger than the queue limit still completes when it fits "
           "the Conversation limit") {
   auto config = test_config();
-  config.limits.max_queued_event_bytes_per_turn = 1024;
-  const std::string large_result = "\"" + std::string(4 * 1024, 'x') + "\"";
+  config.limits.max_queued_event_bytes_per_turn = 4096;
+  const std::string large_result = "\"" + std::string(16 * 1024, 'x') + "\"";
   auto fixture = make_harness_fixture(
       config,
       {scripted_response(anthropic_tool_stream(
