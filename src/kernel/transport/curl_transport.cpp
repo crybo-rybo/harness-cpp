@@ -94,6 +94,7 @@ struct MultiDetach {
 
 struct TransferContext {
   CURL* easy{};
+  std::chrono::steady_clock::time_point started{};
   std::stop_token shutdown{};
   const std::atomic<bool>* cancelled{};
   BodyChunkSink* body_sink{};
@@ -538,14 +539,15 @@ build_resolve_list(const ResolveTarget& target,
 }
 
 [[nodiscard]] std::chrono::steady_clock::time_point
-dns_deadline(const TransportTimeouts& timeouts) noexcept {
+dns_deadline(const TransportTimeouts& timeouts,
+             const std::chrono::steady_clock::time_point started) noexcept {
   constexpr auto max_wait = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::hours{24 * 365});
   auto bound = std::min(timeouts.connect, max_wait);
   if (timeouts.transfer && *timeouts.transfer < bound) {
     bound = *timeouts.transfer;
   }
-  return std::chrono::steady_clock::now() + bound;
+  return started + bound;
 }
 
 [[nodiscard]] std::optional<Error>
@@ -558,6 +560,26 @@ cancellation_error(const std::stop_token& shutdown,
     return curl_error::cancelled(curl_error::AbortCause::turn_cancelled);
   }
   return std::nullopt;
+}
+
+// Curl starts both clocks when it takes over from our resolver. Deduct
+// elapsed whole milliseconds so a positive remainder rounds up. Zero would
+// silently disable a curl timeout, so fail an exhausted budget here.
+[[nodiscard]] Result<TransportTimeouts>
+remaining_timeouts(TransportTimeouts timeouts,
+                   const std::chrono::steady_clock::time_point started) {
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - started);
+  if (elapsed >= timeouts.connect ||
+      (timeouts.transfer && elapsed >= *timeouts.transfer)) {
+    return std::unexpected(
+        make_error(ErrorCategory::network, "transfer timed out", true));
+  }
+  timeouts.connect -= elapsed;
+  if (timeouts.transfer) {
+    *timeouts.transfer -= elapsed;
+  }
+  return timeouts;
 }
 
 [[nodiscard]] Status configure_easy(CURL* easy, const TransportRequest& request,
@@ -583,15 +605,19 @@ cancellation_error(const std::stop_token& shutdown,
   set_opt(CURLOPT_WRITEDATA, &context);
   set_opt(CURLOPT_HEADERFUNCTION, header_callback);
   set_opt(CURLOPT_HEADERDATA, &context);
-  set_opt(CURLOPT_CONNECTTIMEOUT_MS, saturated_milliseconds(request.timeouts.connect));
+  auto remaining = remaining_timeouts(request.timeouts, context.started);
+  if (!remaining) {
+    return std::unexpected(std::move(remaining.error()));
+  }
+  set_opt(CURLOPT_CONNECTTIMEOUT_MS, saturated_milliseconds(remaining->connect));
   set_opt(CURLOPT_LOW_SPEED_LIMIT, 1L);
   set_opt(CURLOPT_LOW_SPEED_TIME, idle_timeout_seconds(request.timeouts.idle));
   set_opt(CURLOPT_SSL_VERIFYPEER, request.tls_verify_peer ? 1L : 0L);
   set_opt(CURLOPT_SSL_VERIFYHOST, request.tls_verify_peer ? 2L : 0L);
   // Leaving CURLOPT_TIMEOUT_MS unset keeps curl's default of no total bound,
   // which is what an unset transfer timeout means.
-  if (request.timeouts.transfer) {
-    set_opt(CURLOPT_TIMEOUT_MS, saturated_milliseconds(*request.timeouts.transfer));
+  if (remaining->transfer) {
+    set_opt(CURLOPT_TIMEOUT_MS, saturated_milliseconds(*remaining->transfer));
   }
   // Same pattern for the optional network options: an empty value leaves
   // libcurl's default trust store and its proxy environment handling alone.
@@ -930,15 +956,21 @@ Status curl_global_status() {
 struct DnsResolver final {
   struct InFlightLookup {
     std::vector<std::string> addresses{};
+    std::chrono::steady_clock::time_point expires{
+        std::chrono::steady_clock::time_point::max()};
     bool done{false};
   };
 
   std::atomic<std::size_t> refs{1};
   HostLookup lookup_fn;
   std::size_t max_concurrent;
+  std::size_t active_{};
+  // Keep positive answers for libcurl's usual one minute, without extending
+  // their lifetime on hits. Completed lookups never occupy resolver slots.
+  static constexpr std::size_t cache_capacity = 64;
   std::mutex mutex_{};
   std::condition_variable_any cv_{};
-  std::unordered_map<std::string, std::shared_ptr<InFlightLookup>> in_flight_{};
+  std::unordered_map<std::string, std::shared_ptr<InFlightLookup>> lookups_{};
 
   DnsResolver(HostLookup lookup, const std::size_t max_concurrent_lookups)
       : lookup_fn(std::move(lookup)),
@@ -963,14 +995,42 @@ struct DnsResolver final {
   }
 
   [[nodiscard]] std::shared_ptr<InFlightLookup>
+  find_lookup_locked(const std::string& host) {
+    const auto found = lookups_.find(host);
+    if (found == lookups_.end()) {
+      return {};
+    }
+    if (found->second->expires <= std::chrono::steady_clock::now()) {
+      lookups_.erase(found);
+      return {};
+    }
+    return found->second;
+  }
+
+  void finish_lookup_locked(const std::string& host, InFlightLookup& lookup) {
+    --active_;
+    lookup.done = true;
+    if (lookup.addresses.empty()) {
+      lookups_.erase(host);
+      return;
+    }
+    lookup.expires = std::chrono::steady_clock::now() + std::chrono::minutes{1};
+    if (lookups_.size() - active_ > cache_capacity) {
+      // Pending entries have expiry max(), so they are never evicted.
+      lookups_.erase(std::ranges::min_element(
+          lookups_, {}, [](const auto& item) { return item.second->expires; }));
+    }
+  }
+
+  [[nodiscard]] std::shared_ptr<InFlightLookup>
   start_lookup_locked(const std::string& host) {
     auto lookup = std::make_shared<InFlightLookup>();
-    const auto [entry, inserted] = in_flight_.emplace(host, lookup);
+    const auto [entry, inserted] = lookups_.emplace(host, lookup);
     if (!inserted) {
       return entry->second;
     }
     try {
-      std::thread([self = retain(), host, lookup]() mutable noexcept {
+      std::thread([self = retain(), host, lookup] mutable noexcept {
         std::vector<std::string> addresses;
         try {
           addresses = self->lookup_fn(host);
@@ -980,19 +1040,16 @@ struct DnsResolver final {
         {
           const std::scoped_lock lock{self->mutex_};
           lookup->addresses = std::move(addresses);
-          lookup->done = true;
-          if (const auto active = self->in_flight_.find(host);
-              active != self->in_flight_.end() && active->second == lookup) {
-            self->in_flight_.erase(active);
-          }
+          self->finish_lookup_locked(host, *lookup);
           // Release our handle under mutex_ so every read, write, and destruction
           // of InFlightLookup is totally ordered by mutex_.
           lookup.reset();
         }
         self->cv_.notify_all();
       }).detach();
+      ++active_;
     } catch (...) {
-      in_flight_.erase(entry);
+      lookups_.erase(entry);
       return nullptr;
     }
     return lookup;
@@ -1006,10 +1063,14 @@ struct DnsResolver final {
       if (auto aborted = cancellation_error(shutdown, cancelled)) {
         return std::unexpected(std::move(*aborted));
       }
-      if (const auto found = in_flight_.find(host); found != in_flight_.end()) {
-        return found->second;
+      if (std::chrono::steady_clock::now() >= deadline) {
+        return std::unexpected(
+            make_error(ErrorCategory::network, "transfer timed out", true));
       }
-      if (in_flight_.size() < max_concurrent) {
+      if (auto found = find_lookup_locked(host)) {
+        return found;
+      }
+      if (active_ < max_concurrent) {
         auto lookup = start_lookup_locked(host);
         if (!lookup) {
           return std::unexpected(
@@ -1017,13 +1078,9 @@ struct DnsResolver final {
         }
         return lookup;
       }
-      if (std::chrono::steady_clock::now() >= deadline) {
-        return std::unexpected(
-            make_error(ErrorCategory::network, "transfer timed out", true));
-      }
       static_cast<void>(cv_.wait_until(lock, shutdown, deadline, [&] {
-        return cancelled.load(std::memory_order_acquire) || in_flight_.contains(host) ||
-               in_flight_.size() < max_concurrent;
+        return cancelled.load(std::memory_order_acquire) || lookups_.contains(host) ||
+               active_ < max_concurrent;
       }));
     }
   }
@@ -1144,10 +1201,11 @@ Result<TransportResult> CurlTransport::perform(const TransportRequest& request,
   if (!headers) {
     return std::unexpected(std::move(headers.error()));
   }
+  const auto started = std::chrono::steady_clock::now();
   HeaderList resolve_list;
   if (const auto target = extract_resolve_target(request)) {
-    auto addresses = resolver_->resolve(target->host, dns_deadline(request.timeouts),
-                                        shutdown, cancelled);
+    auto addresses = resolver_->resolve(
+        target->host, dns_deadline(request.timeouts, started), shutdown, cancelled);
     if (!addresses) {
       return std::unexpected(std::move(addresses.error()));
     }
@@ -1164,6 +1222,7 @@ Result<TransportResult> CurlTransport::perform(const TransportRequest& request,
   }
   TransferContext context{
       .easy = easy.get(),
+      .started = started,
       .shutdown = shutdown,
       .cancelled = &cancelled,
       .body_sink = &body_sink,
