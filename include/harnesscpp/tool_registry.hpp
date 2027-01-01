@@ -136,7 +136,8 @@ template <typename Passed> consteval std::string_view owned_toolbox_diagnostic()
 /// A registry is a standalone value: build one and export its manifest without a
 /// Harness, provider configuration, or network stack. Harness::create() takes
 /// ownership of a registry and exposes it through Harness::tools(), where
-/// registration continues to work after creation. A moved-from registry is
+/// registration continues to work after creation. ConversationConfig::tools takes one
+/// for a single Conversation instead. A moved-from registry is
 /// inactive and every operation on it reports emptiness or
 /// ErrorCategory::invalid_state.
 ///

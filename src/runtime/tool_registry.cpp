@@ -228,6 +228,10 @@ Result<schemacpp::Json> ToolRegistry::to_json() const {
 
 namespace harnesscpp::detail {
 
+bool ToolRegistryAccess::active(const ToolRegistry& tools) noexcept {
+  return tools.impl_ != nullptr;
+}
+
 void ToolRegistryAccess::ensure_active(ToolRegistry& tools) {
   if (tools.impl_ == nullptr) {
     tools.impl_ = std::make_unique<ToolRegistry::Impl>();

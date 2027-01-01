@@ -3,7 +3,8 @@
 A **turn** starts with one user message. It can span multiple HTTP requests
 while the model gathers information or calls tools. A **conversation** owns
 the system prompt and committed messages. One harness can serve multiple
-conversations, with at most one pending turn per conversation.
+conversations, with at most one pending turn per conversation. Each can use its own
+model, sampling and tools.
 
 ```mermaid
 sequenceDiagram
@@ -30,7 +31,8 @@ sequenceDiagram
   signatures and structs, generates schemas, decodes arguments and encodes
   results. Annotations belong to `schemacpp::`.
 - [ToolRegistry](../include/harnesscpp/tool_registry.hpp) controls which functions
-  are available. A turn takes a snapshot at admission. Registrations added later
+  are available. The harness has one, and a conversation can bring its own to use
+  instead. A turn takes a snapshot at admission. Registrations added later
   apply to future turns.
 - [Harness](../include/harnesscpp/harness.hpp) owns the registry and the network
   worker. It handles provider requests, streaming, retries and tool rounds.

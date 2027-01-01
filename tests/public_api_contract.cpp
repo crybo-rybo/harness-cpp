@@ -43,6 +43,11 @@ static_assert(default_config.max_tool_rounds == 8);
 static_assert(default_config.tool_round_limit ==
               harnesscpp::ToolRoundLimitPolicy::fail);
 static_assert(!default_config.max_tool_calls_per_turn.has_value());
+static_assert(harnesscpp::SamplingConfig{.temperature = 0.5}.max_tokens ==
+              default_config.sampling.max_tokens);
+constexpr harnesscpp::SamplingOverrides inherited{};
+static_assert(!inherited.temperature && !inherited.top_p && !inherited.max_tokens &&
+              !inherited.seed);
 static_assert(!default_config.sampling.temperature.has_value());
 static_assert(default_config.sampling.max_tokens == 1024);
 static_assert(!default_config.sampling.seed.has_value());
@@ -69,8 +74,20 @@ static_assert([] {
          config.dialect == harnesscpp::ProviderDialect::openai_compatible;
 }());
 
+static_assert(std::is_move_constructible_v<harnesscpp::ConversationConfig>);
+static_assert(std::is_move_assignable_v<harnesscpp::ConversationConfig>);
+static_assert(!std::is_copy_constructible_v<harnesscpp::ConversationConfig>);
+static_assert(!std::is_copy_assignable_v<harnesscpp::ConversationConfig>);
 static_assert(std::is_move_constructible_v<harnesscpp::Conversation>);
 static_assert(!std::is_copy_constructible_v<harnesscpp::Conversation>);
+static_assert(requires(harnesscpp::Conversation& conversation,
+                       const harnesscpp::Conversation& unchanged) {
+  { conversation.config() } -> std::same_as<harnesscpp::ConversationConfig&>;
+  { unchanged.config() } -> std::same_as<const harnesscpp::ConversationConfig&>;
+  { unchanged.turn_count() } noexcept -> std::same_as<std::size_t>;
+  { unchanged.payload_bytes() } noexcept -> std::same_as<std::size_t>;
+  { conversation.keep_last_turns(std::size_t{1}) } -> std::same_as<void>;
+});
 // A registry is a standalone value a host builds before any Harness exists, and
 // hands to Harness::create() by move. Copying it would duplicate handlers.
 static_assert(std::is_default_constructible_v<harnesscpp::ToolRegistry>);

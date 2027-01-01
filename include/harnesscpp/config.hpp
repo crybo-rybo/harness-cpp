@@ -41,7 +41,8 @@ enum class ToolRoundLimitPolicy : std::uint8_t {
 
 /// Sampling parameters sent with each model request.
 ///
-/// Values are validated by Harness::create() for the selected provider dialect.
+/// Values are validated for the selected provider dialect: Config::sampling by
+/// Harness::create(), ConversationConfig::sampling by Harness::send().
 struct SamplingConfig {
   /// Optional sampling temperature.
   ///
@@ -59,10 +60,10 @@ struct SamplingConfig {
   /// that the limit leaves unusable, such as half a tool call, fails the turn with
   /// ErrorCategory::resource_limit.
   ///
-  /// The Anthropic Messages API requires this field, so the Anthropic dialect
-  /// rejects an unset value. It is optional for the OpenAI-compatible dialect:
-  /// when unset the field is omitted from the request and the server default
-  /// applies. Zero is rejected by both dialects.
+  /// Defaults to 1024, including when only other sampling fields are initialized.
+  /// The Anthropic Messages API requires this field. OpenAI-compatible servers
+  /// receive it as `max_tokens` when set. Reset it to use the server
+  /// default there. Both dialects reject zero.
   std::optional<std::uint32_t> max_tokens{1024};
   /// Optional sampling seed, for repeatable experiments against one server.
   ///
@@ -132,6 +133,7 @@ struct ResourceLimits {
   /// identifiers and names, and serialized arguments/results. JSON envelope syntax
   /// and allocator overhead are excluded. The limit covers committed history plus
   /// the pending exchange and is checked by the Harness, not by from_json().
+  /// Conversation::keep_last_turns() makes room.
   std::size_t max_conversation_bytes{std::size_t{16} * 1024 * 1024};
 };
 
@@ -152,11 +154,12 @@ struct Config {
   std::string base_url{};
   /// Provider credential. May be empty for an unauthenticated local server.
   std::string api_key{};
-  /// Provider-specific model identifier.
+  /// Provider-specific model identifier. A ConversationConfig can name another.
   std::string model{};
   /// Wire protocol selected for this Harness.
   ProviderDialect dialect{ProviderDialect::anthropic};
-  /// Sampling parameters.
+  /// Sampling parameters; max_tokens defaults to 1024. A ConversationConfig can
+  /// override individual fields.
   SamplingConfig sampling{};
   /// Reasoning behavior requested from the provider.
   ReasoningMode reasoning_mode{ReasoningMode::provider_default};

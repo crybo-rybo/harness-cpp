@@ -67,7 +67,8 @@ public:
   /// Harnesses are not copy-assignable.
   Harness& operator=(const Harness&) = delete;
 
-  /// Returns the Harness-owned additive tool registry.
+  /// Returns the Harness-owned additive tool registry, offered in every Conversation
+  /// that has none of its own; see ConversationConfig::tools.
   ///
   /// Must not be called on a moved-from Harness.
   /// @return Mutable registry for future turns.
@@ -81,9 +82,10 @@ public:
 
   /// Accepts an asynchronous user turn.
   ///
-  /// The call validates admission synchronously, snapshots current tool registrations,
-  /// and returns without waiting for network I/O. The host must call update() to
-  /// execute app-thread tools and deliver callbacks.
+  /// The call validates admission synchronously, snapshots the Conversation's
+  /// configuration and the current tool registrations, and returns without waiting for
+  /// network I/O. The host must call update() to execute app-thread tools and deliver
+  /// callbacks.
   ///
   /// Callbacks are attached infallibly and atomically as the turn is accepted, so no
   /// event can precede them and there is no later registration or replay step. When
@@ -96,7 +98,8 @@ public:
   /// succeeds.
   /// @param callbacks Optional per-turn observers delivered inside update().
   /// @return A controllable Turn handle, or an immediate admission error, including
-  /// ErrorCategory::invalid_argument for text that is not UTF-8.
+  /// ErrorCategory::invalid_argument for text that is not UTF-8 and for a
+  /// ConversationConfig whose model or sampling this Harness cannot use.
   [[nodiscard]] Result<Turn> send(Conversation& conversation, std::string user_message,
                                   TurnCallbacks callbacks = {});
 
@@ -122,7 +125,7 @@ public:
   /// @param callbacks Optional per-turn observers delivered inside update().
   /// @return A controllable Turn handle, or an immediate admission error, including
   /// ErrorCategory::invalid_argument for a format whose name is empty or names a
-  /// registered tool, or whose schema is not a JSON object.
+  /// tool offered in the turn, or whose schema is not a JSON object.
   [[nodiscard]] Result<Turn> send_structured(Conversation& conversation,
                                              std::string user_message,
                                              ResponseFormat format,

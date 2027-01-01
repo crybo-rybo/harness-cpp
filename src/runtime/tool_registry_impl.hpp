@@ -104,6 +104,9 @@ namespace harnesscpp::detail {
 /// on the public surface. Only a Harness needs this; hosts use ToolRegistry.
 class ToolRegistryAccess final {
 public:
+  /// Reports whether the registry is active (not moved-from).
+  [[nodiscard]] static bool active(const ToolRegistry& tools) noexcept;
+
   /// Restores an inactive (moved-from) registry to an empty active one, so a
   /// Harness handed such a registry still offers a usable tools().
   static void ensure_active(ToolRegistry& tools);
