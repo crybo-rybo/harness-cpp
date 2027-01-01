@@ -2,6 +2,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -27,6 +28,28 @@ const std::string anthropic_stream =
 }
 
 } // namespace
+
+TEST_CASE("destroying a previous Harness preserves the current turn's busy flag") {
+  auto current = make_harness_fixture(test_config(), {held_response()});
+  auto& conversation = current.conversation;
+  auto previous = make_harness_fixture(test_config(), {successful_response()});
+  std::optional first{std::move(previous.harness)};
+  auto completed = first->send(conversation, "First");
+  REQUIRE(completed);
+  REQUIRE(pump_until(*first, [&] { return completed->finished(); }));
+
+  auto active = current.harness.send(conversation, "Second");
+  REQUIRE(active);
+  REQUIRE(current.server.wait_for_request(1));
+  first.reset();
+  CHECK(conversation.busy());
+  auto duplicate = current.harness.send(conversation, "Duplicate");
+  REQUIRE_FALSE(duplicate);
+  CHECK(duplicate.error().category == harnesscpp::ErrorCategory::busy);
+  current.server.release();
+  REQUIRE(pump_until(current.harness, [&] { return active->finished(); }));
+  CHECK_FALSE(conversation.busy());
+}
 
 TEST_CASE("public async path streams and commits only inside update") {
   auto fixture = make_harness_fixture(test_config(), {successful_response()});
