@@ -101,9 +101,9 @@ TEST_CASE("shared schema references respect the depth limit on every path") {
     definitions += ",\"" + std::to_string(level) + R"(":{"anyOf":[)" + ref + "," + ref +
                    "," + ref + "," + ref + "]}";
   }
-  const auto describes_object = [&](const std::string& branch) {
+  const auto describes_object = [&](const std::string& branches) {
     const auto schema =
-        schemacpp::JsonView::parse(R"({"anyOf":[{"$ref":"#/$defs/0"},)" + branch +
+        schemacpp::JsonView::parse(R"({"anyOf":[{"$ref":"#/$defs/0"},)" + branches +
                                    R"(],"$defs":{)" + definitions + "}}");
     REQUIRE(schema);
     return harnesscpp::detail::schema_describes_object(*schema);
@@ -111,7 +111,10 @@ TEST_CASE("shared schema references respect the depth limit on every path") {
   // The leaf is exactly 32 steps from the root. One extra choice is too deep.
   CHECK(describes_object(R"({"$ref":"#/$defs/15"})"));
   CHECK_FALSE(describes_object(R"({"oneOf":[{"$ref":"#/$defs/15"}]})"));
+  CHECK_FALSE(
+      describes_object(R"({"$ref":"#/$defs/15"},{"oneOf":[{"$ref":"#/$defs/15"}]})"));
   CHECK_FALSE(describes_object(R"({"$ref":"#/anyOf/1"})"));
+  CHECK_FALSE(describes_object(R"({"$ref":"#/anyOf/2"},{"$ref":"#/anyOf/1"})"));
   CHECK_FALSE(describes_object(R"({"$ref":"#/$defs/missing"})"));
   CHECK_FALSE(describes_object(R"({"type":"string"})"));
 }
