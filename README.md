@@ -24,9 +24,6 @@ Local options include Ollama, vLLM and llama.cpp.
 [Guide](docs/guide.md) · [Cookbook](docs/cookbook.md) ·
 [Providers](docs/providers.md)
 
-The examples below use this checkout. If you install the pinned v0.14.0 release,
-follow the [v0.14.0 examples](https://github.com/crybo-rybo/harness-cpp/tree/v0.14.0/examples).
-
 ## Let an LLM use your C++ functions
 
 A customer asks, “Where is order 1042?” Your app already knows how to
@@ -215,15 +212,14 @@ include(FetchContent)
 FetchContent_Declare(
   harness-cpp
   GIT_REPOSITORY https://github.com/crybo-rybo/harness-cpp.git
-  GIT_TAG v0.14.0
+  GIT_TAG v0.15.0
 )
 FetchContent_MakeAvailable(harness-cpp)
-target_link_libraries(app PRIVATE harnesscpp::harnesscpp)
+target_link_libraries(app PRIVATE harness-cpp::harness-cpp)
 ```
 
-The `v0.14.0` release predates the rename and uses `harnesscpp::harnesscpp`.
-On `main`, you can link `harness-cpp::harness-cpp` instead. Both use
-`#include <harnesscpp/harnesscpp.hpp>` and the `harnesscpp` namespace.
+Existing projects can keep linking `harnesscpp::harnesscpp`. The header
+`#include <harnesscpp/harnesscpp.hpp>` and the `harnesscpp` namespace are unchanged.
 
 To try a checkout directly, configure your application
 with `-DFETCHCONTENT_SOURCE_DIR_HARNESS-CPP=/absolute/path/to/checkout`.

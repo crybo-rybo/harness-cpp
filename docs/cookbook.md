@@ -71,7 +71,7 @@ cmake --install build/release --prefix "$HOME/.local/harness-cpp"
 After creating the `app` target in your project, link it to the imported target.
 
 ```cmake
-find_package(harness-cpp 0.14 CONFIG REQUIRED)
+find_package(harness-cpp 0.15 CONFIG REQUIRED)
 target_link_libraries(app PRIVATE harness-cpp::harness-cpp)
 ```
 
