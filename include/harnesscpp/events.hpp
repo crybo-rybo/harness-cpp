@@ -43,11 +43,20 @@ enum class FinishReason : std::uint8_t {
 [[nodiscard]] std::string_view to_string(FinishReason reason) noexcept;
 
 /// Token usage reported by the provider for a completed turn.
+///
+/// `input_tokens` counts the whole input with either dialect, so
+/// `input_tokens - cached_input_tokens - cache_write_input_tokens` is the part billed
+/// at the ordinary input price.
 struct Usage {
-  /// Tokens consumed by provider input.
+  /// Tokens consumed by provider input, including the two cache counts below.
   std::uint64_t input_tokens{};
   /// Tokens emitted by provider output.
   std::uint64_t output_tokens{};
+  /// Input tokens the provider read from its prompt cache, which cost less.
+  std::uint64_t cached_input_tokens{};
+  /// Input tokens Claude wrote to its prompt cache, which cost more. Always zero for
+  /// the OpenAI-compatible dialect. See Config::prompt_caching.
+  std::uint64_t cache_write_input_tokens{};
 };
 
 /// Informational view of a tool invocation accepted by the agentic loop.

@@ -65,6 +65,10 @@ struct LookupResult {
                            dialect_name);
   }
   const bool anthropic = dialect_name == "anthropic";
+  const auto caching = environment("HARNESSCPP_E2E_PROMPT_CACHING");
+  if (!caching.empty() && caching != "0" && caching != "1") {
+    return std::unexpected("HARNESSCPP_E2E_PROMPT_CACHING must be 0 or 1");
+  }
   auto api_key = environment("HARNESSCPP_E2E_API_KEY");
   if (anthropic && api_key.empty()) {
     return std::unexpected(
@@ -78,7 +82,7 @@ struct LookupResult {
                            : harnesscpp::ProviderDialect::openai_compatible,
       .sampling =
           {
-              .temperature = 0.0,
+              .temperature = anthropic ? std::nullopt : std::optional{0.0},
               .max_tokens = 512,
           },
       .reasoning_mode = anthropic ? harnesscpp::ReasoningMode::provider_default
@@ -93,6 +97,7 @@ struct LookupResult {
               .transfer = std::chrono::seconds{120},
           },
       .max_tool_rounds = 2,
+      .prompt_caching = caching == "1",
   };
 }
 
@@ -158,6 +163,12 @@ template <schemacpp::SchemaMode Mode>
   if (!completion.text.contains(lookup_code)) {
     return report_failure("Streamed tool turn",
                           "unexpected final text " + completion.text);
+  }
+  if (completion.usage.cached_input_tokens ||
+      completion.usage.cache_write_input_tokens) {
+    std::cout << "Tool turn cache usage in tokens: "
+              << completion.usage.cached_input_tokens << " read, "
+              << completion.usage.cache_write_input_tokens << " written.\n";
   }
   std::cout << "Streamed tool turn passed with " << streamed.size()
             << " streamed byte(s).\n";
