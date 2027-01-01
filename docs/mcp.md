@@ -19,11 +19,11 @@ ctest --test-dir build/mcp-example --output-on-failure
 ./build/mcp-example/mcp_tools --stdio
 ```
 
-The standalone [CMake project](../examples/mcp/CMakeLists.txt) fetches a
-pinned [mcp-in-cpp](https://github.com/crybo-rybo/mcp-in-cpp) commit and shares
-harness-cpp's schema-cpp 0.12 dependency. To try a later release, change
-`GIT_TAG` there. The default harness build and installed package have no MCP
-dependency. After the build, both tests run offline without credentials.
+The standalone [CMake project](../examples/mcp/CMakeLists.txt) fetches
+[mcp-in-cpp v0.6.0](https://github.com/crybo-rybo/mcp-in-cpp/releases/tag/v0.6.0)
+and shares harness-cpp's schema-cpp 0.12 dependency. To try a later release,
+change `GIT_TAG` there. The default harness build and installed package have no
+MCP dependency. After the build, both tests run offline without credentials.
 Launching a subprocess requires POSIX.
 
 ## Connect your server

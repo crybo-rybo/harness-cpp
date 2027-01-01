@@ -11,7 +11,7 @@ set(MCP_SANITIZER "${HARNESSCPP_SANITIZER}")
 FetchContent_Declare(
   mcp-in-cpp
   GIT_REPOSITORY https://github.com/crybo-rybo/mcp-in-cpp.git
-  GIT_TAG 886321d8dd9e842b5fcd1068b3739cd74cace719
+  GIT_TAG v0.6.0
 )
 FetchContent_MakeAvailable(mcp-in-cpp)
 
