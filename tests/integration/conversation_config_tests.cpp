@@ -202,7 +202,9 @@ TEST_CASE("a partial Harness sampling initializer keeps the default token limit"
   REQUIRE(fixture.harness.send_and_wait(fixture.conversation, "Hello."));
   const auto sent = fixture.server.requests();
   REQUIRE(sent.size() == 1);
-  CHECK(settings_in(sent[0], dialect).max_tokens == "4096");
+  const auto settings = settings_in(sent[0], dialect);
+  CHECK(settings.temperature == "0.5");
+  CHECK(settings.max_tokens == "4096");
 }
 
 TEST_CASE("ConversationConfig::sampling inherits unset fields from Config::sampling") {

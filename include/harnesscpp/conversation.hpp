@@ -17,9 +17,13 @@ namespace harnesscpp {
 /// Per-conversation sampling values. Each unset field inherits the corresponding
 /// value from the Harness's SamplingConfig, including a custom or unset token limit.
 struct SamplingOverrides {
+  /// Overrides SamplingConfig::temperature.
   std::optional<double> temperature{};
+  /// Overrides SamplingConfig::top_p.
   std::optional<double> top_p{};
+  /// Overrides SamplingConfig::max_tokens.
   std::optional<std::uint32_t> max_tokens{};
+  /// Overrides SamplingConfig::seed.
   std::optional<std::uint32_t> seed{};
 };
 
