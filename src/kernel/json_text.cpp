@@ -4,8 +4,10 @@
 
 #include "kernel/error.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <schemacpp/json.hpp>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -94,6 +96,58 @@ Result<schemacpp::Json> compact_schema(const std::string_view text,
   }
   // compact_json() accepts whatever parse() does, so the text is always there.
   return schemacpp::Json{.text = schemacpp::compact_json(text).value_or("{}")};
+}
+
+namespace {
+
+// A shared definition can be reached by exponentially many paths. Its verdict
+// depends on the remaining depth, so check it once per depth, not once per path.
+using CheckedReferences = std::set<std::pair<std::string_view, std::size_t>>;
+
+template <typename Node>
+[[nodiscard]] bool describes_object(const schemacpp::JsonView& root, const Node& node,
+                                    const std::size_t depth,
+                                    CheckedReferences& checked) {
+  if (depth > 32 || !node.is_object()) {
+    return false;
+  }
+  if (const auto reference = node.find("$ref")) {
+    const auto target = reference->string();
+    if (!target || !target->starts_with("#/")) {
+      return false;
+    }
+    // Descendants always have greater depth and a failure ends the whole walk.
+    // A repeated pair therefore belongs to a branch that already succeeded.
+    if (!checked.insert({*target, depth}).second) {
+      return true;
+    }
+    const auto resolved = root.at_pointer(target->substr(1));
+    return resolved && describes_object(root, *resolved, depth + 1, checked);
+  }
+  if (const auto choices =
+          node.find("anyOf") ? node.find("anyOf") : node.find("oneOf")) {
+    return choices->is_array() && !choices->empty() &&
+           std::ranges::all_of(choices->elements(), [&](const auto& branch) {
+             return describes_object(root, branch, depth + 1, checked);
+           });
+  }
+  if (const auto type = node.find("type")) {
+    if (const auto name = type->string()) {
+      return *name == "object";
+    }
+    if (type->is_array() && type->size() == 1) {
+      const auto first = type->at(0);
+      return first && first->string() == "object";
+    }
+  }
+  return false;
+}
+
+} // namespace
+
+bool schema_describes_object(const schemacpp::JsonView& root) {
+  CheckedReferences checked;
+  return describes_object(root, root, 0, checked);
 }
 
 schemacpp::Json make_json_error_object(const std::string_view message) {

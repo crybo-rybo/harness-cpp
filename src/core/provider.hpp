@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -68,9 +69,16 @@ struct ProviderDecodeState {
   ProviderDialectDecodeState dialect{};
 };
 
+// Adapters hold no state, so the host thread and the worker share one.
 class ProviderAdapter {
 public:
   virtual ~ProviderAdapter() = default;
+
+  // How this dialect sends the host's answer schema, a JSON object without whitespace,
+  // or why it cannot. A `strict` one follows the dialect's rules already, so it goes
+  // out as it is. The caller adds the format's name and description.
+  [[nodiscard]] virtual Result<AnswerFormat>
+  answer_format(const schemacpp::Json& schema, bool strict) const = 0;
 
   [[nodiscard]] virtual Result<TransportRequest>
   make_request(const Config& config, const ModelRequest& request) const = 0;

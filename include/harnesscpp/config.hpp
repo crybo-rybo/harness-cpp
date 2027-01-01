@@ -174,14 +174,13 @@ struct Config {
   /// Maximum tool calls dispatched to handlers in one turn, across every round.
   ///
   /// max_tool_rounds cannot bound this on its own, because one response may request
-  /// many calls. Once the budget is exhausted on an untyped turn, follow-up requests
+  /// many calls. Once the budget is exhausted, follow-up requests
   /// disable further tool calls at the wire level (`tool_choice: "none"` for
   /// OpenAI-compatible, `{"type": "none"}` for Anthropic) while keeping the declared
   /// tools intact for conversation history; an endpoint that rejects `tool_choice:
-  /// "none"` will fail the follow-up request and roll back the turn. Typed turns keep
-  /// tool calling enabled so the response tool remains callable. Calls past the limit
-  /// within a batch, on a typed turn, or from a server that ignores the wire-level
-  /// choice are refused with a fixed model-visible message instead of running their
+  /// "none"` will fail the follow-up request and roll back the turn. Calls past the
+  /// limit within a batch, or from a server that ignores the wire-level
+  /// choice, are refused with a fixed model-visible message instead of running their
   /// handler, and the turn continues. Unset means unlimited; zero is rejected by
   /// Harness::create() and Harness::validate().
   std::optional<std::uint32_t> max_tool_calls_per_turn{};
@@ -213,6 +212,11 @@ struct Config {
   /// Names that collide with a harness-cpp-managed header are rejected by
   /// Harness::create() and Harness::validate().
   std::vector<HttpHeader> extra_headers{};
+  /// For OpenAI-compatible servers that cannot combine tools and structured outputs.
+  /// When a typed turn offers tools, wait until the model stops calling them or
+  /// reaches a call or round limit, then request the answer without tools. This
+  /// can cost an extra request. With no tools, the first request asks for the answer.
+  bool defer_answer_format{false};
 };
 
 } // namespace harnesscpp

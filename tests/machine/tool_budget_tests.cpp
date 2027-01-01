@@ -16,14 +16,14 @@ TEST_CASE("usage overflow is rejected instead of wrapping") {
     begin(machine);
     auto response = tool_response();
     response.usage = first_usage;
-    auto published = machine.on_model_completed(std::move(response));
+    auto published = machine.on_model_completed(std::move(response), at(0ms));
     static_cast<void>(only_tool_call(published));
     auto issue = machine.on_tool_result(tool_result("call-1", "{}"), at(1ms));
     static_cast<void>(expect_action<IssueModelRequest>(issue));
 
     auto final =
         final_response("done", final_usage.input_tokens, final_usage.output_tokens);
-    const auto overflow = machine.on_model_completed(std::move(final));
+    const auto overflow = machine.on_model_completed(std::move(final), at(0ms));
     CHECK(expect_action<ErrorEvent>(overflow).error.category ==
           harnesscpp::ErrorCategory::protocol);
   };
@@ -50,7 +50,7 @@ TEST_CASE("tool exchange budget rejects an assistant round before dispatch") {
   auto machine = make_machine(retry_policy(), tools);
   begin(machine);
 
-  const auto rejected = machine.on_model_completed(std::move(response));
+  const auto rejected = machine.on_model_completed(std::move(response), at(0ms));
 
   const auto& error = expect_action<ErrorEvent>(rejected).error;
   CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
@@ -82,7 +82,7 @@ TEST_CASE("tool exchange budget is exact across every ordered result") {
   auto machine = make_machine(retry_policy(), tools);
   begin(machine);
 
-  const auto calls = machine.on_model_completed(std::move(response));
+  const auto calls = machine.on_model_completed(std::move(response), at(0ms));
   REQUIRE(expect_action<PublishToolBatch>(calls).calls.size() == 2);
   CHECK_FALSE(machine.on_tool_result(tool_result("call-a", "{}"), at(1ms)));
   const auto next = machine.on_tool_result(tool_result("call-b", "{}"), at(2ms));
@@ -107,7 +107,7 @@ TEST_CASE("cumulative tool results cannot cross the exchange budget") {
       message_payload_bytes(assistant) + (2 * content_payload_bytes(result_block)) - 1;
   auto machine = make_machine(retry_policy(), tools);
   begin(machine);
-  static_cast<void>(machine.on_model_completed(std::move(response)));
+  static_cast<void>(machine.on_model_completed(std::move(response), at(0ms)));
   CHECK_FALSE(machine.on_tool_result(tool_result("call-a", "{}"), at(1ms)));
 
   const auto rejected = machine.on_tool_result(tool_result("call-b", "{}"), at(2ms));
@@ -123,7 +123,7 @@ TEST_CASE("final completion must fit the remaining exchange budget") {
   auto machine = make_machine(retry_policy(), tools);
   begin(machine);
 
-  const auto rejected = machine.on_model_completed(final_response("done"));
+  const auto rejected = machine.on_model_completed(final_response("done"), at(0ms));
 
   const auto& error = expect_action<ErrorEvent>(rejected).error;
   CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
@@ -137,7 +137,7 @@ TEST_CASE("framework failures preserve their own provider correlation") {
       error(harnesscpp::ErrorCategory::resource_limit, "dispatch failed");
   dispatch_error.provider_request_id = "dispatch-request";
 
-  const auto failed = machine.on_tool_failure(std::move(dispatch_error));
+  const auto failed = machine.on_host_failure(std::move(dispatch_error));
 
   CHECK(expect_action<ErrorEvent>(failed).error.provider_request_id ==
         "dispatch-request");
@@ -149,7 +149,7 @@ namespace {
 // the response that will ask for a second round it cannot have.
 void run_one_round(TurnMachine& machine) {
   begin(machine);
-  const auto first = machine.on_model_completed(tool_response());
+  const auto first = machine.on_model_completed(tool_response(), at(0ms));
   static_cast<void>(only_tool_call(first));
   const auto issue =
       machine.on_tool_result(tool_result("call-1", R"({"ok":true})"), at(1ms));
@@ -171,9 +171,10 @@ TEST_CASE(
   run_one_round(machine);
 
   const auto stopped = machine.on_model_completed(tool_response({
-      TextBlock{.text = "wrapping up"},
-      tool_call("call-2", "again"),
-  }));
+                                                      TextBlock{.text = "wrapping up"},
+                                                      tool_call("call-2", "again"),
+                                                  }),
+                                                  at(0ms));
 
   const auto& commit = expect_action<CompletionEvent>(stopped);
   CHECK(commit.finish_reason == harnesscpp::FinishReason::tool_round_limit);
@@ -200,8 +201,8 @@ TEST_CASE("a calls-only response at the soft-stop limit commits no empty message
   auto machine = make_machine(retry_policy(), soft_stop_policy());
   run_one_round(machine);
 
-  const auto stopped =
-      machine.on_model_completed(tool_response({tool_call("call-2", "again")}));
+  const auto stopped = machine.on_model_completed(
+      tool_response({tool_call("call-2", "again")}), at(0ms));
 
   const auto& commit = expect_action<CompletionEvent>(stopped);
   CHECK(commit.finish_reason == harnesscpp::FinishReason::tool_round_limit);
@@ -234,9 +235,10 @@ TEST_CASE("dropped calls must fit the remaining exchange budget") {
   run_one_round(machine);
 
   const auto rejected = machine.on_model_completed(tool_response({
-      TextBlock{.text = "wrapping up"},
-      dropped,
-  }));
+                                                       TextBlock{.text = "wrapping up"},
+                                                       dropped,
+                                                   }),
+                                                   at(0ms));
 
   const auto& error = expect_action<ErrorEvent>(rejected).error;
   CHECK(error.category == harnesscpp::ErrorCategory::resource_limit);
@@ -255,15 +257,15 @@ TEST_CASE("untyped turns disable tools on follow-up requests once max_tool_calls
   CHECK_FALSE(initial_snapshot->disable_tools);
 
   // Round 1: one tool call (under budget of 2) keeps tools enabled.
-  static_cast<void>(only_tool_call(
-      machine.on_model_completed(tool_response({tool_call("call-1", "lookup")}))));
+  static_cast<void>(only_tool_call(machine.on_model_completed(
+      tool_response({tool_call("call-1", "lookup")}), at(0ms))));
   const auto after_first = machine.on_tool_result(tool_result("call-1", "{}"), at(1ms));
   const auto first_followup = expect_action<IssueModelRequest>(after_first).request;
   CHECK_FALSE(first_followup->disable_tools);
 
   // Round 2: second tool call reaches the budget, so the next request disables tools.
-  static_cast<void>(only_tool_call(
-      machine.on_model_completed(tool_response({tool_call("call-2", "lookup")}))));
+  static_cast<void>(only_tool_call(machine.on_model_completed(
+      tool_response({tool_call("call-2", "lookup")}), at(0ms))));
   const auto after_second =
       machine.on_tool_result(tool_result("call-2", "{}"), at(2ms));
   const auto second_followup = expect_action<IssueModelRequest>(after_second).request;
@@ -284,10 +286,11 @@ TEST_CASE("untyped turns disable tools after a single round overshoots "
   CHECK_FALSE(initial_snapshot->disable_tools);
 
   const auto dispatched = machine.on_model_completed(tool_response({
-      tool_call("call-1", "lookup"),
-      tool_call("call-2", "lookup"),
-      tool_call("call-3", "lookup"),
-  }));
+                                                         tool_call("call-1", "lookup"),
+                                                         tool_call("call-2", "lookup"),
+                                                         tool_call("call-3", "lookup"),
+                                                     }),
+                                                     at(0ms));
   REQUIRE(expect_action<PublishToolBatch>(dispatched).calls.size() == 3);
   CHECK_FALSE(machine.on_tool_result(tool_result("call-1", "{}"), at(1ms)));
   CHECK_FALSE(machine.on_tool_result(tool_result("call-2", "{}"), at(2ms)));
@@ -301,26 +304,8 @@ TEST_CASE("untyped turns without max_tool_calls keep tools enabled across rounds
   auto machine = make_machine(retry_policy(), tool_policy());
   begin(machine);
 
-  static_cast<void>(only_tool_call(machine.on_model_completed(tool_response())));
+  static_cast<void>(
+      only_tool_call(machine.on_model_completed(tool_response(), at(0ms))));
   const auto next = machine.on_tool_result(tool_result("call-1", "{}"), at(1ms));
   CHECK_FALSE(expect_action<IssueModelRequest>(next).request->disable_tools);
-}
-
-TEST_CASE("typed turns do not disable tools when max_tool_calls is reached") {
-  auto tools = tool_policy();
-  tools.max_tool_calls = 1;
-  TurnMachine machine{turn_id, typed_request(), retry_policy(), tools};
-
-  const auto initial = machine.begin(at(0ms));
-  CHECK_FALSE(expect_action<IssueModelRequest>(initial).request->disable_tools);
-
-  const auto dispatched = machine.on_model_completed(tool_response({
-      tool_call("call-1", "lookup"),
-      tool_call("call-2", "lookup"),
-  }));
-  REQUIRE(expect_action<PublishToolBatch>(dispatched).calls.size() == 2);
-  CHECK_FALSE(machine.on_tool_result(tool_result("call-1", "{}"), at(1ms)));
-  const auto followup =
-      machine.on_tool_result(tool_result("call-2", R"({"error":"limit"})"), at(2ms));
-  CHECK_FALSE(expect_action<IssueModelRequest>(followup).request->disable_tools);
 }

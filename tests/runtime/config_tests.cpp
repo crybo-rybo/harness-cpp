@@ -219,6 +219,9 @@ TEST_CASE("configuration rejects each invalid field with its own message") {
        with([](Config& c) { c.api_key = "unsafe\r\nheader"; }, openai_config()),
        line_break_key},
       // Reasoning and dialect. The enum casts reach the -Wreturn-type fallbacks.
+      {"Anthropic with a deferred answer format",
+       with([](Config& c) { c.defer_answer_format = true; }),
+       "defer_answer_format requires the OpenAI-compatible provider dialect"},
       {"Anthropic reasoning disabled",
        with([](Config& c) { c.reasoning_mode = harnesscpp::ReasoningMode::disabled; }),
        "reasoning_mode = disabled requires the OpenAI-compatible provider dialect"},

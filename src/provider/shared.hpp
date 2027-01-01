@@ -62,67 +62,31 @@ template <class Encode>
   return {};
 }
 
-// Calls `encode` for every registered tool, then for a typed turn's response
-// tool, stopping at the first failure. Both dialects offer the response tool
-// last, so a request without one lists exactly the registered tools.
-template <class Encode>
-[[nodiscard]] Status for_each_request_tool(const ModelRequest& request,
-                                           Encode&& encode) {
-  if (request.tools) {
-    for (const auto& tool : *request.tools) {
-      if (auto status = encode(tool); !status) {
-        return status;
-      }
-    }
-  }
-  if (request.response_tool) {
-    return encode(*request.response_tool);
-  }
-  return {};
-}
-
 // `"strict":true` on a tool that asks for it. The member is left out otherwise, since
 // not every compatible server knows it.
 using StrictFlag = std::optional<schemacpp::literal<true>>;
 
-[[nodiscard]] constexpr StrictFlag strict_flag(const ToolDefinition& tool) noexcept {
-  return tool.strict ? StrictFlag{std::in_place} : std::nullopt;
+[[nodiscard]] constexpr StrictFlag strict_flag(const bool strict) noexcept {
+  return strict ? StrictFlag{std::in_place} : std::nullopt;
 }
 
-// The registered tools, then a typed turn's response tool, as the dialect's wire
-// tools. `append` checks one tool and appends its wire form. A request without
-// tools yields nullopt rather than an empty list.
+// The request's tools as the dialect's wire tools. `append` checks one tool and
+// appends its wire form. A request without tools yields nullopt rather than an empty
+// list.
 template <typename Tool, typename Append>
 [[nodiscard]] Result<std::optional<std::vector<Tool>>>
 encode_tools(const ModelRequest& request, const Append& append) {
-  const auto registered = request.tools ? request.tools->size() : 0U;
-  if (registered == 0 && !request.response_tool) {
+  if (!request.tools || request.tools->empty()) {
     return std::nullopt;
   }
   std::vector<Tool> encoded{};
-  encoded.reserve(registered + 1U);
-  auto status =
-      for_each_request_tool(request, [&encoded, &append](const ToolDefinition& tool) {
-        return append(encoded, tool);
-      });
-  if (!status) {
-    return std::unexpected(std::move(status.error()));
+  encoded.reserve(request.tools->size());
+  for (const auto& tool : *request.tools) {
+    if (auto status = append(encoded, tool); !status) {
+      return std::unexpected(std::move(status.error()));
+    }
   }
   return encoded;
-}
-
-template <typename Choice>
-[[nodiscard]] constexpr std::optional<Choice>
-resolve_tool_choice(const bool has_tools, const ModelRequest& request,
-                    const std::string_view required_value,
-                    const std::string_view none_value) noexcept {
-  if (request.response_tool) {
-    return Choice{required_value};
-  }
-  if (has_tools && request.disable_tools) {
-    return Choice{none_value};
-  }
-  return std::nullopt;
 }
 
 [[nodiscard]] inline std::string

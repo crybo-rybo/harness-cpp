@@ -306,6 +306,7 @@ harnesscpp_add_catch_suite(
     "HARNESSCPP_ANTHROPIC_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/anthropic\""
     "HARNESSCPP_OPENAI_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/openai\""
   SOURCES
+    provider/answer_schema_tests.cpp
     provider/anthropic_edge_tests.cpp
     provider/openai_request_tests.cpp
     provider/openai_stream_tests.cpp
@@ -407,7 +408,7 @@ foreach(HARNESSCPP_BAD_SOURCE IN ITEMS borrowed foreign)
     "ToolRegistry::add takes ownership of pre-bound schemacpp tools: every argument must be a BoundTool, a std::vector of them or a ToolSet, bound with no context or with harnesscpp::ToolCallContext, and moved in with std::move"
   )
 endforeach()
-# Typed answers are tool inputs, so an answer type is held to ToolArguments.
+# A typed answer is always a JSON object, so an answer type is held to ToolArguments.
 harnesscpp_add_compile_fail_test(
   scalar-answer
   scalar_answer.cpp

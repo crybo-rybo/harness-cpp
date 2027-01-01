@@ -2,6 +2,7 @@
 #include "core/provider.hpp"
 #include "kernel/error.hpp"
 #include "kernel/json_text.hpp"
+#include "provider/answer_schema.hpp"
 #include "provider/shared.hpp"
 
 #include <algorithm>
@@ -58,11 +59,19 @@ struct[[= schemacpp::skip_null]] AnthropicTool {
   StrictFlag strict;
 };
 
-// `{"type":"any"}` requires the model to call one of the offered tools on a
-// typed turn; `{"type":"none"}` disables further calls once an untyped turn
-// spends its call budget.
+// `{"type":"none"}` disables further calls once a turn spends its call budget.
 struct AnthropicToolChoice {
-  std::string_view type;
+  schemacpp::literal<"none"> type{};
+};
+
+struct AnthropicOutputFormat {
+  schemacpp::literal<"json_schema"> type{};
+  const schemacpp::Json& schema;
+};
+
+// Constrains the text of a reply, not its tool calls.
+struct AnthropicOutputConfig {
+  AnthropicOutputFormat format;
 };
 
 struct[[= schemacpp::skip_null]] AnthropicBody {
@@ -72,6 +81,7 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
   std::vector<AnthropicMessage> messages;
   std::optional<std::vector<AnthropicTool>> tools;
   std::optional<AnthropicToolChoice> tool_choice;
+  std::optional<AnthropicOutputConfig> output_config;
   std::optional<double> temperature;
   std::optional<double> top_p;
   schemacpp::literal<true> stream{};
@@ -129,7 +139,7 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
             .name = tool.name,
             .description = tool.description,
             .input_schema = tool.input_schema,
-            .strict = strict_flag(tool),
+            .strict = strict_flag(tool.strict),
         });
       });
 }
@@ -145,9 +155,18 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
     return std::unexpected(std::move(status.error()));
   }
 
+  if (request.answer_format) {
+    if (auto status =
+            embedded_object_root(request.answer_format->wire_schema.text,
+                                 "Anthropic answer schema must be a JSON object");
+        !status) {
+      return std::unexpected(std::move(status.error()));
+    }
+  }
+
   return encode_tools<AnthropicTool>(request, append_tool)
       .and_then([&](std::optional<std::vector<AnthropicTool>> tools) {
-        const auto has_tools = tools.has_value() && !tools->empty();
+        const auto disable_tools = tools.has_value() && request.disable_tools;
         const auto& sampling = request.sampling;
         const AnthropicBody body{
             .model = request.model,
@@ -157,8 +176,13 @@ struct[[= schemacpp::skip_null]] AnthropicBody {
                           : std::optional<std::string_view>{request.system_prompt},
             .messages = std::move(messages),
             .tools = std::move(tools),
-            .tool_choice = resolve_tool_choice<AnthropicToolChoice>(has_tools, request,
-                                                                    "any", "none"),
+            .tool_choice =
+                disable_tools ? std::optional{AnthropicToolChoice{}} : std::nullopt,
+            .output_config =
+                request.answer_format
+                    ? std::optional{AnthropicOutputConfig{
+                          .format = {.schema = request.answer_format->wire_schema}}}
+                    : std::nullopt,
             .temperature = sampling.temperature,
             .top_p = sampling.top_p,
         };
@@ -399,7 +423,7 @@ void push_block(AnthropicContent content, const bool streaming_start,
   context.state.semantic_output_consumed = true;
 }
 
-// `stop_details` may accompany any stop reason; only a refusal's is read.
+// `stop_details` may accompany any stop reason; refusal and schema enforcement read it.
 void apply_refusal_details(AnthropicStopDetails& details, ModelRefusal& refusal) {
   refusal.message = std::move(details.explanation).value_or("");
   if (const auto category =
@@ -420,6 +444,13 @@ void apply_stop_reason(const std::optional<std::string>& reason,
     context.state.semantic_output_consumed = true;
     if (details) {
       apply_refusal_details(*details, refusal);
+    }
+  }
+  if (reason == "schema_enforcement_failed") {
+    context.state.response.schema_enforcement_failed = true;
+    if (details && details->explanation) {
+      context.state.response.schema_enforcement_message =
+          std::move(*details->explanation);
     }
   }
 }
@@ -543,16 +574,10 @@ void apply_stop_reason(const std::optional<std::string>& reason,
 }
 
 [[nodiscard]] Status handle(AnthropicMessageDelta& event, EventContext& context) {
-  // Claude could not write output that fits a strict schema. The response, whose last
-  // block may still be open, is to be discarded, so this precedes the lifecycle check.
+  // Claude could not write output that fits the answer format or a strict tool. It may
+  // stop inside a block, which is dropped with the rest of the response.
   if (event.delta.stop_reason == "schema_enforcement_failed") {
-    Error error = make_error(ErrorCategory::protocol,
-                             "Anthropic response did not match a strict schema");
-    error.provider_detail = "anthropic:schema_enforcement_failed";
-    if (event.delta.stop_details && event.delta.stop_details->explanation) {
-      error.provider_message = std::move(*event.delta.stop_details->explanation);
-    }
-    return std::unexpected(std::move(error));
+    context.decode.active_content_index.reset();
   }
   if (!context.decode.message_started || context.decode.active_content_index ||
       context.decode.finish_observed) {
@@ -587,6 +612,18 @@ void apply_stop_reason(const std::optional<std::string>& reason,
 
 class AnthropicAdapter final : public ProviderAdapter {
 public:
+  [[nodiscard]] Result<AnswerFormat> answer_format(const schemacpp::Json& schema,
+                                                   const bool strict) const override {
+    return (strict ? Result<schemacpp::Json>{schema} : claude_answer_schema(schema))
+        .transform([&schema](schemacpp::Json wire_schema) {
+          return AnswerFormat{
+              .schema = schema,
+              .wire_schema = std::move(wire_schema),
+              .beside_tools = true,
+          };
+        });
+  }
+
   [[nodiscard]] Result<TransportRequest>
   make_request(const Config& config, const ModelRequest& request) const override {
     return make_request_body(request).transform([&](std::string body) {
