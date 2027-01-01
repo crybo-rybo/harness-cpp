@@ -158,6 +158,7 @@ struct PumpFixture {
             .max_tool_calls = options.max_tool_calls,
             .callbacks = std::move(options.callbacks),
             .validate_answer = std::move(options.validate_answer),
+            .events = events,
         });
     pump.add_route(added);
     return added;

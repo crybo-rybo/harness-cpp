@@ -24,8 +24,9 @@ struct RegisteredTool final {
   ToolDefinition definition{};
   // Snapshots share registrations as const, and calling a
   // move_only_function is non-const. Handlers only ever run on the host thread,
-  // inside update().
+  // inside update(). Exactly one of `handler` or `deferred_handler` is engaged.
   mutable DispatchedToolHandler handler{};
+  mutable DispatchedDeferredHandler deferred_handler{};
 };
 
 // Registrations store one handler shape so dispatch has one call path. Dynamic

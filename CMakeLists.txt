@@ -299,9 +299,10 @@ if(HARNESSCPP_BUILD_EXAMPLES)
 
     # These need no model, so tests/CMakeLists.txt runs them under ctest.
     if(HARNESSCPP_BUILD_TESTING_SUPPORT)
+      add_executable(harnesscpp_deferred_tools_example examples/deferred_tools.cpp)
       add_executable(harnesscpp_scripted_testing_example examples/testing_scripted.cpp)
       add_executable(harnesscpp_typed_payloads_example examples/typed_payloads.cpp)
-      foreach(HARNESSCPP_EXAMPLE IN ITEMS scripted_testing typed_payloads)
+      foreach(HARNESSCPP_EXAMPLE IN ITEMS deferred_tools scripted_testing typed_payloads)
         target_link_libraries(
           harnesscpp_${HARNESSCPP_EXAMPLE}_example
           PRIVATE harness-cpp::testing harnesscpp_project_options

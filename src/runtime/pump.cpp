@@ -127,20 +127,38 @@ UpdateStats PumpState::update(const UpdateOptions options) {
 }
 
 void PumpState::shutdown() noexcept {
-  for (const auto& route : routes_ | std::views::values) {
+  events_->close_deferred();
+  auto dead_routes = std::exchange(routes_, {});
+  for (const auto& route : dead_routes | std::views::values) {
     // A completed turn's handle may outlive the next Harness's send().
     if (!route->terminal_) {
       route->conversation_->busy = false;
+      route->terminal_ = true;
     }
+    // Make every route inaccessible and finished without destroying callback or tool
+    // captures yet: a capture may own a thread that waits on reply.cancelled() /
+    // stop_token() during its destructor.
+    route->disconnected_ = true;
+    route->terminal_delivered_ = true;
   }
   for (const auto& event : pending_callbacks_) {
-    events_->release(event_turn_id(event.event), event.accounted_bytes);
+    events_->release(event_turn_id(event.event), event.accounted_bytes,
+                     event.deferred_value);
   }
   pending_callbacks_.clear();
   while (auto event = events_->try_pop()) {
     events_->release(*event);
   }
-  routes_.clear();
+  // All lifecycle state is torn down and no queued work remains; issue stop
+  // notifications to every route first, with no locks held.
+  for (const auto& route : dead_routes | std::views::values) {
+    route->stop_deferred();
+  }
+  // Now release callback captures, validators, and tool snapshots after all
+  // deferred replies have been signalled to stop.
+  for (const auto& route : dead_routes | std::views::values) {
+    route->retire();
+  }
 }
 
 bool PumpState::ingest_events(const std::chrono::steady_clock::time_point deadline) {
@@ -172,9 +190,10 @@ void PumpState::accept_event(WorkerEvent event) {
   // the queue's per-turn byte ledger unbalanced.
   const auto turn_id = event_turn_id(event);
   const auto accounted_bytes = event_payload_bytes(event);
+  const auto deferred_value = is_deferred_value_event(event);
   auto* const route = find_route(turn_id);
   if (!route || route->terminal_) {
-    events_->release(turn_id, accounted_bytes);
+    events_->release(turn_id, accounted_bytes, deferred_value);
     return;
   }
 
@@ -187,7 +206,7 @@ void PumpState::accept_event(WorkerEvent event) {
   // registration. Releasing it here returns its bytes to the per-turn ledger
   // immediately.
   if (!route->has_callback(event)) {
-    events_->release(turn_id, accounted_bytes);
+    events_->release(turn_id, accounted_bytes, deferred_value);
     return;
   }
   if (const auto* delta = std::get_if<TextDeltaEvent>(&event);
@@ -197,6 +216,7 @@ void PumpState::accept_event(WorkerEvent event) {
   pending_callbacks_.push_back(PendingCallback{
       .event = std::move(event),
       .accounted_bytes = accounted_bytes,
+      .deferred_value = deferred_value,
   });
   // Only a new entry counts: coalescing above merges into one the route was
   // already charged for.
@@ -233,6 +253,7 @@ void PumpState::apply_terminal(TurnRoute& route, WorkerEvent& event) {
       std::holds_alternative<CancelledEvent>(event)) {
     route.conversation_->busy = false;
     route.terminal_ = true;
+    route.stop_deferred();
   }
 }
 
@@ -269,7 +290,8 @@ bool PumpState::has_deliverable() const noexcept {
 
 // Returns a dropped entry's bytes to the queue ledger and its count to the route.
 void PumpState::release_entry(TurnRoute* const route, const PendingCallback& entry) {
-  events_->release(event_turn_id(entry.event), entry.accounted_bytes);
+  events_->release(event_turn_id(entry.event), entry.accounted_bytes,
+                   entry.deferred_value);
   if (route) {
     // Every retained entry was counted once when accepted.
     assert(route->pending_events_ != 0);

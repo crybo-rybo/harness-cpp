@@ -132,6 +132,28 @@ static_assert(
     std::same_as<
         harnesscpp::ToolHandler,
         std::move_only_function<harnesscpp::Result<schemacpp::Json>(schemacpp::Json)>>);
+static_assert(
+    std::same_as<harnesscpp::DeferredToolHandler,
+                 std::move_only_function<
+                     void(schemacpp::Json, harnesscpp::ToolReply<schemacpp::Json>)>>);
+static_assert(std::same_as<harnesscpp::ContextualDeferredToolHandler,
+                           std::move_only_function<
+                               void(const harnesscpp::ToolCallContext&, schemacpp::Json,
+                                    harnesscpp::ToolReply<schemacpp::Json>)>>);
+
+// ToolReply<T> is default-constructible and move-only for value, Json, and void types.
+static_assert(std::is_default_constructible_v<harnesscpp::ToolReply<int>>);
+static_assert(std::is_nothrow_move_constructible_v<harnesscpp::ToolReply<int>>);
+static_assert(std::is_nothrow_move_assignable_v<harnesscpp::ToolReply<int>>);
+static_assert(!std::is_copy_constructible_v<harnesscpp::ToolReply<int>>);
+static_assert(!std::is_copy_assignable_v<harnesscpp::ToolReply<int>>);
+static_assert(std::is_default_constructible_v<harnesscpp::ToolReply<void>>);
+static_assert(std::is_nothrow_move_constructible_v<harnesscpp::ToolReply<void>>);
+static_assert(!std::is_copy_constructible_v<harnesscpp::ToolReply<void>>);
+static_assert(std::is_default_constructible_v<harnesscpp::ToolReply<schemacpp::Json>>);
+static_assert(
+    std::is_nothrow_move_constructible_v<harnesscpp::ToolReply<schemacpp::Json>>);
+static_assert(!std::is_copy_constructible_v<harnesscpp::ToolReply<schemacpp::Json>>);
 
 // Callbacks are move-only and every member is optional, so a default-constructed
 // TurnCallbacks is a valid "observe nothing" turn.
@@ -154,6 +176,20 @@ static_assert(registry_accepts_dynamic<
                            -> harnesscpp::Result<schemacpp::Json> { return input; })>);
 static_assert(!registry_accepts_dynamic<decltype([] {})>);
 
+// The two add_deferred_dynamic() overloads are also separated by arity alone.
+template <typename Handler>
+concept registry_accepts_deferred_dynamic =
+    requires(harnesscpp::ToolRegistry& registry, Handler handler) {
+      registry.add_deferred_dynamic(harnesscpp::ToolDefinition{}, std::move(handler));
+    };
+static_assert(
+    registry_accepts_deferred_dynamic<
+        decltype([](schemacpp::Json, harnesscpp::ToolReply<schemacpp::Json>) {})>);
+static_assert(registry_accepts_deferred_dynamic<
+              decltype([](const harnesscpp::ToolCallContext&, schemacpp::Json,
+                          harnesscpp::ToolReply<schemacpp::Json>) {})>);
+static_assert(!registry_accepts_deferred_dynamic<decltype([] {})>);
+
 // A typed turn has no text to stream, so its callbacks offer no place for it.
 template <typename Callbacks>
 concept streams_text = requires(Callbacks callbacks) { callbacks.on_text_delta; };
@@ -175,6 +211,7 @@ struct Verdict {
 struct Toolbox {
   [[= schemacpp::tool{"Echo a flag"}]] bool echo(bool flag) const { return flag; }
 };
+
 } // namespace contract
 static_assert(requires(harnesscpp::Harness& harness,
                        harnesscpp::Conversation& conversation,
@@ -235,6 +272,31 @@ static_assert(requires(harnesscpp::Harness& harness,
                  std::vector<schemacpp::BoundTool<harnesscpp::ToolCallContext>>{},
                  schemacpp::ToolSet<>{})
   } -> std::same_as<harnesscpp::Status>;
+  {
+    registry.add_deferred<contract::Verdict>(
+        harnesscpp::ToolMetadata{},
+        [](contract::Verdict, harnesscpp::ToolReply<contract::Verdict>) {})
+  } -> std::same_as<harnesscpp::Status>;
+  {
+    registry.add_deferred<contract::Verdict, schemacpp::SchemaMode::strict>(
+        harnesscpp::ToolMetadata{},
+        [](const harnesscpp::ToolCallContext&, contract::Verdict,
+           harnesscpp::ToolReply<void>) {},
+        {.coerce_scalars = true})
+  } -> std::same_as<harnesscpp::Status>;
+});
+
+static_assert(requires(harnesscpp::ToolReply<contract::Verdict>& typed_reply,
+                       harnesscpp::ToolReply<schemacpp::Json>& json_reply,
+                       harnesscpp::ToolReply<void>& void_reply) {
+  { typed_reply.complete(contract::Verdict{.supported = true}) } -> std::same_as<bool>;
+  { typed_reply.fail("reason") } -> std::same_as<bool>;
+  { typed_reply.fail("reason", "host detail") } -> std::same_as<bool>;
+  { typed_reply.fail(harnesscpp::Error{}) } -> std::same_as<bool>;
+  { typed_reply.cancelled() } noexcept -> std::same_as<bool>;
+  { typed_reply.stop_token() } noexcept -> std::same_as<std::stop_token>;
+  { json_reply.complete(schemacpp::Json{.text = "{}"}) } -> std::same_as<bool>;
+  { void_reply.complete() } -> std::same_as<bool>;
 });
 
 // add() adopts any mix of pre-bound tools, vectors of them and ToolSets, for no
@@ -365,6 +427,15 @@ bool moved_from_turn_handle_is_inert() {
          moved.cancel();
 }
 
+bool default_tool_reply_is_inert() {
+  harnesscpp::ToolReply<int> typed;
+  harnesscpp::ToolReply<void> empty;
+  harnesscpp::ToolReply<schemacpp::Json> raw;
+  return !typed.cancelled() && !typed.stop_token().stop_possible() &&
+         !typed.complete(1) && !typed.fail("no") && !empty.complete() &&
+         !raw.complete(schemacpp::Json{.text = "{}"});
+}
+
 } // namespace
 
 int main() {
@@ -395,7 +466,7 @@ int main() {
   }
 
   return enumerators_have_names() && errors_describe_themselves_in_one_line() &&
-                 moved_from_turn_handle_is_inert()
+                 moved_from_turn_handle_is_inert() && default_tool_reply_is_inert()
              ? 0
              : 1;
 }

@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <harnesscpp/tool_registry.hpp>
+#include <map>
 #include <schemacpp/diagnostics.hpp>
 #include <string>
 #include <string_view>
@@ -161,3 +162,103 @@ static_assert(!adopted_second<schemacpp::BoundTool<int>>);
 static_assert(!adopted_second<std::vector<schemacpp::BoundTool<int>>>);
 static_assert(!adopted_second<schemacpp::ToolSet<int>>);
 static_assert(!adopted_second<Lamp>);
+
+// Deferred reflected handlers: valid signatures pass and invalid signatures produce
+// readable diagnostics naming what is wrong.
+struct StrictIncompatibleArgs {
+  std::map<std::string, std::int32_t> counts;
+};
+
+struct DeferredMutableHandler {
+  int calls{};
+  void operator()(Arguments, harnesscpp::ToolReply<int>) { ++calls; }
+};
+
+struct DeferredNonVoidHandler {
+  int operator()(Arguments, harnesscpp::ToolReply<int>) const { return 1; }
+};
+
+struct DeferredWrongOrderHandler {
+  void operator()(Arguments, const harnesscpp::ToolCallContext&,
+                  harnesscpp::ToolReply<int>) const {}
+};
+
+struct DeferredLrefReplyHandler {
+  void operator()(Arguments, harnesscpp::ToolReply<int>&) const {}
+};
+
+struct DeferredConstLrefReplyHandler {
+  void operator()(Arguments, const harnesscpp::ToolReply<int>&) const {}
+};
+
+struct DeferredMissingReplyHandler {
+  void operator()(Arguments) const {}
+};
+
+struct DeferredGenericHandler {
+  template <typename Reply> void operator()(Arguments, Reply) const {}
+};
+
+inline void deferred_free_fn(Arguments, harnesscpp::ToolReply<void>) {}
+inline void deferred_ctx_fn(const harnesscpp::ToolCallContext&, Arguments,
+                            harnesscpp::ToolReply<schemacpp::Json>&&) {}
+
+static_assert(harnesscpp::detail::deferred_handler_diagnostic<
+                  decltype(&deferred_free_fn), Arguments>()
+                  .empty());
+static_assert(harnesscpp::detail::deferred_handler_diagnostic<
+                  decltype(&deferred_ctx_fn), Arguments>()
+                  .empty());
+static_assert(harnesscpp::detail::deferred_handler_diagnostic<
+                  decltype([](Arguments, harnesscpp::ToolReply<int>) {}), Arguments>()
+                  .empty());
+static_assert(harnesscpp::detail::deferred_handler_diagnostic<
+                  decltype([](const harnesscpp::ToolCallContext&, const Arguments&,
+                              harnesscpp::ToolReply<std::string>) {}),
+                  Arguments>()
+                  .empty());
+
+static_assert(
+    has_text(harnesscpp::detail::deferred_handler_diagnostic<
+                 decltype([](UnsupportedArguments, harnesscpp::ToolReply<int>) {}),
+                 UnsupportedArguments>(),
+             "does not satisfy schemacpp::ToolArguments: "
+             "UnsupportedArguments::value: char is a character type"));
+
+static_assert(
+    has_text(harnesscpp::detail::deferred_handler_diagnostic<
+                 decltype([](StrictIncompatibleArgs, harnesscpp::ToolReply<int>) {}),
+                 StrictIncompatibleArgs, schemacpp::SchemaMode::strict>(),
+             "StrictIncompatibleArgs has no strict schema: "
+             "StrictIncompatibleArgs::counts"));
+
+static_assert(has_text(harnesscpp::detail::deferred_handler_diagnostic<
+                           DeferredMutableHandler, Arguments>(),
+                       "a handler is called as const, so its call operator must be "
+                       "const"));
+
+static_assert(has_text(harnesscpp::detail::deferred_handler_diagnostic<
+                           DeferredNonVoidHandler, Arguments>(),
+                       "a deferred tool handler must return void and resolve through"));
+
+static_assert(has_text(harnesscpp::detail::deferred_handler_diagnostic<
+                           DeferredWrongOrderHandler, Arguments>(),
+                       "a context parameter must come first"));
+
+static_assert(has_text(harnesscpp::detail::deferred_handler_diagnostic<
+                           DeferredLrefReplyHandler, Arguments>(),
+                       "harnesscpp::ToolReply<T> is move-only and must be taken by "
+                       "non-const value or rvalue reference"));
+
+static_assert(has_text(harnesscpp::detail::deferred_handler_diagnostic<
+                           DeferredConstLrefReplyHandler, Arguments>(),
+                       "harnesscpp::ToolReply<T> is move-only and must be taken by "
+                       "non-const value or rvalue reference"));
+
+static_assert(has_text(harnesscpp::detail::deferred_handler_diagnostic<
+                           DeferredMissingReplyHandler, Arguments>(),
+                       "last parameter must be harnesscpp::ToolReply<T>"));
+
+static_assert(has_text(harnesscpp::detail::deferred_handler_diagnostic<
+                           DeferredGenericHandler, Arguments>(),
+                       "expected a non-overloaded, non-generic callable"));

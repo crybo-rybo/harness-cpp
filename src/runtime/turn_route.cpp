@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <exception>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -61,13 +62,21 @@ TurnRoute::TurnRoute(const TurnId turn_id, std::weak_ptr<CommandQueue> commands,
                      std::shared_ptr<ConversationState> conversation,
                      TurnRouteOptions options)
     : turn_id_(turn_id), commands_(std::move(commands)),
-      conversation_(std::move(conversation)), tools_(std::move(options.tools)),
+      events_(std::move(options.events)), conversation_(std::move(conversation)),
+      tools_(std::move(options.tools)),
       max_tool_result_bytes_(options.max_tool_result_bytes),
       max_conversation_bytes_(options.max_conversation_bytes),
+      max_deferred_error_bytes_(options.max_deferred_error_bytes),
       max_tool_calls_(options.max_tool_calls), callbacks_(std::move(options.callbacks)),
       validate_answer_(std::move(options.validate_answer)) {}
 
 TurnId TurnRoute::id() const noexcept { return turn_id_; }
+
+void TurnRoute::stop_deferred() noexcept {
+  if (cancel_source_.stop_possible()) {
+    cancel_source_.request_stop();
+  }
+}
 
 bool TurnRoute::cancel() noexcept {
   if (terminal_ || cancelled_) {
@@ -75,6 +84,7 @@ bool TurnRoute::cancel() noexcept {
   }
   cancelled_ = true;
   post(CancelTurnCommand{.turn_id = turn_id_});
+  stop_deferred();
   return true;
 }
 
@@ -113,9 +123,11 @@ bool TurnRoute::finished() const noexcept {
 // flag, terminal and finished state - is left untouched, and retiring twice is
 // harmless because finished() stays true once the callbacks are gone.
 void TurnRoute::retire() noexcept {
+  stop_deferred();
   callbacks_ = TurnCallbacks{};
   validate_answer_ = AnswerValidator{};
   tools_.reset();
+  deferred_budget_.reset();
 }
 
 bool TurnRoute::has_callback(const WorkerEvent& event) const noexcept {
@@ -125,10 +137,11 @@ bool TurnRoute::has_callback(const WorkerEvent& event) const noexcept {
         if constexpr (std::is_same_v<Event, TextDeltaEvent>) {
           return static_cast<bool>(callbacks_.on_text_delta);
         } else if constexpr (std::is_same_v<Event, ToolCallEvent> ||
+                             std::is_same_v<Event, DeferredToolResultEvent> ||
                              std::is_same_v<Event, AnswerEvent>) {
-          // A tool call or an answer is acted on by the route itself rather than
-          // observed, so one it can no longer act on is dead rather than pending.
-          return !terminal_ && !tool_dispatch_failed_;
+          // A tool call, deferred result, or answer is acted on by the route itself
+          // rather than observed, so one it can no longer act on is dead.
+          return !terminal_ && !cancelled_ && !tool_dispatch_failed_;
         } else if constexpr (std::is_same_v<Event, CompletionEvent> ||
                              std::is_same_v<Event, ErrorEvent> ||
                              std::is_same_v<Event, CancelledEvent>) {
@@ -158,6 +171,8 @@ void TurnRoute::invoke(WorkerEvent& event) {
           callbacks_.on_text_delta(value.text);
         } else if constexpr (std::is_same_v<Event, ToolCallEvent>) {
           dispatch(value);
+        } else if constexpr (std::is_same_v<Event, DeferredToolResultEvent>) {
+          settle_deferred(value);
         } else if constexpr (std::is_same_v<Event, AnswerEvent>) {
           settle_answer(value);
         } else if constexpr (std::is_same_v<Event, CompletionEvent>) {
@@ -201,9 +216,9 @@ void TurnRoute::invoke(WorkerEvent& event) {
 // admission hook. An engaged value is the refusal the model is given in place of
 // a result. Every call that reaches the route counts against the limit,
 // including one naming a tool nobody registered: the model spent the turn's
-// budget by asking. An unknown tool is refused by dispatch_tool with its own text,
-// and unusable arguments by produce(). The hook is not consulted for either, because
-// no handler could run.
+// budget by asking. An unknown tool is refused by unknown_tool_result with its own
+// text, and unusable arguments in dispatch(). The hook is not consulted for either,
+// because no handler could run.
 std::optional<Result<ToolResultBlock>> TurnRoute::admit(const ToolCallEvent& event) {
   ++dispatched_count_;
   if (max_tool_calls_ && dispatched_count_ > *max_tool_calls_) {
@@ -224,32 +239,9 @@ std::optional<Result<ToolResultBlock>> TurnRoute::admit(const ToolCallEvent& eve
   return std::nullopt;
 }
 
-// What the model is told about one call, or nothing when the turn was cancelled
-// before the handler ran. A hook may cancel the turn and still admit the call.
-// Cancellation is honored before the handler runs, because a handler's side
-// effects on host state are the one thing the rollback cannot undo; the limit and
-// the hook have already spent their counts by then, and a suppressed call is not
-// a refusal.
-std::optional<Result<ToolResultBlock>>
-TurnRoute::produce(const ToolCallEvent& event, std::optional<Error>& handler_error) {
-  auto refusal = admit(event);
-  if (cancelled_) {
-    return std::nullopt;
-  }
-  if (refusal) {
-    return refusal;
-  }
-  if (event.argument_error && find_tool(*tools_, event.call.name) != nullptr) {
-    handler_error = event.argument_error;
-    return error_result(event.call, event.argument_error->model_message,
-                        max_tool_result_bytes_);
-  }
-  return dispatch_tool(*tools_, event.call, call_context(turn_id_, event),
-                       max_tool_result_bytes_, &handler_error);
-}
-
 // Takes the consumed event by mutable reference so that, once the result is
-// posted, the call's own strings move into the observation.
+// posted, the call's own strings move into the observation (or into a pending
+// deferred reply state without copying).
 void TurnRoute::dispatch(ToolCallEvent& event) {
   // has_callback() refuses tool events once the route retired its snapshot.
   assert(tools_ != nullptr);
@@ -258,27 +250,152 @@ void TurnRoute::dispatch(ToolCallEvent& event) {
   }
   remaining_exchange_bytes_ =
       std::min(remaining_exchange_bytes_, event.remaining_exchange_bytes);
-  std::optional<Error> handler_error{};
-  auto produced = produce(event, handler_error);
-  if (!produced) {
+  sync_deferred_budget();
+
+  auto refusal = admit(event);
+  if (cancelled_) {
     return;
   }
-  auto result = std::move(*produced);
+  if (refusal) {
+    finish_tool_call(event.call, event.round, event.index, std::move(*refusal),
+                     std::nullopt);
+    return;
+  }
+
+  const auto* const registration = find_tool(*tools_, event.call.name);
+  if (registration == nullptr) {
+    finish_tool_call(event.call, event.round, event.index,
+                     unknown_tool_result(*tools_, event.call, max_tool_result_bytes_),
+                     std::nullopt);
+    return;
+  }
+  if (event.argument_error) {
+    auto error = std::move(event.argument_error);
+    auto result =
+        error_result(event.call, error->model_message, max_tool_result_bytes_);
+    finish_tool_call(event.call, event.round, event.index, std::move(result),
+                     std::move(error));
+    return;
+  }
+
+  const auto context = call_context(turn_id_, event);
+  if (registration->deferred_handler) {
+    dispatch_deferred(registration->deferred_handler, event, context);
+    return;
+  }
+  std::optional<Error> handler_error{};
+  auto result = dispatch_tool_handler(registration->handler, event.call, context,
+                                      max_tool_result_bytes_, &handler_error);
+  finish_tool_call(event.call, event.round, event.index, std::move(result),
+                   std::move(handler_error));
+}
+
+void TurnRoute::dispatch_deferred(DispatchedDeferredHandler& handler,
+                                  ToolCallEvent& event,
+                                  const ToolCallContext& context) {
+  DeferredReplySession session{
+      .turn_id = turn_id_,
+      .round = event.round,
+      .index = event.index,
+      .max_tool_result_bytes = max_tool_result_bytes_,
+      .max_deferred_error_bytes = max_deferred_error_bytes_,
+      .remaining_exchange_bytes = remaining_exchange_bytes_,
+      .deferred_budget = &deferred_budget_,
+      .cancel_source = &cancel_source_,
+      .events = events_,
+  };
+  DeferredReplySource source{&session};
+
+  std::optional<Error> decode_error{};
+  std::optional<Error> caught_exception{};
+  bool caught_unknown = false;
+  try {
+    decode_error = handler(context, event.call.arguments, source);
+  } catch (const std::exception& thrown) {
+    caught_exception = handler_exception(thrown);
+  } catch (...) {
+    caught_unknown = true;
+  }
+
+  if (cancelled_) {
+    session.abort_if_created();
+    return;
+  }
+  if (decode_error) {
+    session.abort_if_created();
+    std::optional<Error> handler_error{};
+    auto result =
+        settle_deferred_outcome(event.call,
+                                DeferredOutcome{.kind = DeferredOutcomeKind::tool_error,
+                                                .error = std::move(*decode_error)},
+                                max_tool_result_bytes_, &handler_error);
+    finish_tool_call(event.call, event.round, event.index, std::move(result),
+                     std::move(handler_error));
+    return;
+  }
+  if (!session.state) {
+    // An exception escaped before a reply handle was constructed (for example from a
+    // reflected argument validator).
+    auto outcome =
+        caught_exception
+            ? DeferredOutcome{.kind = DeferredOutcomeKind::tool_error,
+                              .error = std::move(*caught_exception)}
+            : DeferredOutcome{.kind = DeferredOutcomeKind::unknown_exception};
+    std::optional<Error> handler_error{};
+    auto result = settle_deferred_outcome(event.call, std::move(outcome),
+                                          max_tool_result_bytes_, &handler_error);
+    finish_tool_call(event.call, event.round, event.index, std::move(result),
+                     std::move(handler_error));
+    return;
+  }
+
+  auto inline_outcome = session.state->finish_handler(
+      event.call, std::move(caught_exception), caught_unknown);
+  if (!inline_outcome) {
+    return;
+  }
+  std::optional<Error> handler_error{};
+  auto result = settle_deferred_outcome(event.call, std::move(*inline_outcome),
+                                        max_tool_result_bytes_, &handler_error);
+  finish_tool_call(event.call, event.round, event.index, std::move(result),
+                   std::move(handler_error));
+}
+
+void TurnRoute::settle_deferred(DeferredToolResultEvent& event) {
+  if (cancelled_ || tool_dispatch_failed_) {
+    return;
+  }
+  std::optional<Error> handler_error{};
+  auto result = settle_deferred_outcome(event.call, std::move(event.outcome),
+                                        max_tool_result_bytes_, &handler_error);
+  finish_tool_call(event.call, event.round, event.index, std::move(result),
+                   std::move(handler_error));
+}
+
+void TurnRoute::finish_tool_call(ToolCallBlock& call, const std::uint32_t round,
+                                 const std::uint32_t index,
+                                 Result<ToolResultBlock> result,
+                                 std::optional<Error> handler_error) {
   charge_result(result);
   if (cancelled_) {
     return;
   }
-  auto observed = observation(event, result, std::move(handler_error));
+  const bool failed = !result;
+  auto observed = observation(round, index, result, std::move(handler_error));
   post(ToolResultCommand{
       .turn_id = turn_id_,
       .result = std::move(result),
   });
+  if (failed) {
+    stop_deferred();
+    return;
+  }
   if (observed) {
     // Runs after the result is posted: call_context() and ToolRequest borrow
-    // event.call's strings only inside produce(), so they are free to move.
-    observed->id = std::move(event.call.id);
-    observed->name = std::move(event.call.name);
-    observed->arguments = std::move(event.call.arguments);
+    // call's strings only before settlement, so they are free to move.
+    observed->id = std::move(call.id);
+    observed->name = std::move(call.name);
+    observed->arguments = std::move(call.arguments);
     callbacks_.on_tool_call(*observed);
   }
 }
@@ -328,10 +445,17 @@ void TurnRoute::charge_result(Result<ToolResultBlock>& result) {
       });
     } else {
       remaining_exchange_bytes_ -= result_bytes;
+      sync_deferred_budget();
     }
   }
   if (!result) {
     tool_dispatch_failed_ = true;
+  }
+}
+
+void TurnRoute::sync_deferred_budget() const noexcept {
+  if (deferred_budget_) {
+    deferred_budget_->store(remaining_exchange_bytes_, std::memory_order_relaxed);
   }
 }
 
@@ -347,7 +471,7 @@ void TurnRoute::post(WorkerCommand command) {
 // hook that disconnected inside this dispatch is checked explicitly, because
 // the scope guard defers clearing on_tool_call until the frame returns.
 std::optional<ToolCall>
-TurnRoute::observation(const ToolCallEvent& event,
+TurnRoute::observation(const std::uint32_t round, const std::uint32_t index,
                        const Result<ToolResultBlock>& result,
                        std::optional<Error> handler_error) const {
   if (!result.has_value() || !callbacks_.on_tool_call || disconnected_) {
@@ -358,8 +482,8 @@ TurnRoute::observation(const ToolCallEvent& event,
       .result = result->result,
       .is_error = result->is_error,
       .error = std::move(handler_error),
-      .round = event.round,
-      .index = event.index,
+      .round = round,
+      .index = index,
   };
 }
 
