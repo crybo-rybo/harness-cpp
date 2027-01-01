@@ -144,9 +144,6 @@ public:
   [[nodiscard]] bool updating() const noexcept;
 
   [[nodiscard]] UpdateStats update(UpdateOptions options);
-  // Signals stop on all pending deferred tool replies and rejects further deferred
-  // pushes before the worker joins during Harness teardown.
-  void cancel_deferred() noexcept;
   void shutdown() noexcept;
 
 private:

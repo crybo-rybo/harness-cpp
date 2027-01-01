@@ -69,6 +69,20 @@ struct BadDefaultArgs {
   [[= schemacpp::range{.min = 1}]] std::int32_t count{0};
 };
 
+struct ThrowingResult {
+  std::int32_t mode{};
+
+  [[= schemacpp::validator]] schemacpp::Status check_mode() const {
+    if (mode == 1) {
+      throw std::runtime_error{"secret validator boom"};
+    }
+    if (mode == 2) {
+      throw 99;
+    }
+    return {};
+  }
+};
+
 struct Answer {
   std::string summary{};
 };
@@ -1279,6 +1293,238 @@ TEST_CASE("multiple deferred completions before update() obey per-turn queued by
     REQUIRE_FALSE(outcome);
     CHECK(outcome.error().category == harnesscpp::ErrorCategory::resource_limit);
     CHECK(observed.size() < 3);
+  }
+}
+
+TEST_CASE("throwing result validator in ToolReply<T>::complete is contained inline "
+          "and off-thread") {
+  const auto batch = anthropic_tool_stream({
+      {.id = "inline-std", .name = "inline_throw", .arguments = R"({"step":1})"},
+      {.id = "inline-nonstd", .name = "inline_throw", .arguments = R"({"step":2})"},
+      {.id = "thread-std", .name = "thread_throw", .arguments = R"({"step":1})"},
+      {.id = "thread-nonstd", .name = "thread_throw", .arguments = R"({"step":2})"},
+  });
+  auto fixture = make_harness_fixture(
+      test_config(),
+      {scripted_response(batch), scripted_response(anthropic_text_stream("ok"))});
+
+  struct ModeArgs {
+    std::int32_t step{};
+  };
+
+  std::vector<std::jthread> workers;
+  std::atomic<std::size_t> off_thread_resolved{0};
+  std::atomic<std::size_t> off_thread_second_call_failed{0};
+
+  REQUIRE(fixture.harness.tools().add_deferred<ModeArgs>(
+      {.name = "inline_throw", .description = "Completes inline with throwing result"},
+      [](ModeArgs args, harnesscpp::ToolReply<ThrowingResult> reply) {
+        CHECK(reply.complete(ThrowingResult{.mode = args.step}));
+        // At-most-once: a second resolve after the contained exception returns false.
+        CHECK_FALSE(reply.complete(ThrowingResult{.mode = 0}));
+      }));
+  REQUIRE(fixture.harness.tools().add_deferred<ModeArgs>(
+      {.name = "thread_throw",
+       .description = "Completes off-thread with throwing result"},
+      [&](ModeArgs args, harnesscpp::ToolReply<ThrowingResult> reply) {
+        workers.emplace_back([&, mode = args.step, reply = std::move(reply)]() mutable {
+          if (reply.complete(ThrowingResult{.mode = mode})) {
+            off_thread_resolved.fetch_add(1, std::memory_order_relaxed);
+          }
+          if (!reply.complete(ThrowingResult{.mode = 0})) {
+            off_thread_second_call_failed.fetch_add(1, std::memory_order_relaxed);
+          }
+        });
+      }));
+
+  std::vector<harnesscpp::ToolCall> observed;
+  std::optional<harnesscpp::Completion> completion;
+  REQUIRE(fixture.harness.send(
+      fixture.conversation, "Validate throwing result types",
+      {
+          .on_tool_call =
+              [&observed](const harnesscpp::ToolCall& call) {
+                observed.push_back(call);
+              },
+          .on_finished =
+              [&completion](harnesscpp::Result<harnesscpp::Completion> result) {
+                REQUIRE(result);
+                completion = std::move(*result);
+              },
+      }));
+
+  REQUIRE(pump_until(fixture.harness, [&] { return completion.has_value(); }));
+  workers.clear();
+  CHECK(completion->text == "ok");
+  CHECK(off_thread_resolved.load() == 2);
+  CHECK(off_thread_second_call_failed.load() == 2);
+  REQUIRE(observed.size() == 4);
+
+  const auto find_call = [&](const std::string_view id) -> const harnesscpp::ToolCall& {
+    const auto found = std::ranges::find(observed, id, &harnesscpp::ToolCall::id);
+    REQUIRE(found != observed.end());
+    return *found;
+  };
+
+  for (const auto id : {"inline-std", "thread-std"}) {
+    const auto& call = find_call(id);
+    CHECK(call.is_error);
+    CHECK(call.result.text == R"({"error":"tool handler returned an error"})");
+    REQUIRE(call.error);
+    CHECK(call.error->category == harnesscpp::ErrorCategory::tool);
+    CHECK(call.error->tool_stage == schemacpp::ErrorStage::exception);
+    CHECK(call.error->message == "uncaught exception: secret validator boom");
+    CHECK(call.error->model_message.empty());
+  }
+  for (const auto id : {"inline-nonstd", "thread-nonstd"}) {
+    const auto& call = find_call(id);
+    CHECK(call.is_error);
+    CHECK(call.result.text == R"({"error":"tool handler returned an error"})");
+    CHECK_FALSE(call.error.has_value());
+  }
+
+  const auto requests = fixture.server.requests();
+  REQUIRE(requests.size() == 2);
+  CHECK_FALSE(requests[1].body.contains("secret validator boom"));
+}
+
+TEST_CASE("stop_callback during Harness shutdown observes torn-down state and cannot "
+          "dispatch pending work") {
+  const auto setup = [&](auto& server, auto& conversation, auto& held,
+                         std::size_t& buffered_tool_runs, std::size_t& callback_runs) {
+    server.enqueue(scripted_response(anthropic_tool_stream({
+        {.id = "call-1", .name = "pending_tool", .arguments = R"({"destination":"a"})"},
+        {.id = "call-2",
+         .name = "buffered_tool",
+         .arguments = R"({"destination":"b"})"},
+    })));
+    auto config = test_config();
+    config.base_url = server.url();
+    auto harness = unwrap(harnesscpp::Harness::create(config));
+    REQUIRE(harness.tools().add_deferred<TravelArgs>(
+        {.name = "pending_tool", .description = "Stays pending"},
+        [&held](TravelArgs, harnesscpp::ToolReply<TravelResult> reply) {
+          held.emplace(std::move(reply));
+        }));
+    REQUIRE(harness.tools().add<TravelArgs>(
+        {.name = "buffered_tool", .description = "Must never run during teardown"},
+        [&buffered_tool_runs](TravelArgs) {
+          ++buffered_tool_runs;
+          return TravelResult{.arrived = true, .place = "never"};
+        }));
+    auto turn = unwrap(harness.send(
+        conversation, "Shut down with pending work",
+        {
+            .on_tool_call =
+                [&callback_runs](const harnesscpp::ToolCall&) { ++callback_runs; },
+            .on_finished =
+                [&callback_runs](harnesscpp::Result<harnesscpp::Completion>) {
+                  ++callback_runs;
+                },
+        }));
+    // Deliver only call-1 so call-2 remains buffered in pending_callbacks_.
+    REQUIRE(pump_one_until(harness, [&] { return held.has_value(); }));
+    CHECK(buffered_tool_runs == 0);
+    CHECK(conversation.busy());
+    return std::pair{std::move(harness), std::move(turn)};
+  };
+
+  SECTION("destruction clears Turn and Conversation state before stop_callback runs") {
+    auto server = start_server();
+    auto conversation = harnesscpp::Conversation::create();
+    std::optional<harnesscpp::ToolReply<TravelResult>> held;
+    std::size_t buffered_tool_runs = 0;
+    std::size_t callback_runs = 0;
+    auto [created, turn] =
+        setup(server, conversation, held, buffered_tool_runs, callback_runs);
+    auto harness = std::optional<harnesscpp::Harness>{std::move(created)};
+
+    bool stop_fired = false;
+    bool saw_reply_cancelled = false;
+    bool late_complete_accepted = true;
+    bool saw_turn_finished = false;
+    bool saw_turn_cancel = true;
+    bool saw_turn_disconnect = true;
+    bool saw_conversation_busy = true;
+
+    {
+      const std::stop_callback on_stop{
+          held->stop_token(), [&] {
+            stop_fired = true;
+            saw_reply_cancelled = held->cancelled();
+            late_complete_accepted =
+                held->complete(TravelResult{.arrived = true, .place = "late"});
+            saw_turn_finished = turn.finished();
+            saw_turn_cancel = turn.cancel();
+            saw_turn_disconnect = turn.disconnect();
+            saw_conversation_busy = conversation.busy();
+          }};
+      harness.reset();
+    }
+
+    CHECK(stop_fired);
+    CHECK(saw_reply_cancelled);
+    CHECK_FALSE(late_complete_accepted);
+    CHECK(saw_turn_finished);
+    CHECK_FALSE(saw_turn_cancel);
+    CHECK_FALSE(saw_turn_disconnect);
+    CHECK_FALSE(saw_conversation_busy);
+    CHECK(buffered_tool_runs == 0);
+    CHECK(callback_runs == 0);
+    CHECK_FALSE(conversation.busy());
+    CHECK(conversation.empty());
+  }
+
+  SECTION("move-assigning over an active Harness makes it inactive before "
+          "stop_callback runs") {
+    auto server = start_server();
+    auto conversation = harnesscpp::Conversation::create();
+    std::optional<harnesscpp::ToolReply<TravelResult>> held;
+    std::size_t buffered_tool_runs = 0;
+    std::size_t callback_runs = 0;
+    auto [harness, turn] =
+        setup(server, conversation, held, buffered_tool_runs, callback_runs);
+
+    // Create a moved-from (inactive) Harness to overwrite `harness` legally.
+    auto temp = unwrap(harnesscpp::Harness::create(test_config()));
+    auto sink = std::move(temp);
+    (void)sink;
+
+    bool stop_fired = false;
+    std::size_t teardown_update_delivered = 99;
+    std::size_t teardown_update_remaining = 99;
+    bool saw_harness_cancel = true;
+    bool saw_harness_disconnect = true;
+    std::optional<harnesscpp::ErrorCategory> send_during_teardown_error;
+
+    {
+      const std::stop_callback on_stop{
+          held->stop_token(), [&] {
+            stop_fired = true;
+            const auto stats = harness.update();
+            teardown_update_delivered = stats.callbacks_delivered;
+            teardown_update_remaining = stats.events_remaining;
+            saw_harness_cancel = harness.cancel(turn.id());
+            saw_harness_disconnect = harness.disconnect(turn.id());
+            if (const auto sent = harness.send(conversation, "during teardown");
+                !sent) {
+              send_during_teardown_error = sent.error().category;
+            }
+          }};
+      // NOLINTNEXTLINE(bugprone-use-after-move)
+      harness = std::move(temp);
+    }
+
+    CHECK(stop_fired);
+    CHECK(teardown_update_delivered == 0);
+    CHECK(teardown_update_remaining == 0);
+    CHECK_FALSE(saw_harness_cancel);
+    CHECK_FALSE(saw_harness_disconnect);
+    CHECK(send_during_teardown_error == harnesscpp::ErrorCategory::invalid_state);
+    CHECK(buffered_tool_runs == 0);
+    CHECK(callback_runs == 0);
+    CHECK_FALSE(conversation.busy());
+    CHECK(conversation.empty());
   }
 }
 

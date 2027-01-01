@@ -126,20 +126,21 @@ UpdateStats PumpState::update(const UpdateOptions options) {
   };
 }
 
-void PumpState::cancel_deferred() noexcept {
-  events_->close_deferred();
-  for (const auto& route : routes_ | std::views::values) {
-    route->stop_deferred();
-  }
-}
-
 void PumpState::shutdown() noexcept {
-  cancel_deferred();
-  for (const auto& route : routes_ | std::views::values) {
+  events_->close_deferred();
+  auto dead_routes = std::exchange(routes_, {});
+  for (const auto& route : dead_routes | std::views::values) {
     // A completed turn's handle may outlive the next Harness's send().
     if (!route->terminal_) {
       route->conversation_->busy = false;
+      route->terminal_ = true;
     }
+    // Drop host closures and tool snapshots before notifying stop callbacks so no
+    // pending callback or tool work remains reachable during teardown.
+    route->callbacks_ = TurnCallbacks{};
+    route->validate_answer_ = AnswerValidator{};
+    route->tools_.reset();
+    route->deferred_budget_.reset();
   }
   for (const auto& event : pending_callbacks_) {
     events_->release(event_turn_id(event.event), event.accounted_bytes,
@@ -149,7 +150,11 @@ void PumpState::shutdown() noexcept {
   while (auto event = events_->try_pop()) {
     events_->release(*event);
   }
-  routes_.clear();
+  // All lifecycle state is now torn down and consistent; notify pending deferred
+  // stop callbacks last, with no locks held.
+  for (const auto& route : dead_routes | std::views::values) {
+    route->stop_deferred();
+  }
 }
 
 bool PumpState::ingest_events(const std::chrono::steady_clock::time_point deadline) {

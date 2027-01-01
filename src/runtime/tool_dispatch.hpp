@@ -56,6 +56,7 @@ public:
 
   bool resolve_json(schemacpp::Json value);
   bool resolve_error(Error error);
+  bool resolve_unknown_exception();
   void drop() noexcept;
 
   // Transitions from in-handler execution to either an immediate inline outcome or

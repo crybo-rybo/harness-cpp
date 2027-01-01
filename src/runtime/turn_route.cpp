@@ -137,11 +137,10 @@ bool TurnRoute::has_callback(const WorkerEvent& event) const noexcept {
         if constexpr (std::is_same_v<Event, TextDeltaEvent>) {
           return static_cast<bool>(callbacks_.on_text_delta);
         } else if constexpr (std::is_same_v<Event, ToolCallEvent> ||
+                             std::is_same_v<Event, DeferredToolResultEvent> ||
                              std::is_same_v<Event, AnswerEvent>) {
-          // A tool call or an answer is acted on by the route itself rather than
-          // observed, so one it can no longer act on is dead rather than pending.
-          return !terminal_ && !tool_dispatch_failed_;
-        } else if constexpr (std::is_same_v<Event, DeferredToolResultEvent>) {
+          // A tool call, deferred result, or answer is acted on by the route itself
+          // rather than observed, so one it can no longer act on is dead.
           return !terminal_ && !cancelled_ && !tool_dispatch_failed_;
         } else if constexpr (std::is_same_v<Event, CompletionEvent> ||
                              std::is_same_v<Event, ErrorEvent> ||
@@ -381,11 +380,16 @@ void TurnRoute::finish_tool_call(ToolCallBlock& call, const std::uint32_t round,
   if (cancelled_) {
     return;
   }
+  const bool failed = !result;
   auto observed = observation(round, index, result, std::move(handler_error));
   post(ToolResultCommand{
       .turn_id = turn_id_,
       .result = std::move(result),
   });
+  if (failed) {
+    stop_deferred();
+    return;
+  }
   if (observed) {
     // Runs after the result is posted: call_context() and ToolRequest borrow
     // call's strings only before settlement, so they are free to move.
@@ -446,7 +450,6 @@ void TurnRoute::charge_result(Result<ToolResultBlock>& result) {
   }
   if (!result) {
     tool_dispatch_failed_ = true;
-    stop_deferred();
   }
 }
 

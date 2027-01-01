@@ -2,6 +2,7 @@
 
 #include <concepts>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/turn_id.hpp>
@@ -43,6 +44,8 @@ public:
   [[nodiscard]] std::stop_token stop_token() const noexcept;
   bool complete_json(schemacpp::Json value);
   bool fail(Error error);
+  bool fail_exception(const std::exception& thrown);
+  bool fail_unknown_exception();
 
 private:
   void drop() noexcept;
@@ -210,7 +213,11 @@ public:
   ///
   /// Safe to call from any thread; at most one resolution wins. A constraint or
   /// encoding failure is reported as a host-side tool error with the fixed model
-  /// message, matching ToolRegistry::add().
+  /// message, matching ToolRegistry::add(). Any exception thrown by a user-defined
+  /// validator or adapter during encoding is contained the same way: a std::exception
+  /// becomes ErrorStage::exception in ToolCall::error (and the fixed model error),
+  /// while a non-std::exception reports the fixed model error with an empty
+  /// ToolCall::error.
   /// @param value Typed result value to encode.
   /// @return true if this call resolved the pending tool call; false if already
   /// resolved, inert, cancelled, or after teardown.
@@ -220,11 +227,17 @@ public:
     if (!handle_.active()) {
       return false;
     }
-    auto encoded = schemacpp::encode_tool_result(value);
-    if (!encoded) {
-      return handle_.fail(tool_error(std::move(encoded.error())));
+    try {
+      auto encoded = schemacpp::encode_tool_result(value);
+      if (!encoded) {
+        return handle_.fail(tool_error(std::move(encoded.error())));
+      }
+      return handle_.complete_json(std::move(*encoded));
+    } catch (const std::exception& thrown) {
+      return handle_.fail_exception(thrown);
+    } catch (...) {
+      return handle_.fail_unknown_exception();
     }
-    return handle_.complete_json(std::move(*encoded));
   }
 
   /// Resolves the tool call with a tool error whose `model_message` reaches the model.
@@ -260,8 +273,12 @@ public:
   ///
   /// Callers running off-thread or I/O work (such as an MCP client) may register a
   /// `std::stop_callback` on this token to abort in-flight work without polling.
-  /// Stop callbacks run without harness-cpp holding any internal lock. Safe to call
-  /// from any thread.
+  /// Stop callbacks run synchronously on the host thread with no harness-cpp locks
+  /// held and after lifecycle state has been updated: during ~Harness(), pending
+  /// callbacks and queued tool calls are already discarded, Conversation::busy() is
+  /// false, Turn::finished() is true, and the Harness is inactive, so calls into
+  /// Harness or Turn will not dispatch pending work or callbacks. Safe to call from
+  /// any thread.
   /// @return A stop token tied to this call's turn lifetime, or an empty token for an
   /// inert reply.
   [[nodiscard]] std::stop_token stop_token() const noexcept {

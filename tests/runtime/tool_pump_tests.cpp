@@ -646,23 +646,40 @@ TEST_CASE("deferred stop_token fires on cancel and shutdown") {
     PumpFixture fixture;
     harnesscpp::ToolRegistry registry;
     std::optional<harnesscpp::ToolReply<schemacpp::Json>> held;
+    std::size_t buffered_runs = 0;
     REQUIRE(registry.add_deferred_dynamic(
         tool_definition("slow"),
         [&held](schemacpp::Json, harnesscpp::ToolReply<schemacpp::Json> reply) {
           held.emplace(std::move(reply));
         }));
+    REQUIRE(registry.add_dynamic(
+        tool_definition("buffered"),
+        [&buffered_runs](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+          ++buffered_runs;
+          return schemacpp::Json{.text = "{}"};
+        }));
     const auto route = fixture.add(
         323,
         {.tools = harnesscpp::detail::ToolRegistryAccess::snapshot(registry).entries});
-    CHECK(
-        fixture.push_and_update(tool_event(route->id(), "slow")).callbacks_delivered ==
-        1);
+    REQUIRE(fixture.push(tool_event(route->id(), "slow", "call-1")));
+    REQUIRE(fixture.push(tool_event(route->id(), "buffered", "call-2")));
+    CHECK(fixture.update({.max_callbacks = 1}).callbacks_delivered == 1);
     REQUIRE(held);
 
     bool stop_fired = false;
-    const std::stop_callback on_stop{held->stop_token(), [&] { stop_fired = true; }};
+    bool saw_finished = false;
+    bool saw_busy = true;
+    const std::stop_callback on_stop{held->stop_token(), [&] {
+                                       stop_fired = true;
+                                       saw_finished = route->finished();
+                                       saw_busy = fixture.conversation->busy;
+                                       CHECK(fixture.update().callbacks_delivered == 0);
+                                     }};
     fixture.pump.shutdown();
     CHECK(stop_fired);
+    CHECK(saw_finished);
+    CHECK_FALSE(saw_busy);
+    CHECK(buffered_runs == 0);
     CHECK(held->cancelled());
     CHECK_FALSE(held->complete(schemacpp::Json{.text = "{}"}));
   }

@@ -126,7 +126,7 @@ public:
   }
 
   ~Impl() {
-    pump_.cancel_deferred();
+    events_->close_deferred();
     worker_.request_stop();
     if (worker_.joinable()) {
       worker_.join();
@@ -239,9 +239,22 @@ public:
 
 Harness::Harness(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
-Harness::~Harness() = default;
+Harness::~Harness() {
+  // Detach impl_ before ~Impl() notifies any pending deferred stop callbacks, so a
+  // callback that touches this Harness sees an inactive handle and cannot dispatch
+  // pending work or callbacks during destruction.
+  auto previous = std::move(impl_);
+}
+
 Harness::Harness(Harness&&) noexcept = default;
-Harness& Harness::operator=(Harness&&) noexcept = default;
+
+Harness& Harness::operator=(Harness&& other) noexcept {
+  if (this != &other) {
+    auto previous = std::move(impl_);
+    impl_ = std::move(other.impl_);
+  }
+  return *this;
+}
 
 Result<Harness> Harness::create(Config config, ToolRegistry tools) {
   if (auto status = detail::validate_config(config); !status) {

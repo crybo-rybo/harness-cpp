@@ -114,6 +114,11 @@ bool DeferredReplyState::resolve_error(Error error) {
   });
 }
 
+bool DeferredReplyState::resolve_unknown_exception() {
+  return resolve_outcome(
+      DeferredOutcome{.kind = DeferredOutcomeKind::unknown_exception});
+}
+
 bool DeferredReplyState::resolve_outcome(DeferredOutcome outcome) {
   if (cancel_token_.stop_requested()) {
     return false;
@@ -270,6 +275,14 @@ bool DeferredReplyHandle::complete_json(schemacpp::Json value) {
 
 bool DeferredReplyHandle::fail(Error error) {
   return state_ != nullptr && state_->resolve_error(std::move(error));
+}
+
+bool DeferredReplyHandle::fail_exception(const std::exception& thrown) {
+  return state_ != nullptr && state_->resolve_error(handler_exception(thrown));
+}
+
+bool DeferredReplyHandle::fail_unknown_exception() {
+  return state_ != nullptr && state_->resolve_unknown_exception();
 }
 
 void DeferredReplyHandle::drop() noexcept {
