@@ -14,7 +14,7 @@ inline constexpr std::size_t maximum_provider_message_bytes = 1024;
 
 // The worker keeps this many bytes of every turn's queued-event budget for the
 // terminal event, so a turn's outcome always fits in the queue. It holds a full
-// provider message, detail, and request identifier beside harnesscpp's own message.
+// provider message, detail, and request identifier beside harness-cpp's own message.
 inline constexpr std::size_t terminal_event_reserve = 2048;
 
 // The smallest max_queued_event_bytes_per_turn that validation accepts. It

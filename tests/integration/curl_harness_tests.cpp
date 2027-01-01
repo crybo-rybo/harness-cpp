@@ -74,8 +74,8 @@ TEST_CASE("public Harness completes an Anthropic SSE turn through Curl") {
   config.extra_headers.push_back({.name = "X-Harnesscpp-Test", .value = "captured"});
   auto fixture = make_harness_fixture(
       config, {scripted_response(successful_stream, "req-curl-public")});
-  auto conversation = unwrap(
-      harnesscpp::Conversation::create({.system_prompt = "Use the public Curl path."}));
+  auto conversation =
+      harnesscpp::Conversation::create({.system_prompt = "Use the public Curl path."});
 
   const auto completion =
       fixture.harness.send_and_wait(conversation, "Question from app");
@@ -113,8 +113,8 @@ TEST_CASE("public Harness completes an OpenAI-compatible SSE turn through Curl")
           .headers = {{.name = "x-request-id", .value = "req-openai-curl"}},
           .body_chunks = {openai_successful_stream},
       }});
-  auto conversation = unwrap(
-      harnesscpp::Conversation::create({.system_prompt = "Use the compatible API."}));
+  auto conversation =
+      harnesscpp::Conversation::create({.system_prompt = "Use the compatible API."});
 
   const auto completion =
       fixture.harness.send_and_wait(conversation, "Question from compatible app");
@@ -248,7 +248,7 @@ TEST_CASE(
   config.base_url = server.url();
   std::optional<harnesscpp::Harness> harness{
       unwrap(harnesscpp::Harness::create(config))};
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   bool callback_fired = false;
   auto turn = harness->send(
       conversation, "Destroy this Harness",

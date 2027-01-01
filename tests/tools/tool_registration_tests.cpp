@@ -354,23 +354,25 @@ void check_call(harnesscpp::ToolRegistry& registry, const std::string_view name,
   return schemacpp::Json{.text = "{}"};
 }
 
+[[nodiscard]] schemacpp::Result<schemacpp::Json>
+call_id_tool(const harnesscpp::ToolCallContext& context, const schemacpp::JsonView&) {
+  return schemacpp::encode(context.call_id);
+}
+
 template <typename Context = void>
 [[nodiscard]] schemacpp::BoundTool<Context>
 make_bound_tool(std::string name, std::string schema = R"({"type":"object"})") {
+  auto tool = schemacpp::BoundTool<Context>{
+      .name = std::move(name),
+      .description = "Test tool",
+      .input_schema = schemacpp::Json{.text = std::move(schema)},
+  };
   if constexpr (std::is_void_v<Context>) {
-    return {
-        .name = std::move(name),
-        .description = "Test tool",
-        .input_schema = schemacpp::Json{.text = std::move(schema)},
-        .invoke = noop_tool,
-    };
+    tool.invoke = noop_tool;
   } else {
-    return {
-        .name = std::move(name),
-        .description = "Test tool",
-        .input_schema = schemacpp::Json{.text = std::move(schema)},
-    };
+    tool.invoke = call_id_tool;
   }
+  return tool;
 }
 
 constexpr std::string_view empty_object_schema =
@@ -770,18 +772,15 @@ TEST_CASE("schemacpp::supplier fills parameters from ToolCallContext and forward
   CHECK(refused.error().message == "refused call in round 2");
 }
 
-TEST_CASE("ToolRegistry::add accepts pre-bound schemacpp tools and batches") {
+TEST_CASE("a pre-bound tool compacts its schema and keeps its handler's errors") {
   harnesscpp::ToolRegistry registry;
-
-  // Context-free batch from schemacpp::bind<Entity>().
-  REQUIRE(registry.add(schemacpp::bind<^^registration::garden>()));
-  CHECK(registry.size() == 1);
-  check_call(registry, "water", R"({"bed":2,"liters":3})", "23");
-
-  // Single context-free BoundTool built around a const JsonView& ToolFunction,
-  // with a non-canonical schema that registration canonicalizes.
-  auto inspect = make_bound_tool(
-      "inspect", R"({"type":"object","properties":{"n":{"type":"integer"}}})");
+  auto inspect = make_bound_tool("inspect", R"({
+  "type" : "object",
+  "properties" : {
+    "n" : { "type" : "integer" },
+    "a" : {}
+  }
+})");
   inspect.description = "Double a non-negative integer argument";
   inspect.invoke =
       [](const schemacpp::JsonView& args) -> schemacpp::Result<schemacpp::Json> {
@@ -795,119 +794,92 @@ TEST_CASE("ToolRegistry::add accepts pre-bound schemacpp tools and batches") {
   };
   REQUIRE(registry.add(std::move(inspect)));
   CHECK(schema_of(registry, "inspect") ==
-        R"({"type":"object","properties":{"n":{"type":"integer"}}})");
+        R"({"type":"object","properties":{"n":{"type":"integer"},"a":{}}})");
   check_call(registry, "inspect", R"({"n":7})", "14");
   const auto bad_inspect = call(registry, "inspect", R"({"n":"oops"})");
   REQUIRE_FALSE(bad_inspect);
   CHECK(bad_inspect.error().category == harnesscpp::ErrorCategory::tool);
   CHECK(bad_inspect.error().model_message == "n must be a non-negative integer");
   CHECK(bad_inspect.error().message == "host diagnostic: invalid n");
-
-  // Context-bearing batch released from a schemacpp::ToolSet<ToolCallContext>.
-  auto set = schemacpp::ToolSet<harnesscpp::ToolCallContext>::make(
-      schemacpp::bind<^^registration::supplied, harnesscpp::ToolCallContext>());
-  REQUIRE(set);
-  REQUIRE(registry.add(set->release()));
-  check_call(registry, "stamp", R"({"note":"via-toolset"})",
-             R"("call-1:2:via-toolset")");
-
-  // Single context-bearing BoundTool.
-  auto who = make_bound_tool<harnesscpp::ToolCallContext>("who");
-  who.invoke = [](const harnesscpp::ToolCallContext& ctx,
-                  const schemacpp::JsonView&) -> schemacpp::Result<schemacpp::Json> {
-    return schemacpp::encode(ctx.call_id);
-  };
-  REQUIRE(registry.add(std::move(who)));
-  check_call(registry, "who", R"({})", R"("call-1")");
-
-  // Empty batch is a no-op on an active registry.
-  const auto before = registry.size();
-  REQUIRE(registry.add(std::vector<schemacpp::BoundTool<>>{}));
-  REQUIRE(
-      registry.add(std::vector<schemacpp::BoundTool<harnesscpp::ToolCallContext>>{}));
-  CHECK(registry.size() == before);
-
-  // Validation failures: empty handler (both context shapes), empty name,
-  // malformed or non-object schema, existing duplicate, and intra-batch duplicate.
-  auto unhandled_void = make_bound_tool("unhandled_void");
-  unhandled_void.invoke = {};
-  const auto missing_void_handler = registry.add(std::move(unhandled_void));
-  REQUIRE_FALSE(missing_void_handler);
-  CHECK(missing_void_handler.error().category ==
-        harnesscpp::ErrorCategory::invalid_argument);
-
-  const auto missing_ctx_handler =
-      registry.add(make_bound_tool<harnesscpp::ToolCallContext>("unhandled_ctx"));
-  REQUIRE_FALSE(missing_ctx_handler);
-  CHECK(missing_ctx_handler.error().category ==
-        harnesscpp::ErrorCategory::invalid_argument);
-
-  const auto empty_name = registry.add(make_bound_tool(""));
-  REQUIRE_FALSE(empty_name);
-  CHECK(empty_name.error().category == harnesscpp::ErrorCategory::invalid_argument);
-
-  for (const std::string_view bad_schema : {"{", "[]"}) {
-    const auto invalid_schema =
-        registry.add(make_bound_tool("bad_schema", std::string{bad_schema}));
-    REQUIRE_FALSE(invalid_schema);
-    CHECK(invalid_schema.error().category ==
-          harnesscpp::ErrorCategory::invalid_argument);
-  }
-
-  std::vector<schemacpp::BoundTool<>> existing_dup_batch{};
-  existing_dup_batch.push_back(make_bound_tool("fresh"));
-  existing_dup_batch.push_back(make_bound_tool("water"));
-  const auto existing_dup = registry.add(std::move(existing_dup_batch));
-  REQUIRE_FALSE(existing_dup);
-  CHECK(existing_dup.error().category == harnesscpp::ErrorCategory::invalid_argument);
-  CHECK(registry.size() == before);
-  CHECK_FALSE(registry.contains("fresh"));
-
-  std::vector<schemacpp::BoundTool<>> intra_dup_batch{};
-  intra_dup_batch.push_back(make_bound_tool("twin"));
-  intra_dup_batch.push_back(make_bound_tool("twin"));
-  const auto intra_dup = registry.add(std::move(intra_dup_batch));
-  REQUIRE_FALSE(intra_dup);
-  CHECK(intra_dup.error().category == harnesscpp::ErrorCategory::invalid_argument);
-  CHECK(registry.size() == before);
-  CHECK_FALSE(registry.contains("twin"));
-
-  // A moved-from (inactive) registry rejects even an empty batch.
-  harnesscpp::ToolRegistry moved_into = std::move(registry);
-  const auto inactive = registry.add(std::vector<schemacpp::BoundTool<>>{});
-  REQUIRE_FALSE(inactive);
-  CHECK(inactive.error().category == harnesscpp::ErrorCategory::invalid_state);
-  CHECK(moved_into.size() == before);
 }
 
-TEST_CASE("ToolRegistry::add empties a schemacpp::ToolSet into the registry") {
+TEST_CASE("one ToolRegistry::add call registers every kind of source in order") {
   harnesscpp::ToolRegistry registry;
-
-  auto plain = schemacpp::ToolSet<>::make(schemacpp::bind<^^registration::garden>());
-  REQUIRE(plain);
-  REQUIRE(registry.add(std::move(*plain)));
-  CHECK(plain->tools().empty());
-  CHECK(registry.names() == std::vector<std::string>{"water"});
-  check_call(registry, "water", R"({"bed":1})", "11.5");
+  REQUIRE(registry.add(make_bound_tool("first")));
+  const auto in_flight =
+      harnesscpp::detail::ToolRegistryAccess::snapshot(registry).entries;
 
   auto contextual = schemacpp::ToolSet<harnesscpp::ToolCallContext>::make(
       schemacpp::bind<^^registration::supplied, harnesscpp::ToolCallContext>());
+  auto plain = schemacpp::ToolSet<>::make(make_bound_tool("inspect"));
+  auto garden = schemacpp::bind<^^registration::garden>();
   REQUIRE(contextual);
-  REQUIRE(registry.add(std::move(*contextual)));
-  CHECK(contextual->tools().empty());
-  check_call(registry, "stamp", R"({"note":"set"})", R"("call-1:2:set")");
+  REQUIRE(plain);
+  REQUIRE(registry.add(
+      std::move(*contextual), std::vector<schemacpp::BoundTool<>>{}, std::move(garden),
+      make_bound_tool<harnesscpp::ToolCallContext>("who"), std::move(*plain),
+      schemacpp::bind<^^registration::ranges, harnesscpp::ToolCallContext>(),
+      make_bound_tool("last")));
 
-  // A set whose tools collide with the registry's registers none of them, and
-  // is still left empty.
-  const auto before = registry.size();
-  auto colliding =
-      schemacpp::ToolSet<>::make(schemacpp::bind<^^registration::garden>());
-  REQUIRE(colliding);
-  const auto duplicate = registry.add(std::move(*colliding));
-  REQUIRE_FALSE(duplicate);
-  CHECK(duplicate.error().category == harnesscpp::ErrorCategory::invalid_argument);
-  CHECK(colliding->tools().empty());
-  CHECK(registry.size() == before);
+  CHECK(registry.names() == std::vector<std::string>{"first", "stamp", "first_only",
+                                                     "water", "who", "inspect", "span",
+                                                     "last"});
+  check_call(registry, "stamp", R"({"note":"set"})", R"("call-1:2:set")");
+  check_call(registry, "water", R"({"bed":1})", "11.5");
+  check_call(registry, "who", "{}", R"("call-1")");
+
+  // A turn accepted before the call keeps the tools it started with.
+  REQUIRE(in_flight->size() == 1);
+  CHECK(in_flight->front()->definition.name == "first");
+}
+
+TEST_CASE("ToolRegistry::add registers no source when one tool is invalid") {
+  using harnesscpp::ToolCallContext;
+  harnesscpp::ToolRegistry registry;
+  REQUIRE(registry.add(make_bound_tool("taken")));
+  const auto before =
+      harnesscpp::detail::ToolRegistryAccess::snapshot(registry).entries;
+
+  // The bad source comes last, so every tool before it was acceptable.
+  const auto check_rejected = [&](auto bad, const std::string_view message) {
+    CAPTURE(message);
+    auto garden = schemacpp::bind<^^registration::garden>();
+    auto set = schemacpp::ToolSet<ToolCallContext>::make(
+        make_bound_tool<ToolCallContext>("fresh"));
+    REQUIRE(set);
+    const auto status =
+        registry.add(std::move(garden), std::move(*set), std::move(bad));
+    REQUIRE_FALSE(status);
+    CHECK(status.error().category == harnesscpp::ErrorCategory::invalid_argument);
+    CHECK(status.error().message.starts_with(message));
+    CHECK(harnesscpp::detail::ToolRegistryAccess::snapshot(registry).entries == before);
+    // The sources are consumed all the same.
+    CHECK(garden.empty());
+    CHECK(set->tools().empty());
+  };
+
+  check_rejected(make_bound_tool("taken"),
+                 R"(a tool named "taken" is already registered)");
+  check_rejected(make_bound_tool<ToolCallContext>("water"),
+                 R"(a tool named "water" appears twice in one registration)");
+  check_rejected(make_bound_tool(""), "tool name must not be empty");
+  for (const auto* const schema : {"{", "[]"}) {
+    check_rejected(make_bound_tool<ToolCallContext>("bad_schema", schema),
+                   "tool input schema must be a valid JSON object");
+  }
+  check_rejected(schemacpp::BoundTool<>{.name = "unhandled"},
+                 "tool handler must not be empty");
+  check_rejected(schemacpp::BoundTool<ToolCallContext>{.name = "unhandled"},
+                 "tool handler must not be empty");
+
+  // Sources without tools are fine on an active registry and not on a moved-from one.
+  using Batch = std::vector<schemacpp::BoundTool<>>;
+  REQUIRE(registry.add(Batch{}, schemacpp::ToolSet<ToolCallContext>{}));
+  const auto adopted = std::move(registry);
+  const auto inactive = registry.add(Batch{}, schemacpp::ToolSet<ToolCallContext>{});
+  REQUIRE_FALSE(inactive);
+  CHECK(inactive.error().category == harnesscpp::ErrorCategory::invalid_state);
+  CHECK(adopted.names() == std::vector<std::string>{"taken"});
 }
 
 TEST_CASE("ToolRegistry::add of schemacpp::bind() on a null toolbox is a no-op") {

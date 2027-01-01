@@ -26,17 +26,17 @@ class Conversation final {
 public:
   /// Creates an empty conversation.
   ///
-  /// Every ConversationConfig is accepted. Harness admission applies the configured
-  /// Conversation payload limit when send() is called.
+  /// Harness::send() checks the system prompt against
+  /// ResourceLimits::max_conversation_bytes together with the rest of the history.
   /// @param config Initial conversation configuration.
   /// @return A conversation with the supplied system prompt and empty history.
-  [[nodiscard]] static Result<Conversation> create(ConversationConfig config = {});
+  [[nodiscard]] static Conversation create(ConversationConfig config = {});
 
   /// Restores committed history from a canonical document produced by to_json().
   ///
   /// This operation has no Harness resource configuration and does not impose its
   /// byte limits. The host controls input size before parsing.
-  /// @param json Versioned harnesscpp conversation document.
+  /// @param json Versioned harness-cpp conversation document.
   /// @return The restored conversation, or ErrorCategory::invalid_config if the
   /// document is malformed, unsupported, or exceeds structural constraints.
   [[nodiscard]] static Result<Conversation> from_json(const schemacpp::Json& json);

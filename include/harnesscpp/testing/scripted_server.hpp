@@ -10,7 +10,7 @@
 #include <vector>
 
 /// @file
-/// A scripted HTTP server on loopback for tests of a harnesscpp host.
+/// A scripted HTTP server on loopback for tests of a harness-cpp host.
 ///
 /// The server answers each request with the next scripted response. A test
 /// sets `Config::base_url` to `url()` and calls the ordinary
@@ -76,7 +76,7 @@ struct ScriptedResponse {
 /// The server listens on an ephemeral port and serves one connection at a time
 /// on its own thread. It consumes the script in order, one response for each
 /// request. A request that arrives when the script is empty gets status 404
-/// with an error body of type `unscripted_request`. harnesscpp reports this as a
+/// with an error body of type `unscripted_request`. harness-cpp reports this as a
 /// `protocol` failure whose provider_detail ends in `:unscripted_request`.
 ///
 /// If a client disconnects during a hold or a pause, for example because the

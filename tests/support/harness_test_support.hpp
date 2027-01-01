@@ -34,7 +34,7 @@ namespace harnesscpp::test_support {
   return config;
 }
 
-// The stream builders are the installed harnesscpp::testing ones, so harnesscpp's own
+// The stream builders are the installed harnesscpp::testing ones, so harness-cpp's own
 // tests script exactly the bodies a downstream consumer does.
 using harnesscpp::testing::anthropic_error_body;
 using harnesscpp::testing::anthropic_text_stream;
@@ -122,7 +122,7 @@ make_harness_fixture(harnesscpp::Config config,
   return HarnessFixture{
       .server = std::move(server),
       .harness = std::move(harness),
-      .conversation = unwrap(harnesscpp::Conversation::create()),
+      .conversation = harnesscpp::Conversation::create(),
   };
 }
 

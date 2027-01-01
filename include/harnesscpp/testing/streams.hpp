@@ -22,7 +22,7 @@
 ///
 /// The error-body builders are the non-2xx counterpart: pair one with a
 /// ScriptedResponse::status the provider would have returned with it, because
-/// harnesscpp classifies the response by that status rather than decoding the body as
+/// harness-cpp classifies the response by that status rather than decoding the body as
 /// a stream.
 namespace harnesscpp::testing {
 

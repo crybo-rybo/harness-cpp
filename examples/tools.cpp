@@ -77,13 +77,9 @@ int main(const int argc, char* argv[]) {
   }
 
   auto conversation = harnesscpp::Conversation::create();
-  if (!conversation) {
-    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
-    return 1;
-  }
 
   const std::string question = "Open the vents, then pour 2 liters of water on bed 3.";
-  const auto reply = harness->send_and_wait(*conversation, question);
+  const auto reply = harness->send_and_wait(conversation, question);
   if (!reply) {
     std::cerr << harnesscpp::describe(reply.error()) << '\n';
     return 1;
