@@ -25,7 +25,6 @@ Each link is relative to this checkout.
 - [Streaming](examples/main_loop.cpp): send, callbacks and update.
 - [Offline testing](examples/testing_scripted.cpp): link harness-cpp::testing for scripted HTTP. Give each response a match text when several turns run at once.
 - [Offline batch and receipt](examples/typed_payloads.cpp): JsonObject, JsonArray, a corrected tool call and a typed Base64 reply.
-- [Opt-in MCP tools](examples/mcp/mcp_tools.cpp): standalone CMake example and offline ScriptedServer verification across in-process and stdio MCP servers.
 
 ## Reference
 
