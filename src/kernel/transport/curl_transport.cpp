@@ -1097,20 +1097,18 @@ struct DnsResolver final {
       }
       // Destroyed before `lock` releases mutex_.
       const auto lookup = std::move(*acquired);
-      while (!lookup->done) {
-        if (auto aborted = cancellation_error(shutdown, cancelled)) {
-          return std::unexpected(std::move(*aborted));
-        }
-        if (std::chrono::steady_clock::now() >= deadline) {
-          return std::unexpected(
-              make_error(ErrorCategory::network, "transfer timed out", true));
-        }
-        static_cast<void>(cv_.wait_until(lock, shutdown, deadline, [&] {
+      if (!lookup->done) {
+        cv_.wait_until(lock, shutdown, deadline, [&] {
           return lookup->done || cancelled.load(std::memory_order_acquire);
-        }));
+        });
       }
       if (auto aborted = cancellation_error(shutdown, cancelled)) {
         return std::unexpected(std::move(*aborted));
+      }
+      // The caller can regain the lock after the deadline even on a notification.
+      if (!lookup->done || std::chrono::steady_clock::now() >= deadline) {
+        return std::unexpected(
+            make_error(ErrorCategory::network, "transfer timed out", true));
       }
       addresses = lookup->addresses;
     }
