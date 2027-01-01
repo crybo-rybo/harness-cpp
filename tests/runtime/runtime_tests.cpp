@@ -1,7 +1,6 @@
 #include "runtime_test_support.hpp"
 
 #include <array>
-#include <atomic>
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstdint>
@@ -77,6 +76,30 @@ TEST_CASE("text deltas arrive in order and coalesce within each pump") {
   const auto expected = static_cast<std::size_t>(split > 0) +
                         static_cast<std::size_t>(split < deltas.size());
   CHECK(callback_count == expected);
+}
+
+TEST_CASE("a turn that streams without pause does not hold back another turn") {
+  PumpFixture fixture;
+  std::string received;
+  auto recording = [&received](const std::string& name) {
+    return RouteOptions{
+        .callbacks = {.on_text_delta = [&received, name](const std::string_view delta) {
+          received += name + ":" + std::string{delta} + " ";
+        }}};
+  };
+  const auto busy = fixture.add(15, recording("busy"));
+  const auto quiet = fixture.add(16, recording("quiet"));
+  constexpr harnesscpp::UpdateOptions one_callback{.max_callbacks = 1};
+
+  REQUIRE(fixture.push_delta(busy->id(), "1"));
+  REQUIRE(fixture.push_delta(quiet->id(), "1"));
+  static_cast<void>(fixture.update(one_callback));
+  REQUIRE(fixture.push_delta(busy->id(), "2"));
+  static_cast<void>(fixture.update(one_callback));
+  REQUIRE(fixture.push_delta(busy->id(), "3"));
+  static_cast<void>(fixture.update(one_callback));
+
+  CHECK(received == "busy:1 quiet:1 busy:23 ");
 }
 
 TEST_CASE("callback exceptions consume the event and leave the pump valid") {
@@ -170,12 +193,11 @@ TEST_CASE("an already-expired positive budget still makes one unit of progress p
   CHECK(completed == 3);
 }
 
-TEST_CASE("turn cancellation sets the atomic, queues once, and stays safe if expired") {
+TEST_CASE("turn cancellation queues one command and stays safe without a worker") {
   const bool live_queue = GENERATE(true, false);
   PumpFixture fixture;
-  auto cancelled = std::make_shared<std::atomic<bool>>(false);
   const auto route = std::make_shared<harnesscpp::detail::TurnRoute>(
-      harnesscpp::TurnId{.value = live_queue ? 14U : 221U}, cancelled,
+      harnesscpp::TurnId{.value = live_queue ? 14U : 221U},
       live_queue ? std::weak_ptr<harnesscpp::detail::CommandQueue>{fixture.commands}
                  : std::weak_ptr<harnesscpp::detail::CommandQueue>{},
       fixture.conversation,
@@ -185,7 +207,6 @@ TEST_CASE("turn cancellation sets the atomic, queues once, and stays safe if exp
 
   CHECK(route->cancel());
   CHECK_FALSE(route->cancel());
-  CHECK(cancelled->load(std::memory_order_relaxed));
 
   if (live_queue) {
     const auto command = fixture.commands->try_pop();

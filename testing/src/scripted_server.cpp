@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <deque>
 #include <format>
+#include <future>
 #include <harnesscpp/config.hpp>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/testing/scripted_server.hpp>
@@ -107,20 +108,14 @@ void configure_client(const int client) {
 #endif
 }
 
-// While a kept connection is idle, also watch the listener. A new client
-// takes the slot if the current one has no more data ready. During a request
-// or response, only the active connection and stop token matter.
+// False if the server stops first.
 [[nodiscard]] bool wait_ready(const int descriptor, const short events,
-                              const std::stop_token& stop, const int listener = -1) {
-  pollfd entries[]{
-      {.fd = descriptor, .events = events, .revents = 0},
-      {.fd = listener, .events = POLLIN, .revents = 0},
-  };
+                              const std::stop_token& stop) {
+  pollfd entry{.fd = descriptor, .events = events, .revents = 0};
   while (!stop.stop_requested()) {
-    const auto ready =
-        ::poll(entries, listener < 0 ? 1U : 2U, static_cast<int>(poll_period.count()));
+    const auto ready = ::poll(&entry, 1, static_cast<int>(poll_period.count()));
     if (ready > 0) {
-      return entries[0].revents != 0;
+      return true;
     }
     if (ready < 0 && errno != EINTR) {
       return false;
@@ -291,40 +286,48 @@ receive_request(const int client, const std::stop_token& stop) {
 
 } // namespace
 
-// The server thread and the test threads share the script, the received
-// requests, the release count, and the accepted connection count, so one lock
-// covers them. The sockets belong to the server thread alone.
+// The connection threads and the test threads share the script, the received
+// requests, the releases, and the accepted connection count, so one lock covers
+// them. The listener belongs to the server thread, and each accepted socket to its
+// connection's thread.
 struct ScriptedServer::Impl final {
   Impl(Socket listener_socket, const std::uint16_t listen_port)
       : listener{std::move(listener_socket)}, port{listen_port},
         thread{[this](const std::stop_token& stop) { serve(stop); }} {}
 
+  // Each connection has its own thread, so that a held response keeps no other client
+  // waiting. Destroying the future of std::async joins the thread.
   void serve(const std::stop_token& stop) {
+    std::vector<std::future<void>> connections;
     while (wait_ready(listener.get(), POLLIN, stop)) {
-      const Socket client{::accept(listener.get(), nullptr, nullptr)};
+      std::erase_if(connections, [](const auto& connection) {
+        return connection.wait_for(std::chrono::seconds{0}) ==
+               std::future_status::ready;
+      });
+      Socket client{::accept(listener.get(), nullptr, nullptr)};
       if (client.get() >= 0) {
         {
           const std::scoped_lock lock{mutex};
           ++accepted_connections;
         }
         configure_client(client.get());
-        serve_connection(client.get(), stop);
+        connections.push_back(std::async(
+            std::launch::async, [this, stop, client = std::move(client)]() mutable {
+              serve_connection(std::move(client), stop);
+            }));
       }
     }
   }
 
-  void serve_connection(const int client, const std::stop_token& stop) {
-    while (!stop.stop_requested()) {
-      auto request = receive_request(client, stop);
-      if (!request) {
+  // Owns the socket, so that the connection closes when this returns.
+  void serve_connection(const Socket client, const std::stop_token& stop) {
+    while (const auto request = receive_request(client.get(), stop)) {
+      const auto response = claim(*request);
+      if (response.hold && !await_release(client.get(), request->body, stop)) {
         return;
       }
-      const auto response = claim(std::move(*request));
-      if (response.hold && !await_release(client, stop)) {
-        return;
-      }
-      if (!send_response(client, response, stop) || !response.keep_alive ||
-          !wait_ready(client, POLLIN, stop, listener.get())) {
+      if (!send_response(client.get(), request->body, response, stop) ||
+          !response.keep_alive) {
         return;
       }
     }
@@ -332,7 +335,9 @@ struct ScriptedServer::Impl final {
 
   // Each return before the last chunk closes the connection with the body
   // unfinished, which is what close_after_chunks asks for.
-  [[nodiscard]] bool send_response(const int client, const ScriptedResponse& response,
+  [[nodiscard]] bool send_response(const int client,
+                                   const std::string_view request_body,
+                                   const ScriptedResponse& response,
                                    const std::stop_token& stop) {
     if (response.raw_response) {
       return send_all(client, *response.raw_response, stop);
@@ -342,7 +347,8 @@ struct ScriptedServer::Impl final {
     }
     const auto& chunks = response.body_chunks;
     for (std::size_t index = 0; index <= chunks.size(); ++index) {
-      if (response.pause_after_chunks == index && !await_release(client, stop)) {
+      if (response.pause_after_chunks == index &&
+          !await_release(client, request_body, stop)) {
         return false;
       }
       if (response.close_after_chunks == index) {
@@ -357,40 +363,51 @@ struct ScriptedServer::Impl final {
     return true;
   }
 
-  [[nodiscard]] ScriptedResponse claim(CapturedRequest request) {
+  [[nodiscard]] ScriptedResponse claim(const CapturedRequest& request) {
     auto response = unscripted_response();
     {
       const std::scoped_lock lock{mutex};
-      requests.push_back(std::move(request));
-      if (!responses.empty()) {
-        response = std::move(responses.front());
-        responses.pop_front();
+      requests.push_back(request);
+      const auto scripted =
+          std::ranges::find_if(responses, [&request](const ScriptedResponse& entry) {
+            return request.body.contains(entry.match);
+          });
+      if (scripted != responses.end()) {
+        response = std::move(*scripted);
+        responses.erase(scripted);
       }
     }
     changed.notify_all();
     return response;
   }
 
-  // Takes one release. False if the client left or the server stops first; the
-  // release then stays for the next hold or pause.
-  [[nodiscard]] bool await_release(const int client, const std::stop_token& stop) {
+  // Takes one release that fits the request. False if the client left or the server
+  // stops first; both are checked before the releases, so that a cancelled request
+  // never takes the release meant for its successor.
+  [[nodiscard]] bool await_release(const int client,
+                                   const std::string_view request_body,
+                                   const std::stop_token& stop) {
     std::unique_lock lock{mutex};
-    while (releases == 0) {
-      if (stop.stop_requested() || peer_closed(client)) {
-        return false;
+    while (!stop.stop_requested() && !peer_closed(client)) {
+      const auto release =
+          std::ranges::find_if(releases, [request_body](const std::string& match) {
+            return request_body.contains(match);
+          });
+      if (release != releases.end()) {
+        releases.erase(release);
+        return true;
       }
-      static_cast<void>(
-          changed.wait_for(lock, poll_period, [this] { return releases > 0; }));
+      static_cast<void>(changed.wait_for(lock, poll_period));
     }
-    --releases;
-    return true;
+    return false;
   }
 
   mutable std::mutex mutex{};
   std::condition_variable changed{};
   std::deque<ScriptedResponse> responses{};
   std::vector<CapturedRequest> requests{};
-  std::size_t releases{};
+  // The `match` of each release that no hold or pause has taken yet.
+  std::vector<std::string> releases{};
   std::size_t accepted_connections{};
   Socket listener;
   std::uint16_t port;
@@ -443,10 +460,10 @@ bool ScriptedServer::wait_for_request(const std::size_t count,
       lock, timeout, [this, count] { return impl_->requests.size() >= count; });
 }
 
-void ScriptedServer::release() {
+void ScriptedServer::release(std::string match) {
   {
     const std::scoped_lock lock{impl_->mutex};
-    ++impl_->releases;
+    impl_->releases.push_back(std::move(match));
   }
   impl_->changed.notify_all();
 }

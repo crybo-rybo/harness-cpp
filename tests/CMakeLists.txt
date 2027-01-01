@@ -173,6 +173,7 @@ harnesscpp_add_catch_suite(
     runtime/tool_dispatch_tests.cpp
     runtime/tool_pump_tests.cpp
     runtime/tool_registry_tests.cpp
+    runtime/worker_tests.cpp
 )
 
 # These suites run against harness-cpp::testing's scripted server.
@@ -227,6 +228,7 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
     TIMEOUT 15
     SOURCES
       integration/cancel_tests.cpp
+      integration/concurrency_tests.cpp
       integration/conversation_config_tests.cpp
       integration/curl_harness_tests.cpp
       integration/harness_edge_tests.cpp

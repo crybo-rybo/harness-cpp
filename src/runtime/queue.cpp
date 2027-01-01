@@ -1,9 +1,8 @@
 #include "runtime/queue.hpp"
 
-#include "kernel/transport/transport.hpp"
-
 #include <algorithm>
 #include <cassert>
+#include <ranges>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -77,7 +76,7 @@ std::size_t event_payload_bytes(const WorkerEvent& event) noexcept {
       event);
 }
 
-CommandQueue::CommandQueue(std::shared_ptr<Transport> transport)
+CommandQueue::CommandQueue(std::shared_ptr<CurlTransport> transport)
     : transport_(std::move(transport)) {}
 
 void CommandQueue::push(WorkerCommand command) {
@@ -85,16 +84,9 @@ void CommandQueue::push(WorkerCommand command) {
     const std::scoped_lock lock{mutex_};
     values_.push_back(std::move(command));
   }
-  ready_.notify_one();
   if (transport_) {
     transport_->wake();
   }
-}
-
-WorkerCommand CommandQueue::take_front() {
-  auto command = std::move(values_.front());
-  values_.pop_front();
-  return command;
 }
 
 std::optional<WorkerCommand> CommandQueue::try_pop() {
@@ -102,26 +94,9 @@ std::optional<WorkerCommand> CommandQueue::try_pop() {
   if (values_.empty()) {
     return std::nullopt;
   }
-  return take_front();
-}
-
-std::optional<WorkerCommand> CommandQueue::wait_pop(const std::stop_token& stopped) {
-  std::unique_lock lock{mutex_};
-  if (!ready_.wait(lock, stopped, [this] { return !values_.empty(); })) {
-    return std::nullopt;
-  }
-  return take_front();
-}
-
-std::optional<WorkerCommand>
-CommandQueue::wait_pop_until(const std::stop_token& stopped,
-                             const MachineTimePoint deadline) {
-  std::unique_lock lock{mutex_};
-  if (!ready_.wait_until(lock, stopped, deadline,
-                         [this] { return !values_.empty(); })) {
-    return std::nullopt;
-  }
-  return take_front();
+  auto command = std::move(values_.front());
+  values_.pop_front();
+  return command;
 }
 
 std::size_t CommandQueue::size() const {
@@ -147,16 +122,21 @@ bool EventQueue::charge(const TurnId turn_id, const std::size_t payload_bytes,
   return true;
 }
 
+// Only the turn's newest event can take more text, so its events stay in order. Events
+// of other turns in between do not matter. Without looking past them, turns that stream
+// at the same time would queue one event for each delta, and an event costs far more
+// memory than the few bytes charged for it. The scan is short, because it is what keeps
+// a turn to one queued delta.
 bool EventQueue::coalesce_delta(const TextDeltaEvent& event,
                                 const std::size_t max_bytes_per_turn) {
-  if (values_.empty()) {
+  const auto newest_first = values_ | std::views::reverse;
+  const auto newest = std::ranges::find(newest_first, event.turn_id, event_turn_id);
+  if (newest == newest_first.end()) {
     return false;
   }
-  auto* previous = std::get_if<TextDeltaEvent>(&values_.back());
-  if (previous == nullptr || previous->turn_id != event.turn_id) {
-    return false;
-  }
-  if (!charge(event.turn_id, event.text.size(), max_bytes_per_turn)) {
+  auto* previous = std::get_if<TextDeltaEvent>(&*newest);
+  if (previous == nullptr ||
+      !charge(event.turn_id, event.text.size(), max_bytes_per_turn)) {
     return false;
   }
   previous->text += event.text;

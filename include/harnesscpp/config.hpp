@@ -85,9 +85,9 @@ struct RetryPolicy {
   /// Maximum backoff harness-cpp chooses between attempts. A longer delay that the
   /// server asks for with `Retry-After` is waited out in full.
   std::chrono::milliseconds max_backoff{10'000};
-  /// Maximum elapsed retry window for one model request. When the next attempt would
-  /// start after it, the turn fails at once; Error::retry_after then holds the delay
-  /// the server asked for, if any.
+  /// Maximum elapsed retry window for one model request, counted from its first
+  /// attempt. When the next attempt would start after it, the turn fails at once;
+  /// Error::retry_after then holds the delay the server asked for, if any.
   std::chrono::milliseconds max_elapsed{30'000};
   /// Fractional random variation applied to calculated backoffs.
   double jitter_ratio{0.2};
@@ -138,6 +138,11 @@ struct ResourceLimits {
   /// the pending exchange and is checked by the Harness, not by from_json().
   /// Conversation::keep_last_turns() makes room.
   std::size_t max_conversation_bytes{std::size_t{16} * 1024 * 1024};
+  /// Maximum model requests in flight at once in one Harness. Further requests wait
+  /// and go out first come, first served. A turn that waits for a retry or for a tool
+  /// takes no place. Lower it for a server that answers one request at a time: a
+  /// request that waits inside such a server uses up TransportTimeouts::idle.
+  std::size_t max_concurrent_requests{4};
 };
 
 /// One HTTP request header appended verbatim to every provider request.

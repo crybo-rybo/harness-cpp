@@ -213,6 +213,12 @@ std::optional<MachineAction> TurnMachine::begin(const MachineTimePoint observed_
   return start_request(observed_at);
 }
 
+void TurnMachine::on_attempt_started(const MachineTimePoint observed_at) noexcept {
+  if (request_attempt_count_ == 1) {
+    retry_window_end_ = saturating_deadline(observed_at, retry_policy_.max_elapsed);
+  }
+}
+
 std::optional<TextDeltaEvent> TurnMachine::on_text_delta(std::string text) {
   if (phase_ != MachinePhase::awaiting_model && phase_ != MachinePhase::streaming) {
     return std::nullopt;
@@ -348,7 +354,7 @@ std::optional<MachineAction> TurnMachine::on_attempt_failed(
   }
   phase_ = MachinePhase::retry_wait;
   state_data_.emplace<RetryWaitState>(deadline, std::move(error));
-  return ScheduleRetryWake{.deadline = deadline};
+  return ScheduleRetryWake{.deadline = deadline, .window_end = retry_window_end_};
 }
 
 std::optional<MachineAction>
