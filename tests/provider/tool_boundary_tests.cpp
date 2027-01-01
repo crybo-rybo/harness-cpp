@@ -2,6 +2,7 @@
 #include "core/provider.hpp"
 #include "fixture_support.hpp"
 #include "kernel/json_text.hpp"
+#include "provider/shared.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
@@ -145,4 +146,28 @@ TEST_CASE("Anthropic preserves complete input but starts a fresh buffer for delt
     REQUIRE(*streamed);
     CHECK(std::get<ToolCallBlock>(**streamed).arguments.text.empty());
   }
+}
+
+TEST_CASE("tool_result_content unquotes JSON strings even with leading whitespace") {
+  OwnedText owned;
+  const auto padded = tool_result_content(
+      schemacpp::Json{.text = " \t\n\"hello \\\"world\\\"\"\r\n"}, owned);
+  REQUIRE(padded);
+  CHECK(*padded == "hello \"world\"");
+
+  const schemacpp::Json object_json{.text = R"( {"ok":true} )"};
+  const auto object = tool_result_content(object_json, owned);
+  REQUIRE(object);
+  CHECK(*object == R"( {"ok":true} )");
+
+  const auto bad_string =
+      tool_result_content(schemacpp::Json{.text = "  \"unterminated"}, owned);
+  REQUIRE_FALSE(bad_string);
+  CHECK(bad_string.error().category == ErrorCategory::invalid_config);
+  CHECK(bad_string.error().json_location.has_value());
+
+  const auto trailing =
+      tool_result_content(schemacpp::Json{.text = R"( "ok" extra )"}, owned);
+  REQUIRE_FALSE(trailing);
+  CHECK(trailing.error().category == ErrorCategory::invalid_config);
 }

@@ -29,8 +29,25 @@ namespace {
   return bytes;
 }
 
+[[nodiscard]] std::size_t error_payload_bytes(const Error& error) noexcept {
+  return saturating_payload_add(
+      saturating_payload_add(
+          saturating_payload_add(
+              saturating_payload_add(
+                  saturating_payload_add(error.message.size(),
+                                         error.provider_detail.size()),
+                  error.provider_message.size()),
+              error.provider_request_id.size()),
+          error.model_message.size()),
+      issue_payload_bytes(error));
+}
+
 [[nodiscard]] std::size_t tool_call_bytes(const ToolCallEvent& event) noexcept {
-  return content_payload_bytes(event.call);
+  const auto call_bytes = content_payload_bytes(event.call);
+  return event.argument_error
+             ? saturating_payload_add(call_bytes,
+                                      error_payload_bytes(*event.argument_error))
+             : call_bytes;
 }
 
 } // namespace
@@ -52,16 +69,7 @@ std::size_t event_payload_bytes(const WorkerEvent& event) noexcept {
           // delivery buffering only.
           return value.provider_request_id.size();
         } else if constexpr (std::is_same_v<Event, ErrorEvent>) {
-          return saturating_payload_add(
-              saturating_payload_add(
-                  saturating_payload_add(
-                      saturating_payload_add(
-                          saturating_payload_add(value.error.message.size(),
-                                                 value.error.provider_detail.size()),
-                          value.error.provider_message.size()),
-                      value.error.provider_request_id.size()),
-                  value.error.model_message.size()),
-              issue_payload_bytes(value.error));
+          return error_payload_bytes(value.error);
         } else {
           return 0;
         }

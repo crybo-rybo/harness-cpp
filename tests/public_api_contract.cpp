@@ -49,7 +49,7 @@ constexpr harnesscpp::SamplingOverrides inherited{};
 static_assert(!inherited.temperature && !inherited.top_p && !inherited.max_tokens &&
               !inherited.seed);
 static_assert(!default_config.sampling.temperature.has_value());
-static_assert(default_config.sampling.max_tokens == 1024);
+static_assert(default_config.sampling.max_tokens == 4096);
 static_assert(!default_config.sampling.seed.has_value());
 static_assert(default_config.reasoning_mode ==
               harnesscpp::ReasoningMode::provider_default);

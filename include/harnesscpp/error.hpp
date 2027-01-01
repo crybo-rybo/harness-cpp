@@ -95,14 +95,15 @@ struct Error {
   /// harness-cpp's fixed diagnostic, "tool handler returned an error". Bounded by
   /// ResourceLimits::max_tool_result_bytes; a value too large for it is replaced by
   /// the generic "tool execution failed". schemacpp fills it for schema-derived
-  /// decode failures; harness-cpp never fills it from exception text or from `message`.
+  /// decode failures, and harness-cpp for arguments that are not one usable JSON
+  /// object. It never comes from exception text or from a handler's `message`.
   std::string model_message{};
   /// Decode and validation diagnostics forwarded from schemacpp, up to
   /// schemacpp::max_issues. These can describe a tool's private data when
   /// tool_stage is handler or supplier. Only model_message is for the model.
   /// Use schemacpp::json_pointer(issue.path) for an RFC 6901 pointer.
   std::vector<schemacpp::Issue> issues{};
-  /// Bound tool invocation stage, or unspecified for other failures.
+  /// Tool invocation stage, or unspecified for other failures.
   schemacpp::ErrorStage tool_stage{};
   /// True when schemacpp omitted additional issues from the report.
   bool issues_truncated{};

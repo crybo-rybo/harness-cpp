@@ -291,11 +291,30 @@ TEST_CASE("the provider's explanation is one bounded line of clean UTF-8") {
   }
 }
 
+TEST_CASE("unrecognized finish reasons never dispatch a completed tool call") {
+  constexpr harnesscpp::testing::ToolUseBlock call{
+      .id = "call-1", .name = "save", .arguments = R"({"text":"note"})"};
+
+  SECTION("an OpenAI-compatible server reports an error after the call") {
+    const auto error =
+        failed_turn(config_for(ProviderDialect::openai_compatible),
+                    scripted_response(harnesscpp::testing::openai_text_tool_stream(
+                        "Saving.", {call}, "chatcmpl-error", "error")));
+    CHECK(error.category == ErrorCategory::protocol);
+  }
+  SECTION("Anthropic reports an unknown stop reason") {
+    const auto error = failed_turn(
+        config_for(ProviderDialect::anthropic),
+        scripted_response(anthropic_tool_stream({call}, "msg_unknown", "future")));
+    CHECK(error.category == ErrorCategory::protocol);
+  }
+}
+
 TEST_CASE("a response cut by the token limit names the limit") {
   auto anthropic = config_for(ProviderDialect::anthropic);
   auto openai = config_for(ProviderDialect::openai_compatible);
   constexpr std::string_view cut_call =
-      "model output reached its token limit (SamplingConfig::max_tokens = 1024) before "
+      "model output reached its token limit (SamplingConfig::max_tokens = 4096) before "
       "finishing a tool call";
 
   SECTION("Anthropic stops inside a tool call") {

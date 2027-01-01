@@ -305,6 +305,149 @@ TEST_CASE("a failing tool handler reaches the observer as an error result") {
   CHECK_FALSE(observed[1].error);
 }
 
+TEST_CASE("arguments no handler can be given go back to the model") {
+  const auto anthropic = GENERATE(true, false);
+  const std::initializer_list<harnesscpp::testing::ToolUseBlock> calls{
+      {.id = "call-a", .name = "first_tool", .arguments = R"({"ordinal":)"},
+      {.id = "call-b", .name = "first_tool", .arguments = R"({"ordinal":2})"},
+      {.id = "call-c", .name = "first_tool", .arguments = R"(["hidden"])"},
+      {.id = "call-d",
+       .name = "first_tool",
+       .arguments = R"({"hidden":1,"hidd\u0065n":2})"},
+  };
+  auto config = test_config();
+  if (!anthropic) {
+    config.dialect = harnesscpp::ProviderDialect::openai_compatible;
+  }
+  auto fixture = make_harness_fixture(
+      config,
+      {scripted_response(anthropic ? anthropic_tool_stream(calls)
+                                   : openai_tool_stream(calls)),
+       scripted_response(anthropic ? final_stream : openai_text_stream("all done"))});
+
+  std::vector<std::string> handled;
+  REQUIRE(fixture.harness.tools().add_dynamic(
+      ordinal_tool_definition("first_tool"),
+      [&handled](schemacpp::Json arguments) -> harnesscpp::Result<schemacpp::Json> {
+        handled.push_back(arguments.text);
+        return schemacpp::Json{.text = "true"};
+      }));
+
+  std::vector<std::string> requested;
+  std::vector<std::string> arguments;
+  std::vector<std::string> results;
+  std::vector<bool> reported;
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
+  REQUIRE(fixture.harness.send(
+      fixture.conversation, "Run the tool",
+      {
+          .on_tool_request = [&](const harnesscpp::ToolRequest& request)
+              -> std::optional<harnesscpp::ToolRejection> {
+            requested.emplace_back(request.context.call_id);
+            return std::nullopt;
+          },
+          .on_tool_call =
+              [&](const harnesscpp::ToolCall& call) {
+                arguments.push_back(call.arguments.text);
+                results.push_back(call.result.text);
+                reported.push_back(
+                    call.is_error && call.error &&
+                    call.error->category == harnesscpp::ErrorCategory::tool &&
+                    call.error->tool_stage == schemacpp::ErrorStage::arguments);
+              },
+          .on_finished = [&](auto result) { finished = std::move(result); },
+      }));
+  REQUIRE(pump_until(fixture.harness, [&] { return finished.has_value(); }));
+
+  REQUIRE(*finished);
+  CHECK((*finished)->text == "all done");
+  CHECK((*finished)->tool_round_count == 1);
+  CHECK((*finished)->tool_call_count == 4);
+  CHECK((*finished)->rejected_tool_call_count == 0);
+  // The valid call in the batch runs, and only that one asks for admission.
+  CHECK(requested == std::vector<std::string>{"call-b"});
+  CHECK(handled == std::vector<std::string>{R"({"ordinal":2})"});
+  CHECK(arguments == std::vector<std::string>{"{}", R"({"ordinal":2})", "{}", "{}"});
+  CHECK(reported == std::vector<bool>{true, false, true, true});
+  // Each result says where the problem is and repeats none of the model's text.
+  REQUIRE(results.size() == 4);
+  CHECK(results[0].starts_with(R"({"error":"the arguments must be one JSON object: )"));
+  CHECK(results[0].contains("at line 1, column 12"));
+  CHECK(results[2] == R"({"error":"the arguments must be one JSON object"})");
+  CHECK(
+      results[3] ==
+      R"({"error":"the arguments must be one JSON object: duplicate object key at line 1, column 13"})");
+
+  // The committed calls hold an object, so the next request and a restore accept them.
+  const auto resend = fixture.server.requests().back().body;
+  CHECK(resend.contains(schemacpp::escape_json_string(results[3])));
+  CHECK_FALSE(resend.contains("hidden"));
+  CHECK(harnesscpp::Conversation::from_json(unwrap(fixture.conversation.to_json())));
+}
+
+TEST_CASE("an unknown tool with malformed arguments reports unknown tool") {
+  auto fixture = make_harness_fixture(
+      test_config(), {scripted_response(anthropic_tool_stream(
+                          {{.id = "call-a", .name = "ghost", .arguments = "{broken"}})),
+                      scripted_response(final_stream)});
+  REQUIRE(fixture.harness.tools().add_dynamic(ordinal_tool_definition("first_tool"),
+                                              static_handler("true")));
+
+  bool admission_called = false;
+  std::optional<harnesscpp::ToolCall> observed;
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
+  REQUIRE(fixture.harness.send(
+      fixture.conversation, "Call ghost",
+      {
+          .on_tool_request = [&](const harnesscpp::ToolRequest&)
+              -> std::optional<harnesscpp::ToolRejection> {
+            admission_called = true;
+            return std::nullopt;
+          },
+          .on_tool_call = [&](const harnesscpp::ToolCall& call) { observed = call; },
+          .on_finished = [&](auto result) { finished = std::move(result); },
+      }));
+  REQUIRE(pump_until(fixture.harness, [&] { return finished.has_value(); }));
+
+  REQUIRE(*finished);
+  CHECK_FALSE(admission_called);
+  REQUIRE(observed);
+  CHECK(observed->is_error);
+  CHECK_FALSE(observed->error.has_value());
+  CHECK(observed->result.text ==
+        R"({"error":"unknown tool \"ghost\"; known tools: first_tool"})");
+}
+
+TEST_CASE("the model reads a string result as its text") {
+  const auto anthropic = GENERATE(true, false);
+  const std::initializer_list<harnesscpp::testing::ToolUseBlock> calls{
+      {.id = "call-a", .name = "first_tool", .arguments = R"({"ordinal":1})"}};
+  auto config = test_config();
+  if (!anthropic) {
+    config.dialect = harnesscpp::ProviderDialect::openai_compatible;
+  }
+  auto fixture = make_harness_fixture(
+      config,
+      {scripted_response(anthropic ? anthropic_tool_stream(calls)
+                                   : openai_tool_stream(calls)),
+       scripted_response(anthropic ? final_stream : openai_text_stream("all done"))});
+  constexpr std::string_view stored = R"("a \"quoted\"\nword")";
+  REQUIRE(fixture.harness.tools().add_dynamic(ordinal_tool_definition("first_tool"),
+                                              static_handler(std::string{stored})));
+
+  REQUIRE(fixture.harness.send_and_wait(fixture.conversation, "Run the tool"));
+
+  const auto resend = schemacpp::JsonView::parse(fixture.server.requests().back().body);
+  REQUIRE(resend);
+  const auto content = resend->at_pointer(anthropic ? "/messages/2/content/0/content"
+                                                    : "/messages/2/content");
+  REQUIRE(content);
+  CHECK(content->string().value() == "a \"quoted\"\nword");
+  // The history keeps the result as the tool returned it.
+  const auto& result = fixture.conversation.messages()[2].content.front();
+  CHECK(std::get<harnesscpp::ToolResultBlock>(result).result.text == stored);
+}
+
 TEST_CASE("constraint and validator rejections reach the observer as issues") {
   auto fixture = make_harness_fixture(
       test_config(), {scripted_response(two_tool_stream, "tool-request"),
@@ -433,6 +576,50 @@ TEST_CASE("tool call batches fail atomically at the event queue boundary") {
   CHECK(handler_calls == 0);
   CHECK(conversation.empty());
   CHECK(server.requests().size() == 1);
+}
+
+TEST_CASE("malformed tool-call diagnostics count toward the event queue limit") {
+  auto config = test_config();
+  config.limits.max_queued_event_bytes_per_turn = 4096;
+  // 16 short malformed calls plus a valid sibling: call blocks total ~200 B, while
+  // their argument_error diagnostics exceed the 2048 B non-terminal queue budget.
+  const auto stream = anthropic_tool_stream({
+      {.id = "b00", .name = "sibling", .arguments = "{broken"},
+      {.id = "b01", .name = "sibling", .arguments = "{broken"},
+      {.id = "b02", .name = "sibling", .arguments = "{broken"},
+      {.id = "b03", .name = "sibling", .arguments = "{broken"},
+      {.id = "b04", .name = "sibling", .arguments = "{broken"},
+      {.id = "b05", .name = "sibling", .arguments = "{broken"},
+      {.id = "b06", .name = "sibling", .arguments = "{broken"},
+      {.id = "b07", .name = "sibling", .arguments = "{broken"},
+      {.id = "b08", .name = "sibling", .arguments = "{broken"},
+      {.id = "b09", .name = "sibling", .arguments = "{broken"},
+      {.id = "b10", .name = "sibling", .arguments = "{broken"},
+      {.id = "b11", .name = "sibling", .arguments = "{broken"},
+      {.id = "b12", .name = "sibling", .arguments = "{broken"},
+      {.id = "b13", .name = "sibling", .arguments = "{broken"},
+      {.id = "b14", .name = "sibling", .arguments = "{broken"},
+      {.id = "b15", .name = "sibling", .arguments = "{broken"},
+      {.id = "valid", .name = "sibling", .arguments = R"({"ordinal":1})"},
+  });
+  auto fixture =
+      make_harness_fixture(config, {scripted_response(stream, "tool-request")});
+
+  std::size_t handler_calls = 0;
+  REQUIRE(fixture.harness.tools().add_dynamic(
+      ordinal_tool_definition("sibling"),
+      [&handler_calls](schemacpp::Json) -> harnesscpp::Result<schemacpp::Json> {
+        ++handler_calls;
+        return schemacpp::Json{.text = "{}"};
+      }));
+
+  const auto completion =
+      fixture.harness.send_and_wait(fixture.conversation, "run malformed batch");
+  REQUIRE_FALSE(completion);
+  CHECK(completion.error().category == harnesscpp::ErrorCategory::resource_limit);
+  CHECK(handler_calls == 0);
+  CHECK(fixture.conversation.empty());
+  CHECK(fixture.server.requests().size() == 1);
 }
 
 // A tool result may be far larger than the per-turn event budget. The machine

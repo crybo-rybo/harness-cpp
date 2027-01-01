@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <inplace_vector>
 #include <memory>
 #include <optional>
@@ -87,22 +86,17 @@ struct[[= schemacpp::skip_null]] OpenAiBody {
   std::optional<OpenAiResponseFormat> response_format;
   std::optional<double> temperature;
   std::optional<double> top_p;
-  std::optional<std::uint32_t> max_tokens;
+  std::optional<std::uint32_t> max_completion_tokens;
   std::optional<std::uint32_t> seed;
   std::optional<std::string_view> reasoning_effort;
   schemacpp::literal<true> stream{};
   OpenAiStreamOptions stream_options{};
 };
 
-// Text joined from several blocks, owned for the length of one encode. A deque
-// never moves an element it already holds, so each view into it stays valid.
-using JoinedText = std::deque<std::string>;
-
 // Concatenates the message's text blocks. The single-block case - what a turn
 // actually commits - borrows the block's bytes; anything else is joined once
 // into storage the encode owns.
-[[nodiscard]] std::string_view message_text(const Message& message,
-                                            JoinedText& joined) {
+[[nodiscard]] std::string_view message_text(const Message& message, OwnedText& owned) {
   const TextBlock* single = nullptr;
   std::size_t blocks = 0;
   std::size_t bytes = 0;
@@ -116,7 +110,7 @@ using JoinedText = std::deque<std::string>;
   if (blocks == 1) {
     return single->text;
   }
-  auto& text = joined.emplace_back();
+  auto& text = owned.emplace_back();
   text.reserve(bytes);
   for (const auto& block : message.content) {
     if (const auto* part = std::get_if<TextBlock>(&block)) {
@@ -142,17 +136,17 @@ using JoinedText = std::deque<std::string>;
       });
 }
 
-[[nodiscard]] Result<OpenAiMessage> encode_tool_result(const ToolResultBlock& result) {
+[[nodiscard]] Result<OpenAiMessage> encode_tool_result(const ToolResultBlock& result,
+                                                       OwnedText& owned) {
   if (result.tool_call_id.empty()) {
     return err(ErrorCategory::invalid_config,
                "OpenAI tool results require a nonempty call ID");
   }
-  return validate_json(result.result.text, ErrorCategory::invalid_config,
-                       "OpenAI tool result must be valid JSON")
-      .transform([&result] {
+  return tool_result_content(result.result, owned)
+      .transform([&result](const std::string_view content) {
         return OpenAiMessage{
             .role = "tool",
-            .content = result.result.text,
+            .content = content,
             .tool_call_id = result.tool_call_id,
             .tool_calls = std::nullopt,
         };
@@ -163,7 +157,7 @@ using JoinedText = std::deque<std::string>;
 // becomes its own `tool` message. The shape is checked before anything is
 // appended.
 [[nodiscard]] Status encode_user_message(std::vector<OpenAiMessage>& encoded,
-                                         JoinedText& joined, const Message& message) {
+                                         OwnedText& owned, const Message& message) {
   bool saw_text = false;
   bool saw_result = false;
   for (const auto& block : message.content) {
@@ -182,13 +176,13 @@ using JoinedText = std::deque<std::string>;
   }
   if (!saw_result) {
     encoded.push_back(OpenAiMessage{.role = "user",
-                                    .content = message_text(message, joined),
+                                    .content = message_text(message, owned),
                                     .tool_call_id = std::nullopt,
                                     .tool_calls = std::nullopt});
     return {};
   }
   for (const auto& block : message.content) {
-    auto value = encode_tool_result(std::get<ToolResultBlock>(block));
+    auto value = encode_tool_result(std::get<ToolResultBlock>(block), owned);
     if (!value) {
       return std::unexpected(std::move(value.error()));
     }
@@ -198,7 +192,7 @@ using JoinedText = std::deque<std::string>;
 }
 
 [[nodiscard]] Status encode_assistant_message(std::vector<OpenAiMessage>& encoded,
-                                              JoinedText& joined,
+                                              OwnedText& owned,
                                               const Message& message) {
   std::vector<OpenAiToolCall> calls{};
   for (const auto& block : message.content) {
@@ -218,7 +212,7 @@ using JoinedText = std::deque<std::string>;
   }
 
   OpenAiMessage value{.role = "assistant",
-                      .content = message_text(message, joined),
+                      .content = message_text(message, owned),
                       .tool_call_id = std::nullopt,
                       .tool_calls = std::nullopt};
   if (!calls.empty()) {
@@ -267,7 +261,7 @@ using JoinedText = std::deque<std::string>;
 
 [[nodiscard]] Result<std::string> make_request_body(const Config& config,
                                                     const ModelRequest& request) {
-  JoinedText joined{};
+  OwnedText owned{};
   std::vector<OpenAiMessage> messages{};
   messages.reserve(request.message_count() + 1U);
   if (!request.system_prompt.empty()) {
@@ -278,10 +272,10 @@ using JoinedText = std::deque<std::string>;
   }
   if (auto status = for_each_request_message(
           request,
-          [&messages, &joined](const Message& message) {
+          [&messages, &owned](const Message& message) {
             return message.role == Role::user
-                       ? encode_user_message(messages, joined, message)
-                       : encode_assistant_message(messages, joined, message);
+                       ? encode_user_message(messages, owned, message)
+                       : encode_assistant_message(messages, owned, message);
           });
       !status) {
     return std::unexpected(std::move(status.error()));
@@ -312,7 +306,7 @@ using JoinedText = std::deque<std::string>;
                     : std::nullopt,
             .temperature = sampling.temperature,
             .top_p = sampling.top_p,
-            .max_tokens = sampling.max_tokens,
+            .max_completion_tokens = sampling.max_tokens,
             .seed = sampling.seed,
             .reasoning_effort = config.reasoning_mode == ReasoningMode::disabled
                                     ? std::optional<std::string_view>{"none"}
@@ -360,9 +354,11 @@ struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiUsage {
   std::optional<std::uint64_t> completion_tokens;
 };
 
+// Empty `id` and `object` are tolerated only when `choices` is empty, as in Azure's
+// opening content-filter chunk; any non-empty value is still validated.
 struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] OpenAiChunk {
-  [[= schemacpp::length{.min = 1}]] std::string id;
-  schemacpp::literal<"chat.completion.chunk"> object;
+  std::string id{};
+  std::string object{};
   std::inplace_vector<OpenAiChoice, 1> choices;
   std::optional<OpenAiUsage> usage;
 };
@@ -601,20 +597,26 @@ struct Decoder {
   }
 
   [[nodiscard]] Status apply_chunk(OpenAiChunk& chunk) {
-    if (decode.chunk_id.empty()) {
-      decode.chunk_id = chunk.id;
-    } else if (decode.chunk_id != chunk.id) {
-      return err(ErrorCategory::protocol, "OpenAI stream chunk ID changed mid-stream");
+    if (!chunk.object.empty() && chunk.object != "chat.completion.chunk") {
+      return err(ErrorCategory::protocol,
+                 "OpenAI stream data is not a chat completion chunk");
+    }
+    if (!chunk.id.empty()) {
+      if (decode.chunk_id.empty()) {
+        decode.chunk_id = chunk.id;
+      } else if (decode.chunk_id != chunk.id) {
+        return err(ErrorCategory::protocol,
+                   "OpenAI stream chunk ID changed mid-stream");
+      }
     }
     if (chunk.choices.empty()) {
-      // An empty-choice chunk is the trailing usage report, allowed only after the
-      // finish reason.
-      if (!decode.finish_observed || !chunk.usage) {
-        return err(ErrorCategory::protocol,
-                   "OpenAI empty-choice chunk must carry post-finish usage");
-      }
+      // The usage report that ends a stream, or a chunk with nothing to read.
       apply_usage(chunk.usage, state.response.usage);
       return {};
+    }
+    if (chunk.id.empty() || chunk.object.empty()) {
+      return err(ErrorCategory::protocol,
+                 "OpenAI stream data with a choice is not a chat completion chunk");
     }
     return apply_choice(chunk);
   }

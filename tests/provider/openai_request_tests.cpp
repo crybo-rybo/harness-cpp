@@ -104,15 +104,42 @@ TEST_CASE("OpenAI request carries its endpoint and headers") {
   CHECK(header(*encoded, "authorization") == "Bearer sanitized-key");
 }
 
-TEST_CASE("OpenAI request omits max_tokens when the sampling value is unset") {
+TEST_CASE("OpenAI request omits max_completion_tokens when the sampling value is "
+          "unset") {
   const auto adapter = openai_adapter();
   auto model_request = request();
   model_request.sampling.max_tokens.reset();
 
   const auto encoded = adapter->make_request(openai_config(), model_request);
   REQUIRE(encoded);
+  CHECK(encoded->body.find("max_completion_tokens") == std::string::npos);
   CHECK(encoded->body.find("max_tokens") == std::string::npos);
   CHECK(encoded->body.find(R"("temperature":1.5)") != std::string::npos);
+}
+
+TEST_CASE("OpenAI request sends max_completion_tokens and leaves messages untouched "
+          "for every base URL") {
+  const auto adapter = openai_adapter();
+  auto model_request = request();
+  model_request.answer_format = std::make_shared<const AnswerFormat>(AnswerFormat{
+      .name = "answer",
+      .schema = {.text = R"({"type":"object","description":"shown"})"},
+      .wire_schema = {.text = R"({"type":"object"})"},
+  });
+  constexpr std::array bases{
+      "https://api.openai.com/v1",
+      "https://unit.openai.azure.com/openai/v1",
+      "http://localhost:11434/v1",
+      "https://gateway.test/api.openai.com/v1",
+  };
+  for (const auto* const base : bases) {
+    INFO(base);
+    const auto encoded = adapter->make_request(openai_config(base), model_request);
+    REQUIRE(encoded);
+    CHECK(encoded->body.contains(R"("max_completion_tokens":64)"));
+    CHECK_FALSE(encoded->body.contains(R"("max_tokens")"));
+    CHECK_FALSE(encoded->body.contains("shown"));
+  }
 }
 
 TEST_CASE("OpenAI request sends a configured seed and omits an unset one") {

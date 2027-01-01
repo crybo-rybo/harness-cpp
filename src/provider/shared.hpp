@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <expected>
 #include <harnesscpp/config.hpp>
 #include <memory>
@@ -60,6 +61,38 @@ template <class Encode>
     }
   }
   return {};
+}
+
+// Text an encoder builds instead of borrowing, owned for the length of one encode. A
+// deque never moves an element it already holds, so each view into it stays valid.
+using OwnedText = std::deque<std::string>;
+
+// What the model reads as a tool's result: the text itself when the result is a JSON
+// string, whose quotes and escapes would only be noise, and the JSON otherwise.
+[[nodiscard]] inline Result<std::string_view>
+tool_result_content(const schemacpp::Json& result, OwnedText& owned) {
+  const auto first = result.text.find_first_not_of(" \t\n\r");
+  if (first != std::string_view::npos && result.text[first] == '"') {
+    const auto value = schemacpp::JsonView::parse(result.text);
+    if (!value) {
+      auto error =
+          make_error(ErrorCategory::invalid_config,
+                     "tool result must be valid JSON: " + value.error().message);
+      error.json_location = value.error().location;
+      return std::unexpected(std::move(error));
+    }
+    const auto decoded = value->string();
+    if (!decoded) {
+      return err(ErrorCategory::invalid_config, "tool result must be valid JSON");
+    }
+    return owned.emplace_back(*decoded);
+  }
+  if (auto status = validate_json(result.text, ErrorCategory::invalid_config,
+                                  "tool result must be valid JSON");
+      !status) {
+    return std::unexpected(std::move(status.error()));
+  }
+  return result.text;
 }
 
 // `"strict":true` on a tool that asks for it. The member is left out otherwise, since

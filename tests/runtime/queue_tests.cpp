@@ -128,6 +128,37 @@ TEST_CASE("event queue admits or rejects a ToolCallEvent batch atomically") {
   CHECK(queue.push_batch({make_call("c3")}, one_call_bytes * 2));
 }
 
+TEST_CASE("event queue charges and releases ToolCallEvent argument_error bytes") {
+  harnesscpp::detail::EventQueue queue;
+  const auto turn_id = harnesscpp::TurnId{.value = 232};
+  harnesscpp::Error argument_error{
+      .category = harnesscpp::ErrorCategory::tool,
+      .message = "the arguments must be one JSON object",
+      .model_message = "the arguments must be one JSON object",
+  };
+  const auto error_bytes =
+      harnesscpp::detail::event_payload_bytes(harnesscpp::detail::WorkerEvent{
+          harnesscpp::detail::ErrorEvent{.turn_id = turn_id, .error = argument_error}});
+  auto make_bad_call = [&] {
+    return harnesscpp::detail::ToolCallEvent{
+        .turn_id = turn_id,
+        .call = {.id = "c1", .name = "fn", .arguments = {.text = "{}"}},
+        .argument_error = argument_error,
+    };
+  };
+  const auto expected =
+      harnesscpp::detail::content_payload_bytes(make_bad_call().call) + error_bytes;
+  CHECK(harnesscpp::detail::event_payload_bytes(
+            harnesscpp::detail::WorkerEvent{make_bad_call()}) == expected);
+  CHECK_FALSE(queue.push_batch({make_bad_call()}, expected - 1));
+  CHECK(queue.size() == 0);
+  REQUIRE(queue.push_batch({make_bad_call()}, expected));
+  const auto popped = queue.try_pop();
+  REQUIRE(popped);
+  queue.release(*popped);
+  CHECK(queue.push_batch({make_bad_call()}, expected));
+}
+
 TEST_CASE("event queue batch honors a reduced limit after ownership transfers") {
   harnesscpp::detail::EventQueue queue;
   const auto turn_id = harnesscpp::TurnId{.value = 233};

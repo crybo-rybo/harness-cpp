@@ -70,12 +70,10 @@ retry_delay(const RetryPolicy& policy, const std::uint32_t failed_attempt,
                                       std::max(failed_attempt, std::uint32_t{1}));
   const auto factor = 1.0 + (std::clamp(policy.jitter_ratio, 0.0, 1.0) *
                              std::clamp(jitter_sample, -1.0, 1.0));
-  auto delay = std::chrono::milliseconds{
-      std::max(saturating_round(base, factor), MillisecondsRep{0})};
-  if (retry_after) {
-    delay = std::max(delay, std::max(*retry_after, std::chrono::milliseconds{0}));
-  }
-  return std::min(delay, max_backoff);
+  const auto backoff =
+      std::min(std::chrono::milliseconds{saturating_round(base, factor)}, max_backoff);
+  // The server refuses a retry that comes before its own delay, so nothing shortens it.
+  return std::max(backoff, retry_after.value_or(std::chrono::milliseconds{0}));
 }
 
 } // namespace harnesscpp::detail

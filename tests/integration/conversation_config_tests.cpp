@@ -102,7 +102,9 @@ struct SentSettings {
       .model = member(body, "model"),
       .temperature = member(body, "temperature"),
       .top_p = member(body, "top_p"),
-      .max_tokens = member(body, "max_tokens"),
+      .max_tokens =
+          member(body, dialect == ProviderDialect::anthropic ? "max_tokens"
+                                                             : "max_completion_tokens"),
       .seed = member(body, "seed"),
   };
   if (const auto tools = body.find("tools")) {
@@ -202,7 +204,7 @@ TEST_CASE("a partial Harness sampling initializer keeps the default token limit"
   REQUIRE(sent.size() == 1);
   const auto settings = settings_in(sent[0], dialect);
   CHECK(settings.temperature == "0.5");
-  CHECK(settings.max_tokens == "1024");
+  CHECK(settings.max_tokens == "4096");
 }
 
 TEST_CASE("ConversationConfig::sampling inherits unset fields from Config::sampling") {

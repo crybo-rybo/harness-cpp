@@ -49,9 +49,9 @@ struct SamplingConfig {
   /// When unset, the field is omitted from provider requests so the provider,
   /// server, or model default applies. When set, its valid range is dialect-specific:
   /// `[0, 1]` for the Anthropic dialect and `[0, 2]` for the OpenAI-compatible
-  /// dialect.
+  /// dialect. Current Claude models reject any value, so leave it unset for them.
   std::optional<double> temperature{};
-  /// Optional nucleus-sampling probability.
+  /// Optional nucleus-sampling probability. Current Claude models reject it too.
   std::optional<double> top_p{};
   /// Optional maximum number of output tokens requested from the provider. A
   /// reasoning model's reasoning counts toward it.
@@ -60,11 +60,11 @@ struct SamplingConfig {
   /// that the limit leaves unusable, such as half a tool call, fails the turn with
   /// ErrorCategory::resource_limit.
   ///
-  /// Defaults to 1024, including when only other sampling fields are initialized.
+  /// Defaults to 4096, including when only other sampling fields are initialized.
   /// The Anthropic Messages API requires this field. OpenAI-compatible servers
-  /// receive it as `max_tokens` when set. Reset it to use the server
+  /// receive it as `max_completion_tokens` when set. Reset it to use the server
   /// default there. Both dialects reject zero.
-  std::optional<std::uint32_t> max_tokens{1024};
+  std::optional<std::uint32_t> max_tokens{4096};
   /// Optional sampling seed, for repeatable experiments against one server.
   ///
   /// The OpenAI-compatible dialect sends it as `seed` when set and omits the field
@@ -82,9 +82,12 @@ struct RetryPolicy {
   std::uint32_t max_attempts{3};
   /// Backoff before the second attempt.
   std::chrono::milliseconds initial_backoff{250};
-  /// Maximum backoff between attempts.
+  /// Maximum backoff harness-cpp chooses between attempts. A longer delay that the
+  /// server asks for with `Retry-After` is waited out in full.
   std::chrono::milliseconds max_backoff{10'000};
-  /// Maximum elapsed retry window for one model request.
+  /// Maximum elapsed retry window for one model request. When the next attempt would
+  /// start after it, the turn fails at once; Error::retry_after then holds the delay
+  /// the server asked for, if any.
   std::chrono::milliseconds max_elapsed{30'000};
   /// Fractional random variation applied to calculated backoffs.
   double jitter_ratio{0.2};
@@ -158,7 +161,7 @@ struct Config {
   std::string model{};
   /// Wire protocol selected for this Harness.
   ProviderDialect dialect{ProviderDialect::anthropic};
-  /// Sampling parameters; max_tokens defaults to 1024. A ConversationConfig can
+  /// Sampling parameters; max_tokens defaults to 4096. A ConversationConfig can
   /// override individual fields.
   SamplingConfig sampling{};
   /// Reasoning behavior requested from the provider.
