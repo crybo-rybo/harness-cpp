@@ -18,9 +18,9 @@
 #include <utility>
 #include <vector>
 
-// What harnesscpp does with a reflected tool or a typed answer: how a schemacpp
+// What harness-cpp does with a reflected tool or a typed answer: how a schemacpp
 // handler lowers into the registry, how its results and failures reach the model
-// and the host, and which category harnesscpp gives its errors. The codec itself, its
+// and the host, and which category harness-cpp gives its errors. The codec itself, its
 // schemas, and its decode rules are tested in schemacpp's repository.
 namespace {
 
@@ -114,7 +114,7 @@ TEST_CASE("a reflected tool's decode failure keeps schemacpp's texts and issues"
   auto handler = make_tool_handler<PresenceArguments>([](PresenceArguments) {});
   auto missing = handler({}, schemacpp::Json{.text = R"({"required":"Detroit"})"});
   REQUIRE_FALSE(missing);
-  // schemacpp words the failure; harnesscpp files it under its tool category and
+  // schemacpp words the failure; harness-cpp files it under its tool category and
   // carries the issues to the host.
   CHECK(missing.error().category == harnesscpp::ErrorCategory::tool);
   CHECK(missing.error().model_message == "$.nullable is a required member");
@@ -476,7 +476,7 @@ TEST_CASE("attachment errors distinguish type, Base64 spelling and decoded size"
 }
 
 TEST_CASE("response_format validators report a rejected answer as invalid_argument") {
-  // schemacpp's errors carry no category; harnesscpp files a rejected typed answer
+  // schemacpp's errors carry no category; harness-cpp files a rejected typed answer
   // under invalid_argument, with the decoder's host and model texts.
   auto format = harnesscpp::response_format<PresenceArguments>();
   REQUIRE(format.validate);

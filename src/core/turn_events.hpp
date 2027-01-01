@@ -20,7 +20,7 @@ using MachineTimePoint = std::chrono::steady_clock::time_point;
 
 // What the host thread does with a published call. Only `tool` reaches a handler,
 // the per-turn call limit, and the host's tool hooks; the other two are calls to
-// a typed turn's response tool, which harnesscpp answers itself.
+// a typed turn's response tool, which harness-cpp answers itself.
 enum class ToolCallRole : std::uint8_t {
   // A registered (or unknown) tool: dispatched as usual.
   tool,

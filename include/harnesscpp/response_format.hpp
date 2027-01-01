@@ -16,7 +16,7 @@ namespace harnesscpp {
 
 namespace detail {
 
-/// Reports a decode failure of a typed answer as harnesscpp reports a rejected answer:
+/// Reports a decode failure of a typed answer as harness-cpp reports a rejected answer:
 /// ErrorCategory::invalid_argument, with schemacpp's host and model texts and
 /// its structured issues.
 [[nodiscard]] inline Error answer_error(schemacpp::Error error) {
@@ -30,7 +30,7 @@ namespace detail {
 /// Builds the response format a typed turn asks for: the model answers with an
 /// `Answer`.
 ///
-/// The response tool is named `respond` and carries harnesscpp's default description,
+/// The response tool is named `respond` and carries harness-cpp's default description,
 /// its input schema is schemacpp::input_schema_v<Answer, Mode>, and its validator
 /// decodes each candidate answer with schemacpp::decode<Answer>() under
 /// `options` (strict by default; `options` never changes the generated schema). A

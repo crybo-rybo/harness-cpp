@@ -13,9 +13,7 @@ Conversation::~Conversation() = default;
 Conversation::Conversation(Conversation&&) noexcept = default;
 Conversation& Conversation::operator=(Conversation&&) noexcept = default;
 
-// No ConversationConfig is rejected today; see the create() contract in
-// include/harnesscpp/conversation.hpp before adding a check here.
-Result<Conversation> Conversation::create(ConversationConfig config) {
+Conversation Conversation::create(ConversationConfig config) {
   auto impl = std::make_shared<Impl>();
   impl->payload_bytes = config.system_prompt.size();
   impl->config = std::move(config);

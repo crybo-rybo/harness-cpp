@@ -1,6 +1,6 @@
 // Typed turns end to end: the real worker, provider encoders and decoders, turn
 // machine, pump, and HTTP transport, against a scripted server. Like the rest of
-// this suite it reaches harnesscpp through the installed public surface alone.
+// this suite it reaches harness-cpp through the installed public surface alone.
 #include "support/harness_test_support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -143,7 +143,7 @@ TEST_CASE(
   server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream({respond(
       "toolu_1", R"({"first":{"supported":true},"second":{"supported":false}})")})));
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   auto answer =
       unwrap(harness.ask<Comparison, compact>(conversation, "Compare claims"));
   CHECK(answer.value.first.supported);
@@ -179,7 +179,7 @@ TEST_CASE("reflected tool calls and ask use canonical raw fields after a correct
     received = batch;
     return batch;
   }));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   auto answer = unwrap(harness.ask<Batch>(conversation, "Echo this batch"));
   REQUIRE(received);
   for (const auto* batch : {&*received, &answer.value}) {
@@ -229,7 +229,7 @@ TEST_CASE("send delivers empty raw containers and an unrestricted scalar") {
       server_config(server, harnesscpp::ProviderDialect::openai_compatible)));
   REQUIRE(
       harness.tools().add<Batch, compact>({.name = "echo"}, [](Batch b) { return b; }));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   std::optional<harnesscpp::Result<harnesscpp::Answered<Batch>>> finished;
   auto turn = unwrap(harness.send<Batch, compact>(
       conversation, "Get a batch",
@@ -261,7 +261,7 @@ TEST_CASE("a duplicate inside an opaque answer is rejected before normalization"
       "call",
       R"({"metadata":{},"records":[{"private":1,"\u0070rivate":2}],"extra":null})")})));
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   const auto result = harness.ask<Batch>(conversation, "Get a batch");
   REQUIRE_FALSE(result);
   CHECK(result.error().category == harnesscpp::ErrorCategory::protocol);
@@ -298,7 +298,7 @@ TEST_CASE("ask decodes an Anthropic answer and the next turn re-encodes it") {
   server.enqueue(
       scripted_response(harnesscpp::testing::anthropic_text_stream("Anything else?")));
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   auto answered =
       unwrap(harness.ask<Verdict>(conversation, "Is the moon made of cheese?"));
@@ -342,7 +342,7 @@ TEST_CASE("send<T> completes an OpenAI-compatible answer that persists and repla
       scripted_response(harnesscpp::testing::openai_text_stream("Anything else?")));
   auto harness = unwrap(harnesscpp::Harness::create(
       server_config(server, harnesscpp::ProviderDialect::openai_compatible)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   std::string streamed;
   std::optional<harnesscpp::Result<harnesscpp::Answered<Verdict>>> finished;
@@ -390,7 +390,7 @@ TEST_CASE("an invalid answer goes back to the model, which corrects it") {
   server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
       {respond("toolu_2", valid_answer)}, "msg_second")));
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   const auto answered =
       unwrap(harness.ask<Verdict>(conversation, "Is the moon made of cheese?"));
@@ -419,7 +419,7 @@ TEST_CASE("an answer's constraints and validators reach the model, and ask runs 
   server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
       {respond("toolu_2", valid_answer)}, "msg_second")));
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   reason_checks = 0;
 
   const auto answered =
@@ -448,7 +448,7 @@ TEST_CASE("send<T> delivers the answer its validator kept, so validators run onc
   server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
       {respond("toolu_2", valid_answer)}, "msg_second")));
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   reason_checks = 0;
 
   std::optional<harnesscpp::Result<harnesscpp::Answered<CheckedVerdict>>> finished;
@@ -481,7 +481,7 @@ TEST_CASE("send<T> delivers a failed typed turn as its error") {
   server.enqueue(
       scripted_response(harnesscpp::testing::anthropic_text_stream("It is rock.")));
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   std::optional<harnesscpp::Result<harnesscpp::Answered<Verdict>>> finished;
   auto turn = unwrap(harness.send<Verdict>(
@@ -511,7 +511,7 @@ TEST_CASE("ask reports malformed Base64 and accepts the corrected bytes") {
   server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
       {respond("ok", R"({"data":"SGk=","empty":"","binary":"AP+A"})")})));
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   const auto answer = unwrap(harness.ask<Reply>(conversation, "Get the attachments"));
   CHECK(answer.completion.answer_attempt_count == 2);
   CHECK(answer.value.empty.empty());
@@ -548,7 +548,7 @@ TEST_CASE("ask retries a member validator rejection and runs it once for the acc
   server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
       {respond("toolu_2", valid_answer)}, "msg_second")));
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   member_verdict_checks = 0;
 
   const auto answered = unwrap(
@@ -583,7 +583,7 @@ TEST_CASE("an Anthropic follow-up after a rejected answer alternates roles") {
   server.enqueue(
       scripted_response(harnesscpp::testing::anthropic_text_stream("Anything else?")));
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   const auto answered =
       unwrap(harness.ask<Verdict>(conversation, "Is the moon made of cheese?"));
@@ -631,7 +631,7 @@ TEST_CASE("the per-turn call limit tells a typed turn to finish on its response 
   auto config = server_config(server, harnesscpp::ProviderDialect::openai_compatible);
   config.max_tool_calls_per_turn = 1;
   auto harness = unwrap(harnesscpp::Harness::create(config, std::move(tools)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   std::vector<std::string> validated;
   const auto completion = unwrap(harness.send_and_wait_structured(
@@ -653,7 +653,7 @@ TEST_CASE("the per-turn call limit tells a typed turn to finish on its response 
   const auto requests = server.requests();
   REQUIRE(requests.size() == 2);
   CHECK(contains(requests[0].body, R"("name":"verdict")"));
-  // An empty description selects harnesscpp's instruction for the response tool.
+  // An empty description selects harness-cpp's instruction for the response tool.
   CHECK(contains(requests[0].body, "exactly once, on its own"));
   const auto& follow_up = requests[1].body;
   CHECK(contains(follow_up, R"("tool_choice":"required")"));
@@ -680,7 +680,7 @@ TEST_CASE("Anthropic typed turns past max_tool_calls_per_turn keep tool_choice a
   auto config = server_config(server);
   config.max_tool_calls_per_turn = 1;
   auto harness = unwrap(harnesscpp::Harness::create(config, std::move(tools)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   const auto answered =
       unwrap(harness.ask<Verdict>(conversation, "Is the moon made of cheese?"));
@@ -703,7 +703,7 @@ TEST_CASE("send_structured rejects a response format that cannot be offered") {
                                      [](LookupArguments) { return 1; }));
   auto harness =
       unwrap(harnesscpp::Harness::create(server_config(server), std::move(tools)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   const auto rejected = [&](harnesscpp::ResponseFormat format) {
     const auto turn =
@@ -745,7 +745,7 @@ TEST_CASE("hand-written tool and response schemas reach the model in their own o
   const auto manifest = unwrap(harness.tools().to_json());
   CHECK(manifest.text.contains(expected));
 
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   std::string validated;
   REQUIRE(harness.send_and_wait_structured(
       conversation, "List the parts",
@@ -783,7 +783,7 @@ TEST_CASE("a strict typed answer is sent for enforcement and still validated") {
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
   REQUIRE(harness.tools().add<LookupArguments>({.name = "lookup"},
                                                [](LookupArguments) { return 1; }));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
 
   const auto answered = unwrap(
       harness.ask<CheckedVerdict, strict>(conversation, "Is the moon made of cheese?"));
@@ -810,7 +810,7 @@ TEST_CASE("ask<T> honors DecodeOptions without changing the response schema") {
   server.enqueue(scripted_response(harnesscpp::testing::anthropic_tool_stream(
       {respond("toolu_1", coerced_json)}, "msg_first")));
   auto harness = unwrap(harnesscpp::Harness::create(server_config(server)));
-  auto conversation = unwrap(harnesscpp::Conversation::create());
+  auto conversation = harnesscpp::Conversation::create();
   reason_checks = 0;
 
   const auto answered = unwrap(
@@ -848,7 +848,7 @@ TEST_CASE("send<T> honors DecodeOptions for coerced answers") {
         {respond("call_2", strict_json)}, "chatcmpl-2")));
     auto harness = unwrap(harnesscpp::Harness::create(
         server_config(server, harnesscpp::ProviderDialect::openai_compatible)));
-    auto conversation = unwrap(harnesscpp::Conversation::create());
+    auto conversation = harnesscpp::Conversation::create();
 
     std::optional<harnesscpp::Result<harnesscpp::Answered<CoercedVerdict>>> finished;
     auto turn = unwrap(harness.send<CoercedVerdict>(
@@ -871,7 +871,7 @@ TEST_CASE("send<T> honors DecodeOptions for coerced answers") {
         {respond("call_1", coerced_json)}, "chatcmpl-1")));
     auto harness = unwrap(harnesscpp::Harness::create(
         server_config(server, harnesscpp::ProviderDialect::openai_compatible)));
-    auto conversation = unwrap(harnesscpp::Conversation::create());
+    auto conversation = harnesscpp::Conversation::create();
     reason_checks = 0;
 
     std::optional<harnesscpp::Result<harnesscpp::Answered<CoercedVerdict>>> finished;

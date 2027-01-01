@@ -83,12 +83,7 @@ int main() {
     return 1;
   }
   auto conversation = harnesscpp::Conversation::create();
-  if (!conversation) {
-    std::cerr << harnesscpp::describe(conversation.error()) << '\n';
-    return 1;
-  }
-  const auto reply =
-      harness->ask<batches::Receipt>(*conversation, "Summarize batch A7");
+  const auto reply = harness->ask<batches::Receipt>(conversation, "Summarize batch A7");
   if (!reply) {
     std::cerr << harnesscpp::describe(reply.error()) << '\n';
     return 1;

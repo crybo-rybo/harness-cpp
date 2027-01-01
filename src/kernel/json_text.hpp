@@ -6,9 +6,9 @@
 #include <schemacpp/json.hpp>
 #include <string_view>
 
-// harnesscpp's text-level JSON operations, which the rest of src/ uses. harnesscpp has
-// no JSON implementation of its own: these are thin layers over schemacpp's public
-// C++23 JSON core (<schemacpp/json.hpp>) that report a failure as a harnesscpp Error
+// harness-cpp's text-level JSON operations, which the rest of src/ uses. harness-cpp
+// has no JSON implementation of its own: these are thin layers over schemacpp's public
+// C++23 JSON core (<schemacpp/json.hpp>) that report a failure as a harness-cpp Error
 // under the caller's category. Outside them, parsed JSON is read through
 // schemacpp::JsonView and typed values through schemacpp's codec.
 //

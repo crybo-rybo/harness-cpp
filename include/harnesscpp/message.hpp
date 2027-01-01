@@ -64,12 +64,12 @@ using ContentBlock = std::variant<TextBlock, ToolCallBlock, ToolResultBlock>;
 /// `arguments` and `result` spliced as JSON values rather than quoted. Every member
 /// has an initializer, so decode() uses it for absent members by default.
 /// Conversation::from_json() enables `require_all_members` and `canonicalize_json`
-/// to require explicit fields and normalize `arguments` and `result`. harnesscpp then
+/// to require explicit fields and normalize `arguments` and `result`. harness-cpp then
 /// checks role and block rules.
 struct Message {
   /// Author of this message.
   Role role{Role::user};
-  /// Ordered content blocks, as the provider dialect reported or harnesscpp produced
+  /// Ordered content blocks, as the provider dialect reported or harness-cpp produced
   /// them.
   std::vector<ContentBlock> content{};
 };
