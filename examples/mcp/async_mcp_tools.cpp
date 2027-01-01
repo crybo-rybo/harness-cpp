@@ -150,10 +150,41 @@ struct QueuedCancelHook {
   std::optional<std::stop_callback<std::function<void()>>> callback{};
 };
 
+enum class CallState : std::uint8_t {
+  running,
+  completed,
+  timed_out,
+  shut_down,
+};
+
 struct ActiveCall {
+  explicit ActiveCall(const std::chrono::steady_clock::time_point deadline =
+                          std::chrono::steady_clock::time_point::max()) noexcept
+      : total_deadline(deadline) {}
+
   std::stop_source call_stop{};
-  std::atomic<bool> total_timed_out{false};
-  std::atomic<bool> finished{false};
+  const std::chrono::steady_clock::time_point total_deadline;
+  std::atomic<CallState> state{CallState::running};
+
+  [[nodiscard]] bool is_expired(const std::chrono::steady_clock::time_point now =
+                                    std::chrono::steady_clock::now()) const noexcept {
+    return total_deadline != std::chrono::steady_clock::time_point::max() &&
+           now >= total_deadline;
+  }
+
+  [[nodiscard]] bool is_inactive() const noexcept {
+    return state.load(std::memory_order_acquire) != CallState::running || is_expired();
+  }
+
+  // Transitions running -> target at most once and returns the winning state.
+  CallState finish_as(const CallState target) noexcept {
+    CallState expected = CallState::running;
+    if (state.compare_exchange_strong(expected, target, std::memory_order_acq_rel,
+                                      std::memory_order_acquire)) {
+      return target;
+    }
+    return expected;
+  }
 };
 
 struct DeadlineEntry {
@@ -316,8 +347,7 @@ struct AsyncMcpExecutor::State final
 
     std::size_t delivered = 0;
     for (const auto& entry : batch) {
-      if (entry.stop_token.stop_requested() ||
-          entry.active->finished.load(std::memory_order_acquire) ||
+      if (entry.stop_token.stop_requested() || entry.active->is_inactive() ||
           is_progress_stopping()) {
         continue;
       }
@@ -406,7 +436,12 @@ private:
         if (job->client_index < clients_.size()) {
           client = clients_[job->client_index];
         }
-        active = std::make_shared<ActiveCall>();
+        const auto deadline =
+            (job->policy.total_timeout &&
+             *job->policy.total_timeout > std::chrono::milliseconds{0})
+                ? steady_deadline(*job->policy.total_timeout)
+                : std::chrono::steady_clock::time_point::max();
+        active = std::make_shared<ActiveCall>(deadline);
         active_calls_.emplace(job->id, active);
         ++active_count_;
         if (!job->concurrent) {
@@ -436,13 +471,14 @@ private:
                    std::shared_ptr<ActiveCall> active) {
     struct FinishGuard {
       ActiveCall* call;
-      ~FinishGuard() { call->finished.store(true, std::memory_order_release); }
+      ~FinishGuard() { static_cast<void>(call->finish_as(CallState::completed)); }
     } finish_guard{active.get()};
 
     if (job.reply.cancelled()) {
       return;
     }
     if (is_stopping() || !client) {
+      static_cast<void>(active->finish_as(CallState::shut_down));
       static_cast<void>(job.reply.fail(
           host_only_tool_error("MCP executor shut down before tool call started")));
       return;
@@ -453,9 +489,8 @@ private:
         job.reply_stop, [active] { active->call_stop.request_stop(); });
 
     bool deadline_armed = false;
-    if (job.policy.total_timeout &&
-        *job.policy.total_timeout > std::chrono::milliseconds{0}) {
-      if (!arm_deadline(job.id, active, *job.policy.total_timeout)) {
+    if (active->total_deadline != std::chrono::steady_clock::time_point::max()) {
+      if (!arm_deadline(job.id, active)) {
         if (!job.reply.cancelled()) {
           static_cast<void>(job.reply.fail(host_only_tool_error(
               is_stopping() ? "MCP executor shut down before tool call started"
@@ -493,11 +528,12 @@ private:
 
     auto result = client->call_tool(job.remote_name, job.arguments, mcp_call);
 
-    // Mark the call finished and purge any queued progress before resolving
-    // job.reply so completed, failed, or cancelled calls never deliver stale
-    // updates even if the turn stays active or drain_progress() already
-    // swapped a batch.
-    active->finished.store(true, std::memory_order_release);
+    // Atomically lock in one terminal state (enforcing total deadline even if the
+    // timer thread lagged or the transport returned success after stop/shutdown)
+    // and purge queued progress before resolving job.reply.
+    const CallState desired =
+        active->is_expired() ? CallState::timed_out : CallState::completed;
+    const CallState terminal = active->finish_as(desired);
     purge_progress(job.id);
 
     if (deadline_armed) {
@@ -509,25 +545,27 @@ private:
       return;
     }
 
+    if (terminal == CallState::timed_out) {
+      static_cast<void>(job.reply.fail(host_only_tool_error(
+          "MCP tool '" + job.remote_name + "' exceeded total deadline")));
+      return;
+    }
+
+    if (terminal == CallState::shut_down) {
+      static_cast<void>(job.reply.fail(host_only_tool_error(
+          "MCP executor shut down while tool '" + job.remote_name + "' was running")));
+      return;
+    }
+
     if (!result) {
       const auto& error = result.error();
-      if (error.fault == mcp::Fault::cancelled) {
-        if (active->total_timed_out.load(std::memory_order_acquire)) {
-          static_cast<void>(job.reply.fail(host_only_tool_error(
-              "MCP tool '" + job.remote_name + "' exceeded total deadline")));
-        } else if (is_stopping()) {
-          static_cast<void>(job.reply.fail(
-              host_only_tool_error("MCP executor shut down while tool '" +
-                                   job.remote_name + "' was running")));
-        } else if (!job.reply.cancelled()) {
-          static_cast<void>(job.reply.fail(host_only_tool_error(error.message)));
-        }
-        return;
-      }
       if (error.fault == mcp::Fault::timeout) {
         static_cast<void>(job.reply.fail(
             host_only_tool_error("MCP tool '" + job.remote_name +
                                  "' inactivity timeout: " + error.message)));
+        return;
+      }
+      if (error.fault == mcp::Fault::cancelled && job.reply.cancelled()) {
         return;
       }
       static_cast<void>(job.reply.fail(host_only_tool_error(error.message)));
@@ -537,8 +575,8 @@ private:
     resolve_mcp_tool_result(std::move(*result), job.reply);
   }
 
-  bool arm_deadline(const std::uint64_t job_id, std::shared_ptr<ActiveCall> active,
-                    const std::chrono::milliseconds timeout) {
+  bool arm_deadline(const std::uint64_t job_id, std::shared_ptr<ActiveCall> active) {
+    const auto deadline = active->total_deadline;
     const std::scoped_lock lock{timer_mutex_};
     if (timer_stopping_) {
       return false;
@@ -551,7 +589,7 @@ private:
       }
     }
     deadlines_.push_back(DeadlineEntry{
-        .deadline = steady_deadline(timeout),
+        .deadline = deadline,
         .job_id = job_id,
         .active = std::move(active),
     });
@@ -592,19 +630,21 @@ private:
         timer_cv_.wait_until(lock, next_deadline);
         continue;
       }
-      std::vector<std::shared_ptr<ActiveCall>> expired;
+      std::vector<std::pair<std::uint64_t, std::shared_ptr<ActiveCall>>> expired;
       for (auto it = deadlines_.begin(); it != deadlines_.end();) {
         if (it->deadline <= now) {
-          expired.push_back(std::move(it->active));
+          expired.emplace_back(it->job_id, std::move(it->active));
           it = deadlines_.erase(it);
         } else {
           ++it;
         }
       }
       lock.unlock();
-      for (const auto& call : expired) {
-        call->total_timed_out.store(true, std::memory_order_release);
-        call->call_stop.request_stop();
+      for (const auto& [job_id, call] : expired) {
+        if (call->finish_as(CallState::timed_out) == CallState::timed_out) {
+          purge_progress(job_id);
+          call->call_stop.request_stop();
+        }
       }
       lock.lock();
     }
@@ -616,14 +656,13 @@ private:
                        const std::stop_token& reply_stop,
                        const std::shared_ptr<ActiveCall>& active,
                        const mcp::ProgressReport& report) {
-    if (reply_stop.stop_requested() ||
-        active->finished.load(std::memory_order_acquire) ||
+    if (reply_stop.stop_requested() || active->is_inactive() ||
         !has_progress_callback_.load(std::memory_order_acquire)) {
       return;
     }
     const std::scoped_lock lock{progress_mutex_};
     if (progress_stopping_ || !progress_callback_ || reply_stop.stop_requested() ||
-        active->finished.load(std::memory_order_acquire)) {
+        active->is_inactive()) {
       return;
     }
     for (auto& existing : progress_queue_) {
@@ -634,8 +673,7 @@ private:
     }
     if (progress_queue_.size() >= max_pending_progress_) {
       std::erase_if(progress_queue_, [](const PendingProgress& entry) {
-        return entry.stop_token.stop_requested() ||
-               entry.active->finished.load(std::memory_order_acquire);
+        return entry.stop_token.stop_requested() || entry.active->is_inactive();
       });
     }
     if (progress_queue_.size() >= max_pending_progress_) {
@@ -692,6 +730,15 @@ private:
       workers.swap(workers_);
     }
 
+    // Mark still-running calls as shut down (preserving any call that already
+    // finished before shutdown began) and request cooperative cancellation on
+    // their MCP transports before joining workers.
+    for (const auto& active : active_snapshot) {
+      if (active->finish_as(CallState::shut_down) == CallState::shut_down) {
+        active->call_stop.request_stop();
+      }
+    }
+
     // Stop and join the total-deadline watcher thread.
     std::jthread timer_thread;
     {
@@ -716,10 +763,6 @@ private:
     }
     dropped_callback.reset();
 
-    // Cancel all in-flight MCP calls and wake all workers.
-    for (const auto& active : active_snapshot) {
-      active->call_stop.request_stop();
-    }
     cv_.notify_all();
 
     // Destroy queued cancel hooks and fail queued calls outside all locks.

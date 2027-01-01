@@ -14,6 +14,7 @@
 #include <harnesscpp/testing/scripted_server.hpp>
 #include <harnesscpp/testing/streams.hpp>
 #include <iostream>
+#include <mcp/channel.hpp>
 #include <mcp/content.hpp>
 #include <mcp/server.hpp>
 #include <memory>
@@ -1965,6 +1966,379 @@ void test_callback_shutdown_and_executor_replacement() {
   executor->shutdown();
 }
 
+// 11. Delayed-flush MCP transport returning late progress and a late successful
+// response after (A) total deadline expiry (including pre-expiry progress already
+// swapped into a drain batch) and (B) executor shutdown with a surviving Harness
+// (preserving an already-completed call).
+void test_delayed_transport_deadline_and_shutdown() {
+  struct DelayedControl {
+    Gate long_entered;
+    Gate long_release;
+    Gate short_entered;
+    Gate short_release;
+    std::atomic<bool> wait_for_long_before_short_pre{false};
+    std::atomic<bool> emit_short_pre_progress{false};
+    std::atomic<bool> emit_short_late_progress{false};
+    std::atomic<int> delayed_calls{0};
+    std::atomic<int> fast_calls{0};
+  };
+
+  class DelayedFlushChannel final : public mcp::Channel {
+  public:
+    DelayedFlushChannel(const mcp::Server& server,
+                        std::shared_ptr<DelayedControl> control)
+        : connection_(server), control_(std::move(control)) {}
+
+    mcp::Reply<void> open(mcp::Incoming& incoming) override {
+      incoming_ = &incoming;
+      return {};
+    }
+
+    mcp::Reply<void> send(const mcp::Outgoing& msg) override {
+      if (msg.method != "tools/call" || msg.name == "fast_ok") {
+        if (msg.method == "tools/call" && msg.name == "fast_ok") {
+          control_->fast_calls.fetch_add(1, std::memory_order_relaxed);
+        }
+        std::optional<std::string> reply;
+        {
+          const std::scoped_lock lock{conn_mutex_};
+          reply = connection_.handle(msg.message);
+        }
+        if (reply && incoming_) {
+          incoming_->message(*reply);
+        }
+        return {};
+      }
+
+      const std::string id_text{msg.id};
+      const auto emit_progress = [&](const double progress,
+                                     const std::string_view label) {
+        if (incoming_ != nullptr && !id_text.empty()) {
+          incoming_->message(
+              R"({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":)" +
+              id_text + R"(,"progress":)" + std::to_string(progress) +
+              R"(,"total":2,"message":")" + std::string{label} + R"("}})");
+        }
+      };
+
+      if (msg.name == "long_hold") {
+        emit_progress(1.0, "long-pre");
+        control_->long_entered.open();
+        static_cast<void>(control_->long_release.wait_plain());
+        std::optional<std::string> reply;
+        {
+          const std::scoped_lock lock{conn_mutex_};
+          reply = connection_.handle(msg.message);
+        }
+        if (reply && incoming_) {
+          incoming_->message(*reply);
+        }
+        return {};
+      }
+
+      // msg.name == "delayed_ok": simulates a transport that delays flushing until
+      // after a cooperative stop/deadline/shutdown, then delivers late progress and
+      // a late successful response.
+      control_->delayed_calls.fetch_add(1, std::memory_order_relaxed);
+      if (control_->wait_for_long_before_short_pre.load(std::memory_order_acquire)) {
+        static_cast<void>(control_->long_entered.wait_plain());
+      }
+      if (control_->emit_short_pre_progress.load(std::memory_order_acquire)) {
+        emit_progress(1.0, "short-pre");
+      }
+      control_->short_entered.open();
+      static_cast<void>(control_->short_release.wait_plain());
+      if (control_->emit_short_late_progress.load(std::memory_order_acquire)) {
+        emit_progress(2.0, "late-after-stop");
+      }
+      std::optional<std::string> reply;
+      {
+        const std::scoped_lock lock{conn_mutex_};
+        reply = connection_.handle(msg.message);
+      }
+      if (reply && incoming_) {
+        incoming_->message(*reply);
+      }
+      return {};
+    }
+
+    bool abandon(std::string_view) override { return false; }
+
+    void close() override {
+      control_->long_release.open();
+      control_->short_release.open();
+      incoming_ = nullptr;
+    }
+
+  private:
+    std::mutex conn_mutex_{};
+    mcp::Connection connection_;
+    std::shared_ptr<DelayedControl> control_;
+    mcp::Incoming* incoming_{nullptr};
+  };
+
+  struct DelayedServer {
+    [[= mcp::tool{"Returns immediately"}]] std::string fast_ok() { return "fast-ok"; }
+    [[= mcp::tool{"Long gated call"}]] std::string long_hold() { return "long-ok"; }
+    [[= mcp::tool{"Delayed flush call"}]] std::string delayed_ok() {
+      return "delayed-success";
+    }
+  };
+
+  // Part A (B5): Delayed transport flushes late progress + late success AFTER total
+  // deadline expiry; both pre-expiry batched progress and post-expiry progress must
+  // be suppressed and the call must fail with total deadline (distinct from
+  // inactivity) with no retries.
+  {
+    auto impl = std::make_shared<DelayedServer>();
+    mcp::Server server{"delayed-b5", "1"};
+    server.add(impl);
+    auto control = std::make_shared<DelayedControl>();
+    control->wait_for_long_before_short_pre.store(true, std::memory_order_release);
+    control->emit_short_pre_progress.store(true, std::memory_order_release);
+
+    auto client_reply =
+        mcp::Client::open(std::make_unique<DelayedFlushChannel>(server, control),
+                          {.name = "test", .version = "1", .timeout = 5s});
+    require(client_reply.has_value(), "DelayedFlushChannel open failed (B5)");
+    auto client = std::make_shared<mcp::Client>(std::move(*client_reply));
+
+    std::vector<mcp_async::ProgressEvent> delivered;
+    std::chrono::steady_clock::time_point expire_target{};
+    auto executor = mcp_async::AsyncMcpExecutor::create({
+        .max_concurrency = 2,
+        .max_pending = 4,
+        .on_progress =
+            [&](const mcp_async::ProgressEvent& event) {
+              delivered.push_back(event);
+              if (event.call_id == "dt-long") {
+                // Wait past dt-short's 50ms total deadline before drain_progress()
+                // advances to dt-short's pre-expiry entry in the same batch.
+                std::mutex m;
+                std::condition_variable cv;
+                std::unique_lock lk{m};
+                cv.wait_until(lk, expire_target);
+              }
+            },
+    });
+    require(executor.has_value(), "executor create failed (B5)");
+
+    harnesscpp::ToolRegistry tools;
+    require(executor
+                ->bind_tools(tools, client,
+                             {.prefix = "long__",
+                              .allowlist = std::vector<std::string>{"long_hold"},
+                              .inactivity_timeout = 5000ms,
+                              .total_timeout = 5000ms})
+                .has_value(),
+            "long bind failed (B5)");
+    require(executor
+                ->bind_tools(tools, client,
+                             {.prefix = "short__",
+                              .allowlist = std::vector<std::string>{"delayed_ok"},
+                              .inactivity_timeout = 5000ms,
+                              .total_timeout = 50ms})
+                .has_value(),
+            "short bind failed (B5)");
+
+    auto provider = testing::ScriptedServer::create();
+    require(provider.has_value(), "ScriptedServer create failed (B5)");
+    enqueue_match(
+        *provider, "delayed deadline",
+        testing::anthropic_tool_stream({
+            {.id = "dt-long", .name = "long__long_hold", .arguments = "{}"},
+            {.id = "dt-short", .name = "short__delayed_ok", .arguments = "{}"},
+        }));
+    enqueue_match(*provider, R"("tool_use_id":"dt-long")",
+                  testing::anthropic_text_stream("b5 verified"));
+
+    auto harness = harnesscpp::Harness::create(
+        {.base_url = provider->url(), .api_key = "offline", .model = "test"},
+        std::move(tools));
+    require(harness.has_value(), "Harness create failed (B5)");
+
+    auto conv = harnesscpp::Conversation::create({});
+    std::optional<harnesscpp::ToolCall> long_seen;
+    std::optional<harnesscpp::ToolCall> short_seen;
+    std::optional<harnesscpp::Result<harnesscpp::Completion>> done;
+    auto turn =
+        harness->send(conv, "delayed deadline",
+                      {.on_tool_call =
+                           [&](const harnesscpp::ToolCall& c) {
+                             if (c.id == "dt-long") {
+                               long_seen = c;
+                             } else if (c.id == "dt-short") {
+                               short_seen = c;
+                             }
+                           },
+                       .on_finished = [&](auto res) { done.emplace(std::move(res)); }});
+    require(turn.has_value(), "send failed (B5)");
+
+    require(pump_until(*harness, nullptr,
+                       [&] { return control->short_entered.wait_plain(0ms); }),
+            "delayed_ok did not enter transport (B5)");
+    expire_target = std::chrono::steady_clock::now() + 75ms;
+
+    // Drain swaps [dt-long, dt-short]; dt-long's callback lets dt-short's 50ms total
+    // deadline pass, so dt-short's already-batched entry must be suppressed.
+    require(executor->drain_progress() == 1 && delivered.size() == 1 &&
+                delivered[0].call_id == "dt-long",
+            "expired call's pre-expiry progress in drain batch must be suppressed");
+
+    // Flush late progress + late successful response after expiry.
+    control->emit_short_late_progress.store(true, std::memory_order_release);
+    control->short_release.open();
+    control->long_release.open();
+
+    require(pump_until(*harness, &*executor, [&] { return done.has_value(); }),
+            "B5 turn did not finish");
+    require(*done && (**done).text == "b5 verified", "B5 completion mismatch");
+    require(long_seen.has_value() && !long_seen->is_error &&
+                long_seen->result.text == R"("long-ok")",
+            "long call must still succeed in B5");
+    require(short_seen.has_value() && short_seen->is_error,
+            "expired delayed call must fail even when transport flushes success");
+    require(short_seen->result.text == R"({"error":"tool handler returned an error"})",
+            "B5 must send generic model error without leaking host diagnostics");
+    require(
+        short_seen->error.has_value() &&
+            short_seen->error->message.find("total deadline") != std::string::npos &&
+            short_seen->error->message.find("inactivity") == std::string::npos,
+        "B5 host diagnostic must identify total deadline distinctly from inactivity");
+    require(delivered.size() == 1,
+            "no late progress may be delivered after total deadline expiry");
+    require(control->delayed_calls.load() == 1, "B5 call must not be retried");
+  }
+
+  // Part B (B6): Executor shuts down while a delayed transport call is still running
+  // (3s deadline) and later flushes late progress + late success; surviving Harness
+  // must preserve an already-completed call and settle the interrupted call with a
+  // host-only shutdown error.
+  {
+    auto impl = std::make_shared<DelayedServer>();
+    mcp::Server server{"delayed-b6", "1"};
+    server.add(impl);
+    auto control = std::make_shared<DelayedControl>();
+
+    auto client_reply =
+        mcp::Client::open(std::make_unique<DelayedFlushChannel>(server, control),
+                          {.name = "test", .version = "1", .timeout = 5s});
+    require(client_reply.has_value(), "DelayedFlushChannel open failed (B6)");
+    auto client = std::make_shared<mcp::Client>(std::move(*client_reply));
+
+    // Sentinel inside on_progress releases the delayed transport flush right after
+    // shutdown() marks still-running calls as shut down and drops progress_callback_.
+    struct FlushOnShutdown {
+      explicit FlushOnShutdown(std::shared_ptr<DelayedControl> c)
+          : control(std::move(c)) {}
+      FlushOnShutdown(const FlushOnShutdown&) = delete;
+      FlushOnShutdown& operator=(const FlushOnShutdown&) = delete;
+      ~FlushOnShutdown() {
+        control->emit_short_late_progress.store(true, std::memory_order_release);
+        control->short_release.open();
+      }
+      std::shared_ptr<DelayedControl> control;
+    };
+
+    std::vector<mcp_async::ProgressEvent> delivered;
+    auto sentinel = std::make_shared<FlushOnShutdown>(control);
+    auto executor = mcp_async::AsyncMcpExecutor::create({
+        .max_concurrency = 2,
+        .max_pending = 4,
+        .on_progress =
+            [&delivered, sentinel = std::move(sentinel)](
+                const mcp_async::ProgressEvent& event) { delivered.push_back(event); },
+    });
+    require(executor.has_value(), "executor create failed (B6)");
+
+    harnesscpp::ToolRegistry tools;
+    require(executor
+                ->bind_tools(
+                    tools, client,
+                    {.prefix = "sd__",
+                     .allowlist = std::vector<std::string>{"fast_ok", "delayed_ok"},
+                     .inactivity_timeout = 5000ms,
+                     .total_timeout = 3000ms})
+                .has_value(),
+            "bind failed (B6)");
+
+    auto provider = testing::ScriptedServer::create();
+    require(provider.has_value(), "ScriptedServer create failed (B6)");
+    enqueue_match(*provider, "delayed shutdown",
+                  testing::anthropic_tool_stream({
+                      {.id = "sd-done", .name = "sd__fast_ok", .arguments = "{}"},
+                      {.id = "sd-run", .name = "sd__delayed_ok", .arguments = "{}"},
+                  }));
+    enqueue_match(*provider, R"("tool_use_id":"sd-done")",
+                  testing::anthropic_text_stream("b6 verified"));
+
+    auto harness = harnesscpp::Harness::create(
+        {.base_url = provider->url(), .api_key = "offline", .model = "test"},
+        std::move(tools));
+    require(harness.has_value(), "Harness create failed (B6)");
+
+    auto conv = harnesscpp::Conversation::create({});
+    std::optional<harnesscpp::ToolCall> done_seen;
+    std::optional<harnesscpp::ToolCall> run_seen;
+    std::optional<harnesscpp::Result<harnesscpp::Completion>> finished;
+    auto turn = harness->send(
+        conv, "delayed shutdown",
+        {.on_tool_call =
+             [&](const harnesscpp::ToolCall& c) {
+               if (c.id == "sd-done") {
+                 done_seen = c;
+               } else if (c.id == "sd-run") {
+                 run_seen = c;
+               }
+             },
+         .on_finished = [&](auto res) { finished.emplace(std::move(res)); }});
+    require(turn.has_value(), "send failed (B6)");
+
+    // Wait until sd-done has already completed AND sd-run is in flight in the delayed
+    // transport before initiating shutdown on the surviving Harness.
+    require(pump_until(*harness, nullptr,
+                       [&] {
+                         return done_seen.has_value() &&
+                                control->short_entered.wait_plain(0ms);
+                       }),
+            "expected sd-done completed and sd-run in flight before shutdown");
+    require(!run_seen.has_value() && executor->active_count() == 1,
+            "sd-run must remain blocked in transport until shutdown begins");
+
+    executor->shutdown();
+
+    require(pump_until(*harness, &*executor, [&] { return finished.has_value(); }),
+            "surviving Harness turn did not finish after shutdown");
+    require(*finished && (**finished).text == "b6 verified", "B6 completion mismatch");
+    require(done_seen.has_value() && !done_seen->is_error &&
+                done_seen->result.text == R"("fast-ok")",
+            "already-completed call must be preserved across shutdown");
+    require(run_seen.has_value() && run_seen->is_error,
+            "call running at shutdown must fail even if delayed transport returns ok");
+    require(run_seen->result.text == R"({"error":"tool handler returned an error"})",
+            "B6 must send generic model error without leaking host diagnostics");
+    require(run_seen->error.has_value() &&
+                run_seen->error->message.find("shut down") != std::string::npos,
+            "B6 host diagnostic must report executor shutdown");
+    require(delivered.empty(), "no late progress may be published after shutdown");
+    require(control->fast_calls.load() == 1 && control->delayed_calls.load() == 1,
+            "B6 calls must each execute exactly once");
+
+    const auto requests = provider->requests();
+    require(requests.size() == 2, "expected 2 provider requests in B6");
+    const auto results = extract_tool_results(requests[1]);
+    const std::vector<ResultBlock> expected{
+        {"tool_result", "sd-done", "fast-ok", false},
+        {"tool_result", "sd-run", R"({"error":"tool handler returned an error"})",
+         true},
+    };
+    require(results == expected, "B6 provider tool results mismatch");
+    require(requests[1].body.find("delayed-success") == std::string::npos &&
+                requests[1].body.find("shut down") == std::string::npos,
+            "late success or host shutdown diagnostic must never reach provider");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1990,6 +2364,8 @@ int main() {
        &test_completed_call_suppresses_stale_progress},
       {"callback_shutdown_and_executor_replacement",
        &test_callback_shutdown_and_executor_replacement},
+      {"delayed_transport_deadline_and_shutdown",
+       &test_delayed_transport_deadline_and_shutdown},
   };
 
   for (const auto& tc : cases) {

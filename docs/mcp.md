@@ -102,8 +102,9 @@ auto bound = executor->bind_tools(
 ```
 
 Pump `executor->drain_progress()` alongside `harness->update()` on the host
-thread. Run the nonblocking example and offline test suite from the same build
-directory:
+thread. `ctest --test-dir build/mcp-example --output-on-failure` runs all
+offline MCP tests (both the synchronous and nonblocking suites), or run the
+nonblocking binaries directly from the same build directory:
 
 ```sh
 ./build/mcp-example/mcp_async_tools
@@ -124,14 +125,22 @@ directory:
   never start) and cancel in-flight MCP calls. Progress notifications are
   coalesced per call in a bounded queue and delivered only on the host thread
   from `drain_progress()` outside all locks; late progress and results are
-  suppressed after cancellation or teardown. `inactivity_timeout` forwards to
-  `mcp::CallOptions::timeout` (reset whenever the server sends progress), while
-  `total_timeout` enforces an overall wall-clock deadline per call that progress
-  cannot extend. Neither path retries timed-out or failed calls.
+  suppressed after completion, deadline expiry, cancellation, or teardown.
+  `inactivity_timeout` forwards to `mcp::CallOptions::timeout` (reset whenever
+  the server sends progress), while `total_timeout` enforces an overall
+  wall-clock deadline per call that progress cannot extend. Cancellation and
+  total deadlines signal the underlying MCP transport cooperatively via
+  `mcp::CallOptions::stop`; even if a slow transport flushes a late progress
+  report or late successful response after expiry, the executor suppresses the
+  late progress and settles the call with a single host-only total-deadline
+  error (never delivering a late success and never retrying).
 - **Ownership and shutdown:** Keep borrowed server resources (an in-process
   `mcp::Server` or `mcp::HttpClient`) alive until `AsyncMcpExecutor::shutdown()`
   or `~AsyncMcpExecutor()` completes. Prefer destroying `Harness` before
   `AsyncMcpExecutor`, or call `executor->shutdown()` explicitly before tearing
-  down borrowed resources; `shutdown()` cancels queued and in-flight calls,
-  joins all executor threads, discards undelivered progress, and releases
-  retained `mcp::Client` references even if `Harness` still lives.
+  down borrowed resources; `shutdown()` marks still-running calls as shut down
+  (resolving them with a host-only shutdown error if `Harness` is still alive,
+  even if a delayed transport later flushes success, while preserving calls
+  that already completed), cancels queued and in-flight calls, joins all
+  executor threads, discards undelivered progress, and releases retained
+  `mcp::Client` references even if `Harness` still lives.
