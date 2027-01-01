@@ -29,6 +29,16 @@ static_assert(bool{set_turn});
 static_assert(harnesscpp::version == "0.14.0");
 
 constexpr std::size_t kibibyte = 1024;
+// Existing positional initializers must keep each byte limit in its original slot.
+constexpr harnesscpp::ResourceLimits legacy_limits{1, 2, 3, 4, 5, 6, 7};
+static_assert(legacy_limits.max_pending_turns == 1 &&
+              legacy_limits.max_sse_event_bytes == 2 &&
+              legacy_limits.max_response_bytes == 3 &&
+              legacy_limits.max_tool_arguments_bytes == 4 &&
+              legacy_limits.max_tool_result_bytes == 5 &&
+              legacy_limits.max_queued_event_bytes_per_turn == 6 &&
+              legacy_limits.max_conversation_bytes == 7 &&
+              legacy_limits.max_concurrent_requests == 4);
 constexpr harnesscpp::Config default_config{};
 static_assert(default_config.dialect == harnesscpp::ProviderDialect::anthropic);
 static_assert(default_config.limits.max_pending_turns == 64);

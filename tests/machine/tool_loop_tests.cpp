@@ -190,19 +190,22 @@ TEST_CASE("tool-round cap fails before publishing any call from excess round") {
   CHECK(machine.phase() == MachinePhase::terminal);
 }
 
-TEST_CASE("tool calls start a round regardless of finish reason, but tool_use "
-          "without calls fails") {
+TEST_CASE("tool calls require a tool-use or normal finish") {
   using harnesscpp::FinishReason;
 
-  SECTION("calls without a tool-use finish start a round") {
-    for (const auto reason : {FinishReason::completed, FinishReason::unknown}) {
-      auto machine = make_machine();
-      begin(machine);
-      auto response = tool_response();
-      response.finish_reason = reason;
-      const auto action = machine.on_model_completed(std::move(response), at(0ms));
-      CHECK(only_tool_call(action).round == 1);
-    }
+  SECTION("a normal finish with calls starts a round") {
+    auto machine = make_machine();
+    begin(machine);
+    auto response = tool_response();
+    response.finish_reason = FinishReason::completed;
+    const auto action = machine.on_model_completed(std::move(response), at(0ms));
+    CHECK(only_tool_call(action).round == 1);
+  }
+
+  SECTION("an unknown finish with calls fails before publishing the batch") {
+    auto response = tool_response();
+    response.finish_reason = FinishReason::unknown;
+    check_rejected_response(std::move(response), harnesscpp::ErrorCategory::protocol);
   }
 
   SECTION("a tool-use finish without calls is a protocol failure") {

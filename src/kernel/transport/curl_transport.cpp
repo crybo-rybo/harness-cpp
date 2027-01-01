@@ -100,6 +100,8 @@ struct ResolveTarget {
 
 struct DnsLookup {
   std::vector<std::string> addresses{};
+  std::chrono::steady_clock::time_point expires{
+      std::chrono::steady_clock::time_point::max()};
   bool done{false};
 };
 
@@ -125,6 +127,7 @@ struct CurlTransfer {
   CurlTransfer& operator=(const CurlTransfer&) = delete;
 
   TurnId turn_id{};
+  std::chrono::steady_clock::time_point started{std::chrono::steady_clock::now()};
   TransportRequest request{};
   BodyChunkSink body_sink{};
   HeaderList headers{};
@@ -559,14 +562,35 @@ build_resolve_list(const ResolveTarget& target,
 }
 
 [[nodiscard]] std::chrono::steady_clock::time_point
-dns_deadline(const TransportTimeouts& timeouts) noexcept {
+dns_deadline(const TransportTimeouts& timeouts,
+             const std::chrono::steady_clock::time_point started) noexcept {
   constexpr auto max_wait = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::hours{24 * 365});
   auto bound = std::min(timeouts.connect, max_wait);
   if (timeouts.transfer && *timeouts.transfer < bound) {
     bound = *timeouts.transfer;
   }
-  return std::chrono::steady_clock::now() + bound;
+  return started + bound;
+}
+
+// Curl starts both clocks when it takes over from our resolver. Deduct
+// elapsed whole milliseconds so a positive remainder rounds up. Zero would
+// silently disable a curl timeout, so fail an exhausted budget here.
+[[nodiscard]] Result<TransportTimeouts>
+remaining_timeouts(TransportTimeouts timeouts,
+                   const std::chrono::steady_clock::time_point started) {
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - started);
+  if (elapsed >= timeouts.connect ||
+      (timeouts.transfer && elapsed >= *timeouts.transfer)) {
+    return std::unexpected(
+        make_error(ErrorCategory::network, "transfer timed out", true));
+  }
+  timeouts.connect -= elapsed;
+  if (timeouts.transfer) {
+    *timeouts.transfer -= elapsed;
+  }
+  return timeouts;
 }
 
 [[nodiscard]] Status configure_easy(CurlTransfer& transfer) {
@@ -593,15 +617,19 @@ dns_deadline(const TransportTimeouts& timeouts) noexcept {
   set_opt(CURLOPT_WRITEDATA, &transfer);
   set_opt(CURLOPT_HEADERFUNCTION, header_callback);
   set_opt(CURLOPT_HEADERDATA, &transfer);
-  set_opt(CURLOPT_CONNECTTIMEOUT_MS, saturated_milliseconds(request.timeouts.connect));
+  auto remaining = remaining_timeouts(request.timeouts, transfer.started);
+  if (!remaining) {
+    return std::unexpected(std::move(remaining.error()));
+  }
+  set_opt(CURLOPT_CONNECTTIMEOUT_MS, saturated_milliseconds(remaining->connect));
   set_opt(CURLOPT_LOW_SPEED_LIMIT, 1L);
   set_opt(CURLOPT_LOW_SPEED_TIME, idle_timeout_seconds(request.timeouts.idle));
   set_opt(CURLOPT_SSL_VERIFYPEER, request.tls_verify_peer ? 1L : 0L);
   set_opt(CURLOPT_SSL_VERIFYHOST, request.tls_verify_peer ? 2L : 0L);
   // Leaving CURLOPT_TIMEOUT_MS unset keeps curl's default of no total bound,
   // which is what an unset transfer timeout means.
-  if (request.timeouts.transfer) {
-    set_opt(CURLOPT_TIMEOUT_MS, saturated_milliseconds(*request.timeouts.transfer));
+  if (remaining->transfer) {
+    set_opt(CURLOPT_TIMEOUT_MS, saturated_milliseconds(*remaining->transfer));
   }
   // Same pattern for the optional network options: an empty value leaves
   // libcurl's default trust store and its proxy environment handling alone.
@@ -907,8 +935,12 @@ struct DnsResolver final {
   std::atomic<std::size_t> refs{1};
   HostLookup lookup_fn;
   std::size_t max_concurrent;
+  std::size_t active_{};
+  // Keep positive answers for libcurl's usual one minute, without extending
+  // their lifetime on hits. Completed lookups never occupy resolver slots.
+  static constexpr std::size_t cache_capacity = 64;
   std::mutex mutex_{};
-  std::unordered_map<std::string, std::shared_ptr<DnsLookup>> in_flight_{};
+  std::unordered_map<std::string, std::shared_ptr<DnsLookup>> lookups_{};
   std::vector<std::weak_ptr<MultiWake>> waiters_{};
 
   DnsResolver(HostLookup lookup, const std::size_t max_concurrent_lookups)
@@ -943,15 +975,42 @@ struct DnsResolver final {
     });
   }
 
+  [[nodiscard]] std::shared_ptr<DnsLookup> find_lookup_locked(const std::string& host) {
+    const auto found = lookups_.find(host);
+    if (found == lookups_.end()) {
+      return {};
+    }
+    if (found->second->expires <= std::chrono::steady_clock::now()) {
+      lookups_.erase(found);
+      return {};
+    }
+    return found->second;
+  }
+
+  void finish_lookup_locked(const std::string& host, DnsLookup& lookup) {
+    --active_;
+    lookup.done = true;
+    if (lookup.addresses.empty()) {
+      lookups_.erase(host);
+      return;
+    }
+    lookup.expires = std::chrono::steady_clock::now() + std::chrono::minutes{1};
+    if (lookups_.size() - active_ > cache_capacity) {
+      // Pending entries have expiry max(), so they are never evicted.
+      lookups_.erase(std::ranges::min_element(
+          lookups_, {}, [](const auto& item) { return item.second->expires; }));
+    }
+  }
+
   [[nodiscard]] std::shared_ptr<DnsLookup>
   start_lookup_locked(const std::string& host) {
     auto lookup = std::make_shared<DnsLookup>();
-    const auto [entry, inserted] = in_flight_.emplace(host, lookup);
+    const auto [entry, inserted] = lookups_.emplace(host, lookup);
     if (!inserted) {
       return entry->second;
     }
     try {
-      std::thread([self = retain(), host, lookup]() mutable noexcept {
+      std::thread([self = retain(), host, lookup] mutable noexcept {
         std::vector<std::string> addresses;
         try {
           addresses = self->lookup_fn(host);
@@ -962,11 +1021,7 @@ struct DnsResolver final {
         {
           const std::scoped_lock lock{self->mutex_};
           lookup->addresses = std::move(addresses);
-          lookup->done = true;
-          if (const auto active = self->in_flight_.find(host);
-              active != self->in_flight_.end() && active->second == lookup) {
-            self->in_flight_.erase(active);
-          }
+          self->finish_lookup_locked(host, *lookup);
           // Release our handle under mutex_ so every read, write, and destruction
           // of DnsLookup is totally ordered by mutex_.
           lookup.reset();
@@ -987,8 +1042,9 @@ struct DnsResolver final {
           waiter->wake();
         }
       }).detach();
+      ++active_;
     } catch (...) {
-      in_flight_.erase(entry);
+      lookups_.erase(entry);
       return nullptr;
     }
     return lookup;
@@ -1000,9 +1056,9 @@ struct DnsResolver final {
                                 std::shared_ptr<DnsLookup>& lookup) {
     const std::scoped_lock lock{mutex_};
     if (!lookup) {
-      if (const auto found = in_flight_.find(host); found != in_flight_.end()) {
-        lookup = found->second;
-      } else if (in_flight_.size() < max_concurrent) {
+      if (auto found = find_lookup_locked(host)) {
+        lookup = std::move(found);
+      } else if (active_ < max_concurrent) {
         lookup = start_lookup_locked(host);
         if (!lookup) {
           return {.state = PollState::failed};
@@ -1111,25 +1167,24 @@ Status CurlTransport::attach_to_multi(CurlTransfer& transfer) {
 void CurlTransport::advance_pending_dns(
     std::vector<FinishedTransfer>& finished,
     std::chrono::steady_clock::time_point& earliest_deadline) {
-  const auto now = std::chrono::steady_clock::now();
   for (auto it = transfers_.begin(); it != transfers_.end();) {
     auto& transfer = **it;
     if (!transfer.dns) {
       ++it;
       continue;
     }
+    if (std::chrono::steady_clock::now() >= transfer.dns->deadline) {
+      finished.push_back({
+          .turn_id = transfer.turn_id,
+          .result = std::unexpected(
+              make_error(ErrorCategory::network, "transfer timed out", true)),
+      });
+      it = transfers_.erase(it);
+      continue;
+    }
     const auto polled =
         resolver_->poll(transfer.dns->target.host, transfer.dns->lookup);
     if (polled.state == DnsResolver::PollState::pending) {
-      if (now >= transfer.dns->deadline) {
-        finished.push_back({
-            .turn_id = transfer.turn_id,
-            .result = std::unexpected(
-                make_error(ErrorCategory::network, "transfer timed out", true)),
-        });
-        it = transfers_.erase(it);
-        continue;
-      }
       earliest_deadline = std::min(earliest_deadline, transfer.dns->deadline);
       ++it;
       continue;
@@ -1200,7 +1255,7 @@ Status CurlTransport::start(const TurnId turn_id, TransportRequest request,
   if (auto target = extract_resolve_target(transfer->request)) {
     PendingDns pending{
         .target = std::move(*target),
-        .deadline = dns_deadline(transfer->request.timeouts),
+        .deadline = dns_deadline(transfer->request.timeouts, transfer->started),
     };
     const auto polled = resolver_->poll(pending.target.host, pending.lookup);
     if (polled.state == DnsResolver::PollState::failed) {

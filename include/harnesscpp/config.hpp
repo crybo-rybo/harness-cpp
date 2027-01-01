@@ -60,14 +60,11 @@ struct SamplingConfig {
   /// that the limit leaves unusable, such as half a tool call, fails the turn with
   /// ErrorCategory::resource_limit.
   ///
-  /// Unset by default on a standalone SamplingConfig so a ConversationConfig::sampling
-  /// override inherits Config::sampling.max_tokens unless it sets one; Config::sampling
-  /// defaults max_tokens to 4096. The Anthropic Messages API requires this field, so
-  /// the Anthropic dialect rejects an unset effective value. It is optional for the
-  /// OpenAI-compatible dialect, which sends it as `max_completion_tokens` when set and
-  /// omits it when unset so the server default applies. Zero is rejected by both
-  /// dialects.
-  std::optional<std::uint32_t> max_tokens{};
+  /// Defaults to 4096, including when only other sampling fields are initialized.
+  /// The Anthropic Messages API requires this field. OpenAI-compatible servers
+  /// receive it as `max_completion_tokens` when set. Reset it to use the server
+  /// default there. Both dialects reject zero.
+  std::optional<std::uint32_t> max_tokens{4096};
   /// Optional sampling seed, for repeatable experiments against one server.
   ///
   /// The OpenAI-compatible dialect sends it as `seed` when set and omits the field
@@ -121,11 +118,6 @@ struct TransportTimeouts {
 struct ResourceLimits {
   /// Maximum accepted turns that may be active or queued in one Harness.
   std::size_t max_pending_turns{64};
-  /// Maximum model requests in flight at once in one Harness. Further requests wait
-  /// and go out first come, first served. A turn that waits for a retry or for a tool
-  /// takes no place. Lower it for a server that answers one request at a time: a
-  /// request that waits inside such a server uses up TransportTimeouts::idle.
-  std::size_t max_concurrent_requests{4};
   /// Maximum bytes in one decoded server-sent event.
   std::size_t max_sse_event_bytes{std::size_t{256} * 1024};
   /// Maximum cumulative response bytes accepted for one HTTP transfer.
@@ -146,6 +138,11 @@ struct ResourceLimits {
   /// the pending exchange and is checked by the Harness, not by from_json().
   /// Conversation::keep_last_turns() makes room.
   std::size_t max_conversation_bytes{std::size_t{16} * 1024 * 1024};
+  /// Maximum model requests in flight at once in one Harness. Further requests wait
+  /// and go out first come, first served. A turn that waits for a retry or for a tool
+  /// takes no place. Lower it for a server that answers one request at a time: a
+  /// request that waits inside such a server uses up TransportTimeouts::idle.
+  std::size_t max_concurrent_requests{4};
 };
 
 /// One HTTP request header appended verbatim to every provider request.
@@ -171,7 +168,7 @@ struct Config {
   ProviderDialect dialect{ProviderDialect::anthropic};
   /// Sampling parameters; max_tokens defaults to 4096. A ConversationConfig can
   /// override individual fields.
-  SamplingConfig sampling{.max_tokens = 4096};
+  SamplingConfig sampling{};
   /// Reasoning behavior requested from the provider.
   ReasoningMode reasoning_mode{ReasoningMode::provider_default};
   /// Retry behavior for transient pre-output failures.

@@ -292,9 +292,6 @@ TurnMachine::on_model_completed(ModelResponse response,
     error.provider_request_id = std::move(response.provider_request_id);
     return finish_error(correlate(std::move(error)));
   }
-  // Calls present start a tool round even when a compatible server finishes with
-  // `stop` or an unknown reason; a `tool_use` finish without calls is already
-  // rejected by validate_response().
   if (!argument_errors->empty()) {
     if (spend_round()) {
       return begin_tool_round(std::move(response), std::move(*argument_errors));
@@ -357,7 +354,7 @@ std::optional<MachineAction> TurnMachine::on_attempt_failed(
   }
   phase_ = MachinePhase::retry_wait;
   state_data_.emplace<RetryWaitState>(deadline, std::move(error));
-  return ScheduleRetryWake{.deadline = deadline};
+  return ScheduleRetryWake{.deadline = deadline, .window_end = retry_window_end_};
 }
 
 std::optional<MachineAction>
@@ -722,6 +719,15 @@ TurnMachine::validate_response(ModelResponse& response) const {
       return std::unexpected(Error{
           .category = ErrorCategory::protocol,
           .message = "assistant response contains a tool-result block",
+      });
+    }
+    // Some compatible servers finish calls with `stop`. An unrecognized reason
+    // can signal failure even when all the arguments arrived intact.
+    if (response.finish_reason != FinishReason::tool_use &&
+        response.finish_reason != FinishReason::completed) {
+      return std::unexpected(Error{
+          .category = ErrorCategory::protocol,
+          .message = "model returned tool calls without a successful finish reason",
       });
     }
     auto validated = validate_call(*call, response_ids, dispatched_tool_ids_,
