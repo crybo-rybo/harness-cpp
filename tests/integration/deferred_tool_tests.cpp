@@ -52,6 +52,23 @@ struct[[= schemacpp::transparent]] ValidPort {
   [[= schemacpp::range{.min = 1, .max = 65535}]] std::uint16_t value{};
 };
 
+[[nodiscard]] schemacpp::Status check_odd_step(const std::int32_t& value) {
+  if (value % 2 != 0) {
+    return {};
+  }
+  return schemacpp::fail("must be odd", "even step rejected on host");
+}
+
+struct CheckedArgs {
+  [[
+    = schemacpp::range{.min = 1, .max = 10}, = schemacpp::check<&check_odd_step>
+  ]] std::int32_t step{};
+};
+
+struct BadDefaultArgs {
+  [[= schemacpp::range{.min = 1}]] std::int32_t count{0};
+};
+
 struct Answer {
   std::string summary{};
 };
@@ -1045,6 +1062,223 @@ TEST_CASE("deferred tools honor strictness, compact mode, admission, limits, "
     CHECK(callbacks == 0);
     CHECK(fixture.conversation.message_count() == 4);
     CHECK_FALSE(fixture.conversation.busy());
+  }
+}
+
+TEST_CASE("deferred typed argument decode staging matches synchronous add() for "
+          "invalid inputs and invalid defaults") {
+  const auto batch = anthropic_tool_stream({
+      {.id = "sync-arg", .name = "sync_checked", .arguments = R"({"step":4})"},
+      {.id = "def-arg", .name = "def_checked", .arguments = R"({"step":4})"},
+      {.id = "sync-def", .name = "sync_default", .arguments = "{}"},
+      {.id = "def-def", .name = "def_default", .arguments = "{}"},
+  });
+  auto fixture = make_harness_fixture(
+      test_config(),
+      {scripted_response(batch), scripted_response(anthropic_text_stream("done"))});
+
+  std::size_t sync_runs = 0;
+  std::size_t deferred_runs = 0;
+  const schemacpp::DecodeOptions validate_defaults{.validate_defaults = true};
+
+  REQUIRE(fixture.harness.tools().add<CheckedArgs>(
+      {.name = "sync_checked", .description = "Sync checked"},
+      [&sync_runs](CheckedArgs) { ++sync_runs; }));
+  REQUIRE(fixture.harness.tools().add_deferred<CheckedArgs>(
+      {.name = "def_checked", .description = "Deferred checked"},
+      [&deferred_runs](CheckedArgs, harnesscpp::ToolReply<void> reply) {
+        ++deferred_runs;
+        reply.complete();
+      }));
+  REQUIRE(fixture.harness.tools().add<BadDefaultArgs>(
+      {.name = "sync_default", .description = "Sync bad default"},
+      [&sync_runs](BadDefaultArgs) { ++sync_runs; }, validate_defaults));
+  REQUIRE(fixture.harness.tools().add_deferred<BadDefaultArgs>(
+      {.name = "def_default", .description = "Deferred bad default"},
+      [&deferred_runs](BadDefaultArgs, harnesscpp::ToolReply<void> reply) {
+        ++deferred_runs;
+        reply.complete();
+      },
+      validate_defaults));
+
+  std::vector<harnesscpp::ToolCall> observed;
+  std::optional<harnesscpp::Completion> completion;
+  REQUIRE(fixture.harness.send(
+      fixture.conversation, "Validate deferred arguments",
+      {
+          .on_tool_call =
+              [&observed](const harnesscpp::ToolCall& call) {
+                observed.push_back(call);
+              },
+          .on_finished =
+              [&completion](harnesscpp::Result<harnesscpp::Completion> result) {
+                REQUIRE(result);
+                completion = std::move(*result);
+              },
+      }));
+
+  REQUIRE(pump_until(fixture.harness, [&] { return completion.has_value(); }));
+  CHECK(sync_runs == 0);
+  CHECK(deferred_runs == 0);
+  REQUIRE(observed.size() == 4);
+
+  const auto check_same_error = [](const harnesscpp::ToolCall& sync_call,
+                                   const harnesscpp::ToolCall& deferred_call,
+                                   const schemacpp::ErrorStage expected_stage) {
+    CHECK(sync_call.is_error);
+    CHECK(deferred_call.is_error);
+    CHECK(deferred_call.result.text == sync_call.result.text);
+    REQUIRE(sync_call.error);
+    REQUIRE(deferred_call.error);
+    CHECK(sync_call.error->tool_stage == expected_stage);
+    CHECK(deferred_call.error->tool_stage == expected_stage);
+    CHECK(deferred_call.error->category == sync_call.error->category);
+    CHECK(deferred_call.error->message == sync_call.error->message);
+    CHECK(deferred_call.error->model_message == sync_call.error->model_message);
+    CHECK(deferred_call.error->issues == sync_call.error->issues);
+    CHECK(deferred_call.error->issues_truncated == sync_call.error->issues_truncated);
+  };
+
+  // Invalid argument: ErrorStage::arguments, model-safe text only, host text kept.
+  check_same_error(observed[0], observed[1], schemacpp::ErrorStage::arguments);
+  CHECK(observed[1].result.text == R"({"error":"$.step must be odd"})");
+  CHECK(observed[1].error->message == "$.step even step rejected on host");
+
+  // Invalid default: ErrorStage::invalid_default, fixed model text, from_default set.
+  check_same_error(observed[2], observed[3], schemacpp::ErrorStage::invalid_default);
+  CHECK(observed[3].result.text == R"({"error":"tool handler returned an error"})");
+  CHECK(observed[3].error->model_message.empty());
+  REQUIRE(observed[3].error->issues.size() == 1);
+  CHECK(observed[3].error->issues[0].from_default);
+
+  // Private host diagnostic never reaches the provider.
+  const auto requests = fixture.server.requests();
+  REQUIRE(requests.size() == 2);
+  CHECK_FALSE(requests[1].body.contains("rejected on host"));
+}
+
+TEST_CASE("multiple deferred completions before update() obey per-turn queued byte "
+          "accounting without double charging or stuck turns") {
+  const auto three_calls = anthropic_tool_stream({
+      {.id = "c1", .name = "t1", .arguments = R"({"value":1})"},
+      {.id = "c2", .name = "t2", .arguments = R"({"value":2})"},
+      {.id = "c3", .name = "t3", .arguments = R"({"value":3})"},
+  });
+
+  const auto run_batch = [&](harnesscpp::Config config, const bool expect_success,
+                             auto&& resolve_all) {
+    std::vector<ScriptedResponse> responses{scripted_response(three_calls)};
+    if (expect_success) {
+      responses.push_back(scripted_response(anthropic_text_stream("ok")));
+    }
+    auto fixture = make_harness_fixture(std::move(config), std::move(responses));
+
+    std::vector<harnesscpp::ToolReply<schemacpp::Json>> replies;
+    for (const auto name : {"t1", "t2", "t3"}) {
+      REQUIRE(fixture.harness.tools().add_deferred_dynamic(
+          raw_tool_definition(name),
+          [&replies](schemacpp::Json, harnesscpp::ToolReply<schemacpp::Json> reply) {
+            replies.push_back(std::move(reply));
+          }));
+    }
+
+    std::vector<harnesscpp::ToolCall> observed;
+    std::optional<harnesscpp::Result<harnesscpp::Completion>> outcome;
+    REQUIRE(fixture.harness.send(
+        fixture.conversation, "run",
+        {
+            .on_tool_call =
+                [&observed](const harnesscpp::ToolCall& call) {
+                  observed.push_back(call);
+                },
+            .on_finished = [&](auto result) { outcome = std::move(result); },
+        }));
+
+    REQUIRE(pump_until(fixture.harness, [&] { return replies.size() == 3; }));
+    // Resolve all three off-thread BEFORE update() runs so all three enter EventQueue
+    // simultaneously.
+    {
+      std::jthread worker{[&] { resolve_all(replies); }};
+    }
+
+    REQUIRE(pump_until(fixture.harness, [&] { return outcome.has_value(); }));
+    CHECK_FALSE(fixture.conversation.busy());
+    return std::pair{std::move(*outcome), std::move(observed)};
+  };
+
+  SECTION("multiple deferred values within small max_conversation_bytes succeed") {
+    auto config = test_config();
+    config.limits.max_tool_result_bytes = 64;
+    config.limits.max_conversation_bytes = 240;
+    // Three 40-byte JSON strings fit together (3 * (40 + 2 + 1) = 129 B plus small
+    // user/assistant/final messages <= 240 B).
+    const std::string ok_json = "\"" + std::string(38, 'a') + "\"";
+    auto [outcome, observed] = run_batch(config, true, [&](auto& replies) {
+      for (auto& reply : replies) {
+        CHECK(reply.complete(schemacpp::Json{.text = ok_json}));
+      }
+    });
+    REQUIRE(outcome);
+    CHECK(outcome->text == "ok");
+    CHECK(observed.size() == 3);
+  }
+
+  SECTION("multiple deferred values exceeding small max_conversation_bytes fail "
+          "deterministically") {
+    auto config = test_config();
+    config.limits.max_tool_result_bytes = 120;
+    config.limits.max_conversation_bytes = 240;
+    // Each 100-byte JSON value fits max_tool_result_bytes (120), but 3 * 100 exceeds
+    // remaining_exchange_bytes before update() consumes them.
+    const std::string big_json = "\"" + std::string(98, 'b') + "\"";
+    auto [outcome, observed] = run_batch(config, false, [&](auto& replies) {
+      for (auto& reply : replies) {
+        CHECK(reply.complete(schemacpp::Json{.text = big_json}));
+      }
+    });
+    REQUIRE_FALSE(outcome);
+    CHECK(outcome.error().category == harnesscpp::ErrorCategory::resource_limit);
+    CHECK(observed.size() < 3);
+  }
+
+  SECTION("multiple deferred errors within small max_queued_event_bytes_per_turn "
+          "succeed") {
+    auto config = test_config();
+    config.limits.max_queued_event_bytes_per_turn = 4096; // 2048 B streamed budget.
+    // Three errors of ~500 B total each (~1500 B <= 2048 B) all fit together.
+    const std::string model_msg(20, 'm');
+    const std::string host_msg(480, 'h');
+    auto [outcome, observed] = run_batch(config, true, [&](auto& replies) {
+      for (auto& reply : replies) {
+        CHECK(reply.fail(model_msg, host_msg));
+      }
+    });
+    REQUIRE(outcome);
+    CHECK(outcome->text == "ok");
+    REQUIRE(observed.size() == 3);
+    for (const auto& call : observed) {
+      CHECK(call.is_error);
+      REQUIRE(call.error);
+      CHECK(call.error->message == host_msg);
+    }
+  }
+
+  SECTION("multiple deferred errors exceeding small max_queued_event_bytes_per_turn "
+          "fail deterministically") {
+    auto config = test_config();
+    config.limits.max_queued_event_bytes_per_turn = 4096; // 2048 B streamed budget.
+    // Three errors of ~900 B each (~2700 B > 2048 B) overflow the queued error ledger
+    // before update() runs and settle with resource_limit without hanging.
+    const std::string model_msg(20, 'm');
+    const std::string host_msg(900, 'h');
+    auto [outcome, observed] = run_batch(config, false, [&](auto& replies) {
+      for (auto& reply : replies) {
+        CHECK(reply.fail(model_msg, host_msg));
+      }
+    });
+    REQUIRE_FALSE(outcome);
+    CHECK(outcome.error().category == harnesscpp::ErrorCategory::resource_limit);
+    CHECK(observed.size() < 3);
   }
 }
 

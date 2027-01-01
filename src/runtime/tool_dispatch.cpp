@@ -70,13 +70,15 @@ successful_result(const ToolCallBlock& call, const schemacpp::Json& value,
 
 } // namespace
 
-DeferredReplyState::DeferredReplyState(const TurnId turn_id, const std::uint32_t round,
-                                       const std::uint32_t index,
-                                       const std::size_t max_tool_result_bytes,
-                                       std::stop_token cancel_token,
-                                       std::weak_ptr<EventQueue> events) noexcept
+DeferredReplyState::DeferredReplyState(
+    const TurnId turn_id, const std::uint32_t round, const std::uint32_t index,
+    const std::size_t max_tool_result_bytes, const std::size_t max_deferred_error_bytes,
+    std::shared_ptr<std::atomic<std::size_t>> remaining_exchange_bytes,
+    std::stop_token cancel_token, std::weak_ptr<EventQueue> events) noexcept
     : turn_id_(turn_id), round_(round), index_(index),
       max_tool_result_bytes_(max_tool_result_bytes),
+      max_deferred_error_bytes_(max_deferred_error_bytes),
+      remaining_exchange_bytes_(std::move(remaining_exchange_bytes)),
       cancel_token_(std::move(cancel_token)), events_(std::move(events)) {}
 
 bool DeferredReplyState::active() const noexcept {
@@ -145,7 +147,14 @@ bool DeferredReplyState::resolve_outcome(DeferredOutcome outcome) {
         .outcome = std::move(outcome),
     };
   }
-  return queue->push_deferred(std::move(event));
+  const DeferredQueueLimits limits{
+      .max_value_bytes =
+          remaining_exchange_bytes_ != nullptr
+              ? remaining_exchange_bytes_->load(std::memory_order_relaxed)
+              : std::numeric_limits<std::size_t>::max(),
+      .max_error_bytes = max_deferred_error_bytes_,
+  };
+  return queue->push_deferred(std::move(event), limits);
 }
 
 void DeferredReplyState::drop() noexcept {
@@ -185,7 +194,7 @@ void DeferredReplyState::drop() noexcept {
     };
   }
   try {
-    static_cast<void>(queue->push_deferred(std::move(event)));
+    static_cast<void>(queue->push_deferred(std::move(event), DeferredQueueLimits{}));
   } catch (...) {
   }
 }
@@ -273,12 +282,18 @@ void DeferredReplyHandle::drop() noexcept {
 DeferredReplyHandle DeferredReplySource::make_handle() {
   assert(session_ != nullptr);
   assert(session_->cancel_source != nullptr);
+  assert(session_->deferred_budget != nullptr);
   if (!session_->cancel_source->stop_possible()) {
     *session_->cancel_source = std::stop_source{};
   }
+  if (!*session_->deferred_budget) {
+    *session_->deferred_budget =
+        std::make_shared<std::atomic<std::size_t>>(session_->remaining_exchange_bytes);
+  }
   session_->state = std::make_shared<DeferredReplyState>(
       session_->turn_id, session_->round, session_->index,
-      session_->max_tool_result_bytes, session_->cancel_source->get_token(),
+      session_->max_tool_result_bytes, session_->max_deferred_error_bytes,
+      *session_->deferred_budget, session_->cancel_source->get_token(),
       session_->events);
   return DeferredReplyHandle{session_->state};
 }
@@ -327,6 +342,14 @@ settle_deferred_outcome(const ToolCallBlock& call, DeferredOutcome outcome,
     return successful_result(call, outcome.value, max_result_bytes);
   case DeferredOutcomeKind::oversized:
     return std::unexpected(oversized_result());
+  case DeferredOutcomeKind::exchange_limit:
+    return std::unexpected(
+        make_error(ErrorCategory::resource_limit,
+                   "tool results exceed the remaining Conversation byte limit"));
+  case DeferredOutcomeKind::error_queue_limit:
+    return std::unexpected(
+        make_error(ErrorCategory::resource_limit,
+                   "deferred tool error exceeds the configured queue limit"));
   case DeferredOutcomeKind::tool_error: {
     auto result = error_result(call,
                                outcome.error.model_message.empty()

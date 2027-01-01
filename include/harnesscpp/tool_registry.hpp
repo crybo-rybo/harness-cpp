@@ -300,6 +300,13 @@ template <typename Handler> struct deferred_reply_type {
       std::remove_cvref_t<std::tuple_element_t<std::tuple_size_v<params> - 1, params>>;
   using value = typename tool_reply_value<reply>::type;
 };
+
+// Context passed to schemacpp::bind_handler so deferred tools reuse schemacpp's
+// exact argument decoding and ErrorStage::arguments / ErrorStage::invalid_default
+// classification without duplicating internal staging logic.
+struct DeferredDecodeSink {
+  void* destination{};
+};
 } // namespace detail
 
 /// Additive registry of model-callable tools.
@@ -766,13 +773,22 @@ Status ToolRegistry::add_deferred(ToolMetadata metadata, Handler&& handler,
             schemacpp::Json{.text = std::string{schemacpp::input_schema_v<Args, Mode>}},
         .strict = Mode == schemacpp::SchemaMode::strict,
     };
+    auto decode_args = schemacpp::bind_handler<Args, detail::DeferredDecodeSink>(
+        [](const detail::DeferredDecodeSink& sink, Args arguments) {
+          static_cast<std::optional<Args>*>(sink.destination)
+              ->emplace(std::move(arguments));
+        },
+        options);
     detail::DispatchedDeferredHandler adapted{
         [callable = Callable{std::forward<Handler>(handler)},
-         options](const ToolCallContext& context, const schemacpp::Json& input,
-                  detail::DeferredReplySource& source) -> std::optional<Error> {
-          auto arguments = schemacpp::decode<Args>(input, options);
-          if (!arguments) {
-            return tool_error(std::move(arguments.error()));
+         decode_args = std::move(decode_args)](
+            const ToolCallContext& context, const schemacpp::Json& input,
+            detail::DeferredReplySource& source) -> std::optional<Error> {
+          std::optional<Args> arguments{};
+          if (auto decoded = decode_args(detail::DeferredDecodeSink{&arguments},
+                                         std::string_view{input.text});
+              !decoded) {
+            return tool_error(std::move(decoded.error()));
           }
           Reply reply{source.make_handle()};
           if constexpr (takes_context) {

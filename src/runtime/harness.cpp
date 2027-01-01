@@ -198,6 +198,8 @@ public:
             .tools = std::move(tools.entries),
             .max_tool_result_bytes = config_.limits.max_tool_result_bytes,
             .max_conversation_bytes = config_.limits.max_conversation_bytes,
+            .max_deferred_error_bytes = config_.limits.max_queued_event_bytes_per_turn -
+                                        detail::terminal_event_reserve,
             .max_tool_calls = config_.max_tool_calls_per_turn,
             .callbacks = std::move(callbacks),
             .validate_answer = std::move(response->validate),

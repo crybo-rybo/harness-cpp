@@ -38,6 +38,8 @@ enum class DeferredOutcomeKind : std::uint8_t {
   value,
   tool_error,
   oversized,
+  exchange_limit,
+  error_queue_limit,
   dropped,
   unknown_exception,
 };

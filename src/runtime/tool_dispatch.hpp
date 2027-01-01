@@ -5,6 +5,7 @@
 #include "runtime/queue.hpp"
 #include "runtime/tool_registry_impl.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -43,7 +44,10 @@ template <typename Fn>
 class DeferredReplyState final {
 public:
   DeferredReplyState(TurnId turn_id, std::uint32_t round, std::uint32_t index,
-                     std::size_t max_tool_result_bytes, std::stop_token cancel_token,
+                     std::size_t max_tool_result_bytes,
+                     std::size_t max_deferred_error_bytes,
+                     std::shared_ptr<std::atomic<std::size_t>> remaining_exchange_bytes,
+                     std::stop_token cancel_token,
                      std::weak_ptr<EventQueue> events) noexcept;
 
   [[nodiscard]] bool active() const noexcept;
@@ -73,6 +77,8 @@ private:
   std::uint32_t round_{};
   std::uint32_t index_{};
   std::size_t max_tool_result_bytes_{};
+  std::size_t max_deferred_error_bytes_{};
+  std::shared_ptr<std::atomic<std::size_t>> remaining_exchange_bytes_{};
   std::stop_token cancel_token_{};
   std::weak_ptr<EventQueue> events_{};
 
@@ -89,6 +95,9 @@ struct DeferredReplySession {
   std::uint32_t round{};
   std::uint32_t index{};
   std::size_t max_tool_result_bytes{};
+  std::size_t max_deferred_error_bytes{};
+  std::size_t remaining_exchange_bytes{};
+  std::shared_ptr<std::atomic<std::size_t>>* deferred_budget{};
   std::stop_source* cancel_source{};
   std::weak_ptr<EventQueue> events{};
   std::shared_ptr<DeferredReplyState> state{};

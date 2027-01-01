@@ -269,21 +269,44 @@ TEST_CASE("event queue wait_for_data returns for queued and newly pushed data") 
   CHECK(std::get<harnesscpp::detail::CancelledEvent>(*popped).turn_id.value == 212);
 }
 
-TEST_CASE("event queue push_deferred wakes wait_for_data and respects close_deferred") {
+TEST_CASE("event queue push_deferred accounts per-turn value and error bytes, wakes "
+          "wait_for_data, and respects close_deferred") {
+  using harnesscpp::detail::DeferredOutcomeKind;
+  using harnesscpp::detail::DeferredQueueLimits;
+  using harnesscpp::detail::DeferredToolResultEvent;
+  using harnesscpp::detail::WorkerEvent;
+
   harnesscpp::detail::EventQueue queue;
   const auto turn_id = harnesscpp::TurnId{.value = 213};
-  // Deferred tool results carry zero streamed-event bytes so they never eat into
-  // the worker's per-turn streamed event quota.
-  const harnesscpp::detail::WorkerEvent sample{
-      harnesscpp::detail::DeferredToolResultEvent{
-          .turn_id = turn_id,
-          .call = {.id = "call-1", .name = "slow", .arguments = {.text = "{}"}},
-          .outcome = {.kind = harnesscpp::detail::DeferredOutcomeKind::value,
-                      .value = {.text = std::string(1024, 'x')}},
-      }};
-  CHECK(harnesscpp::detail::event_turn_id(sample) == turn_id);
-  CHECK(harnesscpp::detail::event_payload_bytes(sample) == 0);
+  const auto make_value = [turn_id](std::string id, std::string json) {
+    return DeferredToolResultEvent{
+        .turn_id = turn_id,
+        .call = {.id = std::move(id), .name = "slow", .arguments = {.text = "{}"}},
+        .outcome = {.kind = DeferredOutcomeKind::value,
+                    .value = {.text = std::move(json)}},
+    };
+  };
+  const auto make_error = [turn_id](std::string id, std::string model,
+                                    std::string host) {
+    return DeferredToolResultEvent{
+        .turn_id = turn_id,
+        .call = {.id = std::move(id), .name = "slow", .arguments = {.text = "{}"}},
+        .outcome = {.kind = DeferredOutcomeKind::tool_error,
+                    .error = harnesscpp::tool_error(std::move(model), std::move(host))},
+    };
+  };
 
+  // Value outcomes report their value size on the deferred-value ledger; error outcomes
+  // report their Error payload size on the shared streamed-event ledger.
+  const WorkerEvent sample_value{make_value("c0", R"({"ok":true})")};
+  CHECK(harnesscpp::detail::event_turn_id(sample_value) == turn_id);
+  CHECK(harnesscpp::detail::event_payload_bytes(sample_value) == 11);
+  CHECK(harnesscpp::detail::is_deferred_value_event(sample_value));
+  const WorkerEvent sample_error{make_error("c0", "bad", "host")};
+  CHECK(harnesscpp::detail::event_payload_bytes(sample_error) == 7);
+  CHECK_FALSE(harnesscpp::detail::is_deferred_value_event(sample_error));
+
+  // Wake wait_for_data() when pushing from another thread.
   std::latch waiter_started{1};
   std::atomic<bool> unblocked{false};
   std::jthread waiter{[&] {
@@ -292,25 +315,71 @@ TEST_CASE("event queue push_deferred wakes wait_for_data and respects close_defe
     unblocked.store(true, std::memory_order_release);
   }};
   waiter_started.wait();
-  REQUIRE(queue.push_deferred(harnesscpp::detail::DeferredToolResultEvent{
-      .turn_id = turn_id,
-      .call = {.id = "call-1", .name = "slow", .arguments = {.text = "{}"}},
-      .outcome = {.kind = harnesscpp::detail::DeferredOutcomeKind::value,
-                  .value = {.text = R"({"ok":true})"}},
-  }));
+  REQUIRE(queue.push_deferred(make_value("call-1", R"({"ok":true})"),
+                              {.max_value_bytes = 22, .max_error_bytes = 16}));
   waiter.join();
   CHECK(unblocked.load(std::memory_order_acquire));
-  const auto popped = queue.try_pop();
-  REQUIRE(popped);
-  const auto* resolved =
-      std::get_if<harnesscpp::detail::DeferredToolResultEvent>(&*popped);
-  REQUIRE(resolved != nullptr);
-  CHECK(resolved->call.id == "call-1");
-  CHECK(resolved->outcome.value.text == R"({"ok":true})");
+
+  // Second value fits (11 + 11 == 22); third exceeds max_value_bytes and drops its
+  // payload into a zero-byte exchange_limit sentinel instead of retaining it.
+  REQUIRE(queue.push_deferred(make_value("call-2", R"({"ok":true})"),
+                              {.max_value_bytes = 22, .max_error_bytes = 16}));
+  REQUIRE(queue.push_deferred(make_value("call-3", R"({"ok":true})"),
+                              {.max_value_bytes = 22, .max_error_bytes = 16}));
+
+  const auto first = queue.try_pop();
+  const auto second = queue.try_pop();
+  const auto third = queue.try_pop();
+  REQUIRE((first && second && third));
+  CHECK(std::get<DeferredToolResultEvent>(*first).outcome.kind ==
+        DeferredOutcomeKind::value);
+  CHECK(std::get<DeferredToolResultEvent>(*second).outcome.kind ==
+        DeferredOutcomeKind::value);
+  const auto& overflow_value = std::get<DeferredToolResultEvent>(*third);
+  CHECK(overflow_value.outcome.kind == DeferredOutcomeKind::exchange_limit);
+  CHECK(overflow_value.outcome.value.text.empty());
+
+  // Releasing deferred values frees the deferred-value ledger for later pushes.
+  queue.release(*first);
+  queue.release(*second);
+  queue.release(*third);
+  REQUIRE(queue.push_deferred(make_value("call-4", R"({"ok":true})"),
+                              {.max_value_bytes = 11, .max_error_bytes = 16}));
+  const auto fourth = queue.try_pop();
+  REQUIRE(fourth);
+  CHECK(std::get<DeferredToolResultEvent>(*fourth).outcome.kind ==
+        DeferredOutcomeKind::value);
+  queue.release(*fourth);
+
+  // Error outcomes are accounted against max_error_bytes; over-budget errors drop
+  // their payload into a zero-byte error_queue_limit sentinel.
+  REQUIRE(queue.push_deferred(make_error("e1", "1234", "5678"),
+                              {.max_value_bytes = 16, .max_error_bytes = 10}));
+  REQUIRE(queue.push_deferred(make_error("e2", "1234", "5678"),
+                              {.max_value_bytes = 16, .max_error_bytes = 10}));
+  const auto err1 = queue.try_pop();
+  const auto err2 = queue.try_pop();
+  REQUIRE((err1 && err2));
+  CHECK(std::get<DeferredToolResultEvent>(*err1).outcome.kind ==
+        DeferredOutcomeKind::tool_error);
+  const auto& overflow_error = std::get<DeferredToolResultEvent>(*err2);
+  CHECK(overflow_error.outcome.kind == DeferredOutcomeKind::error_queue_limit);
+  CHECK(overflow_error.outcome.error.message.empty());
+  CHECK(overflow_error.outcome.error.model_message.empty());
+  queue.release(*err1);
+  queue.release(*err2);
+
+  // Released error bytes restore capacity in bytes_by_turn_.
+  REQUIRE(queue.push_deferred(make_error("e3", "1234", "5678"),
+                              {.max_value_bytes = 16, .max_error_bytes = 8}));
+  const auto err3 = queue.try_pop();
+  REQUIRE(err3);
+  CHECK(std::get<DeferredToolResultEvent>(*err3).outcome.kind ==
+        DeferredOutcomeKind::tool_error);
+  queue.release(*err3);
 
   queue.close_deferred();
-  CHECK_FALSE(queue.push_deferred(harnesscpp::detail::DeferredToolResultEvent{
-      .turn_id = turn_id,
-  }));
+  CHECK_FALSE(queue.push_deferred(make_value("closed", "{}"),
+                                  {.max_value_bytes = 64, .max_error_bytes = 64}));
   CHECK(queue.size() == 0);
 }

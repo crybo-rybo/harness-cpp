@@ -66,6 +66,7 @@ TurnRoute::TurnRoute(const TurnId turn_id, std::weak_ptr<CommandQueue> commands,
       tools_(std::move(options.tools)),
       max_tool_result_bytes_(options.max_tool_result_bytes),
       max_conversation_bytes_(options.max_conversation_bytes),
+      max_deferred_error_bytes_(options.max_deferred_error_bytes),
       max_tool_calls_(options.max_tool_calls), callbacks_(std::move(options.callbacks)),
       validate_answer_(std::move(options.validate_answer)) {}
 
@@ -126,6 +127,7 @@ void TurnRoute::retire() noexcept {
   callbacks_ = TurnCallbacks{};
   validate_answer_ = AnswerValidator{};
   tools_.reset();
+  deferred_budget_.reset();
 }
 
 bool TurnRoute::has_callback(const WorkerEvent& event) const noexcept {
@@ -249,6 +251,7 @@ void TurnRoute::dispatch(ToolCallEvent& event) {
   }
   remaining_exchange_bytes_ =
       std::min(remaining_exchange_bytes_, event.remaining_exchange_bytes);
+  sync_deferred_budget();
 
   auto refusal = admit(event);
   if (cancelled_) {
@@ -296,6 +299,9 @@ void TurnRoute::dispatch_deferred(DispatchedDeferredHandler& handler,
       .round = event.round,
       .index = event.index,
       .max_tool_result_bytes = max_tool_result_bytes_,
+      .max_deferred_error_bytes = max_deferred_error_bytes_,
+      .remaining_exchange_bytes = remaining_exchange_bytes_,
+      .deferred_budget = &deferred_budget_,
       .cancel_source = &cancel_source_,
       .events = events_,
   };
@@ -435,11 +441,18 @@ void TurnRoute::charge_result(Result<ToolResultBlock>& result) {
       });
     } else {
       remaining_exchange_bytes_ -= result_bytes;
+      sync_deferred_budget();
     }
   }
   if (!result) {
     tool_dispatch_failed_ = true;
     stop_deferred();
+  }
+}
+
+void TurnRoute::sync_deferred_budget() const noexcept {
+  if (deferred_budget_) {
+    deferred_budget_->store(remaining_exchange_bytes_, std::memory_order_relaxed);
   }
 }
 
