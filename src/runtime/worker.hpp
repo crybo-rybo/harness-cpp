@@ -55,7 +55,9 @@ private:
     TurnId id{};
     TurnMachine machine;
     std::optional<Attempt> attempt{};
+    std::optional<IssueModelRequest> pending{};
     std::optional<MachineTimePoint> retry_at{};
+    MachineTimePoint retry_window_end{MachineTimePoint::max()};
   };
 
   void accept_command(WorkerCommand command);
@@ -95,7 +97,7 @@ private:
   // In the order of acceptance. A turn stays at its address until it ends, because its
   // transfer writes to it.
   std::map<TurnId, ActiveTurn> turns_{};
-  std::deque<IssueModelRequest> waiting_{};
+  std::deque<TurnId> waiting_{};
 };
 
 } // namespace harnesscpp::detail

@@ -102,6 +102,33 @@ TEST_CASE("a turn in its retry back-off holds no slot and cancels promptly") {
   CHECK(fixture.server.requests().size() == 2);
 }
 
+TEST_CASE("a retry expires while another request holds the only slot") {
+  auto config = test_config();
+  config.limits.max_concurrent_requests = 1;
+  config.retry.max_attempts = 2;
+  config.retry.initial_backoff = 30ms;
+  config.retry.max_backoff = 30ms;
+  config.retry.max_elapsed = 250ms;
+  auto fixture =
+      make_harness_fixture(config, {{.match = "retrying", .status = 503, .hold = true},
+                                    answer_to("busy", held),
+                                    answer_to("retrying")});
+  Chat retrying{fixture.harness, "retrying"};
+  REQUIRE(fixture.server.wait_for_request(1));
+  Chat busy{fixture.harness, "busy"};
+  fixture.server.release("retrying");
+  REQUIRE(fixture.server.wait_for_request(2));
+
+  REQUIRE(pump_until(fixture.harness, [&] { return retrying.outcome.has_value(); }));
+  REQUIRE(retrying.failure() == harnesscpp::ErrorCategory::network);
+  CHECK(retrying.outcome->error().http_status == 503);
+  CHECK(retrying.outcome->error().attempt == 1);
+  CHECK_FALSE(busy.outcome);
+  fixture.server.release("busy");
+  REQUIRE(pump_until(fixture.harness, [&] { return busy.completed(); }));
+  CHECK(fixture.server.requests().size() == 2);
+}
+
 TEST_CASE("the request cap holds and frees its slots in the order of arrival") {
   auto config = test_config();
   config.limits.max_concurrent_requests = 2;

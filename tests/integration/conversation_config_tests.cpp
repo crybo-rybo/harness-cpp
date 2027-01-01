@@ -18,7 +18,7 @@ using namespace harnesscpp::test_support;
 using harnesscpp::Conversation;
 using harnesscpp::ErrorCategory;
 using harnesscpp::ProviderDialect;
-using harnesscpp::SamplingConfig;
+using harnesscpp::SamplingOverrides;
 using harnesscpp::ToolRegistry;
 
 namespace {
@@ -151,7 +151,7 @@ TEST_CASE("each Conversation sends its own model, sampling and tools") {
 
   auto annas = Conversation::create({
       .model = "anna-model",
-      .sampling = SamplingConfig{.temperature = 0.25, .max_tokens = 7},
+      .sampling = SamplingOverrides{.temperature = 0.25, .max_tokens = 7},
       .tools = tools_of(anna),
   });
   auto brams = Conversation::create({.tools = tools_of(bram)});
@@ -193,13 +193,25 @@ TEST_CASE("each Conversation sends its own model, sampling and tools") {
   CHECK(bram->sold() == std::vector<std::string>{"lamp"});
 }
 
+TEST_CASE("a partial Harness sampling initializer keeps the default token limit") {
+  const auto dialect =
+      GENERATE(ProviderDialect::anthropic, ProviderDialect::openai_compatible);
+  auto config = config_for(dialect);
+  config.sampling = {.temperature = 0.5};
+  auto fixture = make_harness_fixture(config, {text_reply(dialect, "Hello.")});
+  REQUIRE(fixture.harness.send_and_wait(fixture.conversation, "Hello."));
+  const auto sent = fixture.server.requests();
+  REQUIRE(sent.size() == 1);
+  CHECK(settings_in(sent[0], dialect).max_tokens == "4096");
+}
+
 TEST_CASE("ConversationConfig::sampling inherits unset fields from Config::sampling") {
   SECTION("Anthropic inherits max_tokens when only temperature is overridden") {
     constexpr auto dialect = ProviderDialect::anthropic;
     auto fixture =
         make_harness_fixture(config_for(dialect), {text_reply(dialect, "Warm.")});
     auto conversation = Conversation::create({
-        .sampling = SamplingConfig{.temperature = 0.8},
+        .sampling = SamplingOverrides{.temperature = 0.8},
     });
     REQUIRE(fixture.harness.send_and_wait(conversation, "Hello."));
     const auto sent = fixture.server.requests();
@@ -219,7 +231,7 @@ TEST_CASE("ConversationConfig::sampling inherits unset fields from Config::sampl
     auto fixture =
         make_harness_fixture(std::move(config), {text_reply(dialect, "Seeded.")});
     auto conversation = Conversation::create({
-        .sampling = SamplingConfig{.temperature = 0.8},
+        .sampling = SamplingOverrides{.temperature = 0.8},
     });
     REQUIRE(fixture.harness.send_and_wait(conversation, "Hello."));
     const auto sent = fixture.server.requests();
@@ -242,7 +254,7 @@ TEST_CASE("ConversationConfig::sampling inherits unset fields from Config::sampl
     auto fixture = make_harness_fixture(std::move(config),
                                         {text_reply(dialect, "Default limit.")});
     auto conversation = Conversation::create({
-        .sampling = SamplingConfig{.temperature = 0.8},
+        .sampling = SamplingOverrides{.temperature = 0.8},
     });
     REQUIRE(fixture.harness.send_and_wait(conversation, "Hello."));
     const auto sent = fixture.server.requests();
@@ -307,7 +319,7 @@ TEST_CASE("a changed ConversationConfig applies to the next turn only") {
   auto& config = conversation.config();
   config.system_prompt = "You are asleep.";
   config.model = "second-model";
-  config.sampling = SamplingConfig{.max_tokens = 9};
+  config.sampling = {.max_tokens = 9};
   config.tools = ToolRegistry{};
   REQUIRE(config.tools->add<^^look>());
   server.release();
@@ -352,13 +364,13 @@ TEST_CASE("send() refuses a ConversationConfig that its Harness cannot use") {
   conversation.config().model.reset();
 
   // Valid for the OpenAI-compatible dialect alone.
-  conversation.config().sampling = SamplingConfig{.temperature = 1.5};
+  conversation.config().sampling = SamplingOverrides{.temperature = 1.5};
   CHECK(contains(refusal(), "Anthropic temperature must be"));
-  conversation.config().sampling = SamplingConfig{.top_p = 0.0};
+  conversation.config().sampling = SamplingOverrides{.top_p = 0.0};
   CHECK(contains(refusal(), "top_p must be"));
-  conversation.config().sampling = SamplingConfig{.max_tokens = 0};
+  conversation.config().sampling = SamplingOverrides{.max_tokens = 0};
   CHECK(contains(refusal(), "Anthropic max_tokens must be"));
-  conversation.config().sampling = SamplingConfig{.seed = 1};
+  conversation.config().sampling = SamplingOverrides{.seed = 1};
   CHECK(contains(refusal(), "seed requires"));
 
   conversation.config().sampling.reset();

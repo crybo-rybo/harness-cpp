@@ -316,9 +316,11 @@ One that fails goes back to the model with the reason and the schema. Each corre
 costs one of `Config::max_tool_rounds`, and a turn that runs out of rounds fails with
 `max_tool_rounds`. Only the accepted answer enters the history.
 
-`send<Verdict>()` is the main-loop form: its `on_finished`
-receives the same result. It streams no text, because the text is the JSON of an
-answer not yet accepted. `ask<Answer>()`, `send<Answer>()`, and
+`send<Verdict>()` delivers the same result through `on_finished` in your main loop.
+When migrating from v0.14.0, remove `AnswerCallbacks<T>::on_text_delta`.
+Typed turns withhold JSON until it passes validation. Plain `send()` still streams text.
+
+`ask<Answer>()`, `send<Answer>()`, and
 `harnesscpp::response_format<Answer>()` also take an optional
 `schemacpp::DecodeOptions` (strict by default; the schema is unchanged).
 
@@ -426,7 +428,7 @@ if (!added) {
 auto conversation = harnesscpp::Conversation::create({
     .system_prompt = "You are Mira. You sell rope and lamps.",
     .model = "qwen2.5:7b",
-    .sampling = harnesscpp::SamplingConfig{.temperature = 0.8},
+    .sampling = harnesscpp::SamplingOverrides{.temperature = 0.8},
     .tools = std::move(tools),
 });
 ```

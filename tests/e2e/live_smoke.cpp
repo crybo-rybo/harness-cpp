@@ -78,7 +78,7 @@ struct LookupResult {
                            : harnesscpp::ProviderDialect::openai_compatible,
       .sampling =
           {
-              .temperature = 0.0,
+              .temperature = anthropic ? std::nullopt : std::optional{0.0},
               .max_tokens = 512,
           },
       .reasoning_mode = anthropic ? harnesscpp::ReasoningMode::provider_default
@@ -93,6 +93,7 @@ struct LookupResult {
               .transfer = std::chrono::seconds{120},
           },
       .max_tool_rounds = 2,
+      .prompt_caching = environment("HARNESSCPP_E2E_PROMPT_CACHING") == "1",
   };
 }
 
@@ -158,6 +159,12 @@ template <schemacpp::SchemaMode Mode>
   if (!completion.text.contains(lookup_code)) {
     return report_failure("Streamed tool turn",
                           "unexpected final text " + completion.text);
+  }
+  if (completion.usage.cached_input_tokens ||
+      completion.usage.cache_write_input_tokens) {
+    std::cout << "Tool turn cache usage in tokens: "
+              << completion.usage.cached_input_tokens << " read, "
+              << completion.usage.cache_write_input_tokens << " written.\n";
   }
   std::cout << "Streamed tool turn passed with " << streamed.size()
             << " streamed byte(s).\n";

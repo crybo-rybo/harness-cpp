@@ -60,14 +60,11 @@ struct SamplingConfig {
   /// that the limit leaves unusable, such as half a tool call, fails the turn with
   /// ErrorCategory::resource_limit.
   ///
-  /// Unset by default on a standalone SamplingConfig so a ConversationConfig::sampling
-  /// override inherits Config::sampling.max_tokens unless it sets one; Config::sampling
-  /// defaults max_tokens to 4096. The Anthropic Messages API requires this field, so
-  /// the Anthropic dialect rejects an unset effective value. It is optional for the
-  /// OpenAI-compatible dialect, which sends it as `max_completion_tokens` when set and
-  /// omits it when unset so the server default applies. Zero is rejected by both
-  /// dialects.
-  std::optional<std::uint32_t> max_tokens{};
+  /// Defaults to 4096, including when only other sampling fields are initialized.
+  /// The Anthropic Messages API requires this field. OpenAI-compatible servers
+  /// receive it as `max_completion_tokens` when set. Reset it to use the server
+  /// default there. Both dialects reject zero.
+  std::optional<std::uint32_t> max_tokens{4096};
   /// Optional sampling seed, for repeatable experiments against one server.
   ///
   /// The OpenAI-compatible dialect sends it as `seed` when set and omits the field
@@ -121,11 +118,6 @@ struct TransportTimeouts {
 struct ResourceLimits {
   /// Maximum accepted turns that may be active or queued in one Harness.
   std::size_t max_pending_turns{64};
-  /// Maximum model requests in flight at once in one Harness. Further requests wait
-  /// and go out first come, first served. A turn that waits for a retry or for a tool
-  /// takes no place. Lower it for a server that answers one request at a time: a
-  /// request that waits inside such a server uses up TransportTimeouts::idle.
-  std::size_t max_concurrent_requests{4};
   /// Maximum bytes in one decoded server-sent event.
   std::size_t max_sse_event_bytes{std::size_t{256} * 1024};
   /// Maximum cumulative response bytes accepted for one HTTP transfer.
@@ -148,6 +140,11 @@ struct ResourceLimits {
   /// does not take committed bytes from tool results or completions, and is dropped at
   /// the end of the turn. Conversation::keep_last_turns() makes room.
   std::size_t max_conversation_bytes{std::size_t{16} * 1024 * 1024};
+  /// Maximum model requests in flight at once in one Harness. Further requests wait
+  /// and go out first come, first served. A turn that waits for a retry or for a tool
+  /// takes no place. Lower it for a server that answers one request at a time: a
+  /// request that waits inside such a server uses up TransportTimeouts::idle.
+  std::size_t max_concurrent_requests{4};
 };
 
 /// One HTTP request header appended verbatim to every provider request.
@@ -173,24 +170,9 @@ struct Config {
   ProviderDialect dialect{ProviderDialect::anthropic};
   /// Sampling parameters; max_tokens defaults to 4096. A ConversationConfig can
   /// override individual fields.
-  SamplingConfig sampling{.max_tokens = 4096};
+  SamplingConfig sampling{};
   /// Reasoning behavior requested from the provider.
   ReasoningMode reasoning_mode{ReasoningMode::provider_default};
-  /// Whether requests ask Claude to cache their prompt, so that the next tool round or
-  /// turn reads what it repeats at a tenth of the input price or less.
-  ///
-  /// Opt-in (`false` by default): what a request adds is written to the cache for five
-  /// minutes at 1.25 times the input price. Enable it for multi-round or multi-turn
-  /// Anthropic workloads whose prompts are followed up within five minutes, and leave
-  /// it off for one-shot prompts or Anthropic-compatible endpoints that reject a
-  /// top-level `cache_control`. Claude leaves a prompt below the model's minimum size
-  /// uncached, at no extra cost.
-  ///
-  /// Only the Anthropic dialect supports this; Harness::create() and
-  /// Harness::validate() reject `prompt_caching = true` with the OpenAI-compatible
-  /// dialect, whose servers cache on their own. Usage reports what was read and
-  /// written.
-  bool prompt_caching{false};
   /// Retry behavior for transient pre-output failures.
   RetryPolicy retry{};
   /// Network time bounds.
@@ -245,6 +227,21 @@ struct Config {
   /// reaches a call or round limit, then request the answer without tools. This
   /// can cost an extra request. With no tools, the first request asks for the answer.
   bool defer_answer_format{false};
+  /// Whether requests ask Claude to cache their prompt, so that the next tool round or
+  /// turn reads what it repeats at a tenth of the input price or less.
+  ///
+  /// Opt-in (`false` by default): what a request adds is written to the cache for five
+  /// minutes at 1.25 times the input price. Enable it for multi-round or multi-turn
+  /// Anthropic workloads whose prompts are followed up within five minutes, and leave
+  /// it off for one-shot prompts or Anthropic-compatible endpoints that reject a
+  /// top-level `cache_control`. Claude leaves a prompt below the model's minimum size
+  /// uncached, at no extra cost.
+  ///
+  /// Only the Anthropic dialect supports this; Harness::create() and
+  /// Harness::validate() reject `prompt_caching = true` with the OpenAI-compatible
+  /// dialect, whose servers cache on their own. Usage reports what was read and
+  /// written.
+  bool prompt_caching{false};
 };
 
 } // namespace harnesscpp

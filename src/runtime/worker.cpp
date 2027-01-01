@@ -263,10 +263,15 @@ void WorkerActor::wake_due_retries() {
   for (auto next = turns_.begin(); next != turns_.end();) {
     // Moves on first, because a step can end its turn.
     const auto& [turn_id, turn] = *next++;
-    if (turn.retry_at && *turn.retry_at <= now) {
-      step(turn_id, [now](ActiveTurn& due) {
+    if (now > turn.retry_window_end) {
+      step(turn_id, [now](ActiveTurn& due) { return due.machine.on_retry_wake(now); });
+    } else if (turn.retry_at && *turn.retry_at <= now) {
+      // Leave the error in the machine until a slot opens. The window can
+      // expire while this turn waits behind a slow request.
+      step(turn_id, [this](ActiveTurn& due) -> std::optional<MachineAction> {
         due.retry_at.reset();
-        return due.machine.on_retry_wake(now);
+        waiting_.push_back(due.id);
+        return std::nullopt;
       });
     }
   }
@@ -275,10 +280,20 @@ void WorkerActor::wake_due_retries() {
 void WorkerActor::start_waiting_requests() {
   while (!waiting_.empty() &&
          transport_->in_flight() < config_.limits.max_concurrent_requests) {
-    auto issue = std::move(waiting_.front());
+    const auto turn_id = waiting_.front();
     waiting_.pop_front();
-    step(issue.turn_id, [this, &issue](ActiveTurn& turn) {
-      return start_attempt(turn, std::move(issue));
+    step(turn_id, [this](ActiveTurn& turn) -> std::optional<MachineAction> {
+      if (turn.pending) {
+        auto issue = std::move(*turn.pending);
+        turn.pending.reset();
+        return start_attempt(turn, std::move(issue));
+      }
+      turn.retry_window_end = MachineTimePoint::max();
+      auto action = turn.machine.on_retry_wake(std::chrono::steady_clock::now());
+      if (action && std::holds_alternative<IssueModelRequest>(*action)) {
+        return start_attempt(turn, std::get<IssueModelRequest>(std::move(*action)));
+      }
+      return action;
     });
   }
 }
@@ -286,7 +301,7 @@ void WorkerActor::start_waiting_requests() {
 MachineTimePoint WorkerActor::next_retry() const noexcept {
   auto next = MachineTimePoint::max();
   for (const auto& [turn_id, turn] : turns_) {
-    next = std::min(next, turn.retry_at.value_or(next));
+    next = std::min(next, turn.retry_at.value_or(turn.retry_window_end));
   }
   return next;
 }
@@ -312,11 +327,13 @@ void WorkerActor::step(const TurnId turn_id, const Input& input) {
 void WorkerActor::act(ActiveTurn& turn, std::optional<MachineAction> action) {
   while (action) {
     if (auto* issue = std::get_if<IssueModelRequest>(&*action)) {
-      waiting_.push_back(std::move(*issue));
+      turn.pending = std::move(*issue);
+      waiting_.push_back(turn.id);
       return;
     }
     if (const auto* wake = std::get_if<ScheduleRetryWake>(&*action)) {
       turn.retry_at = wake->deadline;
+      turn.retry_window_end = wake->window_end;
       return;
     }
     if (auto* terminal = std::get_if<WorkerEvent>(&*action)) {
@@ -345,9 +362,7 @@ void WorkerActor::act(ActiveTurn& turn, std::optional<MachineAction> action) {
 // Frees everything the turn holds before the host hears that it is over.
 void WorkerActor::end_turn(const TurnId turn_id, WorkerEvent terminal) {
   transport_->cancel(turn_id);
-  std::erase_if(waiting_, [turn_id](const IssueModelRequest& issue) {
-    return issue.turn_id == turn_id;
-  });
+  std::erase(waiting_, turn_id);
   turns_.erase(turn_id);
   publish_terminal_event(std::move(terminal));
 }

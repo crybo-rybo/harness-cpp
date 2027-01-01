@@ -144,4 +144,7 @@ HARNESSCPP_E2E_MODEL=qwen2.5:7b ./scripts/test-e2e.sh
 ```
 
 For Anthropic, set `HARNESSCPP_E2E_DIALECT=anthropic` and provide
-`HARNESSCPP_E2E_API_KEY` in the environment.
+`HARNESSCPP_E2E_API_KEY` in the environment. Set `HARNESSCPP_E2E_PROMPT_CACHING=1`
+to include cache control in the Anthropic smoke test. The tool turn prints cache usage
+when the provider reports reads or writes. A short prompt may fall below the cache
+minimum, so a successful run alone confirms only that the endpoint accepted the requests.

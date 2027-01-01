@@ -41,6 +41,7 @@ struct IssueModelRequest {
 
 struct ScheduleRetryWake {
   MachineTimePoint deadline{};
+  MachineTimePoint window_end{};
 };
 
 struct PublishToolBatch {
