@@ -1433,6 +1433,196 @@ void test_teardown_and_result_error_semantics() {
   }
 }
 
+// 8. Overlapping total deadlines across concurrent calls: a shorter deadline
+// completing early (disarm) and another shorter deadline expiring both leave a
+// longer concurrent call independently usable, with exact per-call association,
+// no extra calls, and clean shutdown.
+void test_overlapping_total_deadlines() {
+  struct OverlapServer {
+    Gate long_entered;
+    Gate release_long;
+    Gate short_complete_entered;
+    Gate release_short_complete;
+    Gate short_expire_entered;
+    Gate short_expire_cancelled;
+    std::atomic<int> long_calls{0};
+    std::atomic<int> short_complete_calls{0};
+    std::atomic<int> short_expire_calls{0};
+
+    [[= mcp::tool{"Gated timed operation"}]] std::string
+        timed_op(std::string kind, std::stop_token stop) {
+      if (kind == "long") {
+        long_calls.fetch_add(1, std::memory_order_relaxed);
+        long_entered.open();
+        return release_long.wait(stop) ? "long-ok" : "long-stopped";
+      }
+      if (kind == "short_complete") {
+        short_complete_calls.fetch_add(1, std::memory_order_relaxed);
+        short_complete_entered.open();
+        return release_short_complete.wait(stop) ? "short-ok" : "short-stopped";
+      }
+      short_expire_calls.fetch_add(1, std::memory_order_relaxed);
+      short_expire_entered.open();
+      Gate never;
+      static_cast<void>(never.wait(stop, 5s));
+      if (stop.stop_requested()) {
+        short_expire_cancelled.open();
+      }
+      return "expired";
+    }
+  };
+
+  auto impl = std::make_shared<OverlapServer>();
+  mcp::Server server{"overlap", "1"};
+  server.add(impl);
+  auto client_reply =
+      mcp::connect(server, {.name = "test", .version = "1", .timeout = 5s});
+  require(client_reply.has_value(), "connect failed");
+  auto client = std::make_shared<mcp::Client>(std::move(*client_reply));
+
+  auto executor = mcp_async::AsyncMcpExecutor::create({
+      .max_concurrency = 3,
+      .max_pending = 4,
+  });
+  require(executor.has_value(), "executor create failed");
+
+  harnesscpp::ToolRegistry tools;
+  require(
+      executor
+          ->bind_tools(
+              tools, client,
+              {.prefix = "long__", .inactivity_timeout = 0ms, .total_timeout = 5000ms})
+          .has_value(),
+      "long bind failed");
+  require(
+      executor
+          ->bind_tools(
+              tools, client,
+              {.prefix = "mid__", .inactivity_timeout = 0ms, .total_timeout = 1500ms})
+          .has_value(),
+      "mid bind failed");
+  require(
+      executor
+          ->bind_tools(
+              tools, client,
+              {.prefix = "short__", .inactivity_timeout = 0ms, .total_timeout = 60ms})
+          .has_value(),
+      "short bind failed");
+
+  auto provider = testing::ScriptedServer::create();
+  require(provider.has_value(), "ScriptedServer create failed");
+  enqueue_match(*provider, "run long",
+                testing::anthropic_tool_stream({
+                    {.id = "ov-long",
+                     .name = "long__timed_op",
+                     .arguments = R"({"kind":"long"})"},
+                }));
+  enqueue_match(*provider, R"("tool_use_id":"ov-long")",
+                testing::anthropic_text_stream("long finished"));
+
+  enqueue_match(*provider, "run mid",
+                testing::anthropic_tool_stream({
+                    {.id = "ov-mid",
+                     .name = "mid__timed_op",
+                     .arguments = R"({"kind":"short_complete"})"},
+                }));
+  enqueue_match(*provider, R"("tool_use_id":"ov-mid")",
+                testing::anthropic_text_stream("mid finished"));
+
+  enqueue_match(*provider, "run short",
+                testing::anthropic_tool_stream({
+                    {.id = "ov-short",
+                     .name = "short__timed_op",
+                     .arguments = R"({"kind":"short_expire"})"},
+                }));
+  enqueue_match(*provider, R"("tool_use_id":"ov-short")",
+                testing::anthropic_text_stream("short finished"));
+
+  auto harness = harnesscpp::Harness::create(
+      {.base_url = provider->url(), .api_key = "offline", .model = "test"},
+      std::move(tools));
+  require(harness.has_value(), "Harness create failed");
+
+  auto long_conv = harnesscpp::Conversation::create({});
+  auto mid_conv = harnesscpp::Conversation::create({});
+  auto short_conv = harnesscpp::Conversation::create({});
+
+  std::optional<harnesscpp::ToolCall> long_call;
+  std::optional<harnesscpp::ToolCall> mid_call;
+  std::optional<harnesscpp::ToolCall> short_call;
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> long_done;
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> mid_done;
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> short_done;
+
+  // Start the long-deadline call first so the timer waits on its deadline.
+  auto long_turn = harness->send(
+      long_conv, "run long",
+      {.on_tool_call = [&](const harnesscpp::ToolCall& c) { long_call = c; },
+       .on_finished = [&](auto res) { long_done.emplace(std::move(res)); }});
+  require(long_turn.has_value(), "send long failed");
+  require(pump_until(*harness, &*executor,
+                     [&] { return impl->long_entered.wait_plain(0ms); }),
+          "long call did not start");
+
+  // Launch both shorter overlapping calls while long is active and timer is waiting.
+  auto mid_turn = harness->send(
+      mid_conv, "run mid",
+      {.on_tool_call = [&](const harnesscpp::ToolCall& c) { mid_call = c; },
+       .on_finished = [&](auto res) { mid_done.emplace(std::move(res)); }});
+  auto short_turn = harness->send(
+      short_conv, "run short",
+      {.on_tool_call = [&](const harnesscpp::ToolCall& c) { short_call = c; },
+       .on_finished = [&](auto res) { short_done.emplace(std::move(res)); }});
+  require(mid_turn.has_value() && short_turn.has_value(),
+          "send overlapping shorter calls failed");
+
+  require(pump_until(*harness, &*executor,
+                     [&] {
+                       return impl->short_complete_entered.wait_plain(0ms) &&
+                              impl->short_expire_entered.wait_plain(0ms);
+                     }),
+          "shorter overlapping calls did not start concurrently with long");
+
+  // Complete the mid call early (disarming its earlier deadline) while short expires.
+  impl->release_short_complete.open();
+  require(pump_until(*harness, &*executor,
+                     [&] { return mid_done.has_value() && short_done.has_value(); }),
+          "shorter calls did not settle while long remained active");
+
+  require(*mid_done && (**mid_done).text == "mid finished" && mid_call.has_value() &&
+              !mid_call->is_error && mid_call->id == "ov-mid" &&
+              mid_call->result.text == R"("short-ok")",
+          "mid call must succeed independently");
+  require(*short_done && (**short_done).text == "short finished" &&
+              short_call.has_value() && short_call->is_error &&
+              short_call->id == "ov-short" &&
+              short_call->result.text ==
+                  R"({"error":"tool handler returned an error"})" &&
+              short_call->error.has_value() &&
+              short_call->error->message.find("total deadline") != std::string::npos,
+          "short call must fail with total deadline diagnostic");
+  require(impl->short_expire_cancelled.wait_plain(),
+          "expired short call must cancel on server");
+  require(!long_done.has_value() && !long_call.has_value(),
+          "long call must remain unaffected while shorter calls finish and expire");
+
+  // Now release the long call and verify it completes cleanly.
+  impl->release_long.open();
+  require(pump_until(*harness, &*executor, [&] { return long_done.has_value(); }),
+          "long call did not finish after release");
+  require(*long_done && (**long_done).text == "long finished" &&
+              long_call.has_value() && !long_call->is_error &&
+              long_call->id == "ov-long" && long_call->result.text == R"("long-ok")",
+          "long call must complete cleanly with its own result");
+  require(impl->long_calls.load() == 1 && impl->short_complete_calls.load() == 1 &&
+              impl->short_expire_calls.load() == 1,
+          "each overlapping timed call must execute exactly once");
+
+  executor->shutdown();
+  require(executor->active_count() == 0 && executor->pending_count() == 0,
+          "executor must be idle after clean shutdown");
+}
+
 } // namespace
 
 int main() {
@@ -1453,6 +1643,7 @@ int main() {
        &test_opt_in_concurrency_and_out_of_order_completion},
       {"teardown_and_result_error_semantics",
        &test_teardown_and_result_error_semantics},
+      {"overlapping_total_deadlines", &test_overlapping_total_deadlines},
   };
 
   for (const auto& tc : cases) {

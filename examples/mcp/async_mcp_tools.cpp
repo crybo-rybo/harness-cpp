@@ -546,10 +546,16 @@ private:
   }
 
   void disarm_deadline(const std::uint64_t job_id) noexcept {
-    const std::scoped_lock lock{timer_mutex_};
-    std::erase_if(deadlines_, [job_id](const DeadlineEntry& entry) {
-      return entry.job_id == job_id;
-    });
+    bool removed = false;
+    {
+      const std::scoped_lock lock{timer_mutex_};
+      removed = std::erase_if(deadlines_, [job_id](const DeadlineEntry& entry) {
+                  return entry.job_id == job_id;
+                }) > 0;
+    }
+    if (removed) {
+      timer_cv_.notify_one();
+    }
   }
 
   void run_timer() {
@@ -564,9 +570,12 @@ private:
       }
       const auto earliest =
           std::ranges::min_element(deadlines_, {}, &DeadlineEntry::deadline);
+      // Copy deadline by value before unlocking in wait_until; concurrent
+      // arm/disarm calls may reallocate or erase elements of deadlines_.
+      const auto next_deadline = earliest->deadline;
       const auto now = std::chrono::steady_clock::now();
-      if (earliest->deadline > now) {
-        timer_cv_.wait_until(lock, earliest->deadline);
+      if (next_deadline > now) {
+        timer_cv_.wait_until(lock, next_deadline);
         continue;
       }
       std::vector<std::shared_ptr<ActiveCall>> expired;
