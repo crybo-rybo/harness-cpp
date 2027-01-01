@@ -65,6 +65,10 @@ struct LookupResult {
                            dialect_name);
   }
   const bool anthropic = dialect_name == "anthropic";
+  const auto caching = environment("HARNESSCPP_E2E_PROMPT_CACHING");
+  if (!caching.empty() && caching != "0" && caching != "1") {
+    return std::unexpected("HARNESSCPP_E2E_PROMPT_CACHING must be 0 or 1");
+  }
   auto api_key = environment("HARNESSCPP_E2E_API_KEY");
   if (anthropic && api_key.empty()) {
     return std::unexpected(
@@ -93,7 +97,7 @@ struct LookupResult {
               .transfer = std::chrono::seconds{120},
           },
       .max_tool_rounds = 2,
-      .prompt_caching = environment("HARNESSCPP_E2E_PROMPT_CACHING") == "1",
+      .prompt_caching = caching == "1",
   };
 }
 

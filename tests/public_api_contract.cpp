@@ -65,6 +65,9 @@ static_assert(!default_config.sampling.seed.has_value());
 static_assert(default_config.reasoning_mode ==
               harnesscpp::ReasoningMode::provider_default);
 static_assert(!default_config.prompt_caching);
+// Keep the new flag after the previous last field for positional initializers.
+static_assert(harnesscpp::Config{.defer_answer_format = false, .prompt_caching = true}
+                  .prompt_caching);
 // New usage counters append after input_tokens and output_tokens so positional
 // Usage{in, out} keeps its meaning.
 static_assert([] {
