@@ -543,21 +543,28 @@ void test_cancel_in_flight_and_queued_work() {
   std::optional<harnesscpp::Result<harnesscpp::Completion>> done1;
   std::optional<harnesscpp::Result<harnesscpp::Completion>> done2;
 
+  // Send turn1 first and wait until c1 is established on the lone worker with c2
+  // queued behind it before submitting turn2 (provider response order across
+  // concurrent turns is otherwise unconstrained).
   auto turn1 =
       harness->send(conv1, "turn one",
                     {.on_finished = [&](auto res) { done1.emplace(std::move(res)); }});
-  auto turn2 =
-      harness->send(conv2, "turn two",
-                    {.on_finished = [&](auto res) { done2.emplace(std::move(res)); }});
-  require(turn1.has_value() && turn2.has_value(), "send failed");
-
-  // Wait until c1 is in-flight and both c2 and c3 are queued behind it.
+  require(turn1.has_value(), "turn1 send failed");
   require(pump_until(*harness, &*executor,
                      [&] {
                        return impl->c1_entered.wait_plain(0ms) &&
-                              executor->pending_count() == 2;
+                              executor->active_count() == 1 &&
+                              executor->pending_count() == 1;
                      }),
-          "expected c1 in flight and c2+c3 queued");
+          "expected c1 in flight and c2 queued before sending turn2");
+
+  auto turn2 =
+      harness->send(conv2, "turn two",
+                    {.on_finished = [&](auto res) { done2.emplace(std::move(res)); }});
+  require(turn2.has_value(), "turn2 send failed");
+  require(
+      pump_until(*harness, &*executor, [&] { return executor->pending_count() == 2; }),
+      "expected c3 queued behind c2 while c1 remains active");
 
   // Cancel queued turn2 FIRST while c1 is still running: c3 must immediately leave
   // pending queue and never execute.
@@ -601,8 +608,8 @@ void test_inactivity_vs_total_deadline_and_no_retry() {
       std::mutex m;
       std::condition_variable_any cv;
       std::unique_lock lock{m};
-      for (int step = 1; step <= 4; ++step) {
-        progress.report(static_cast<double>(step), 4.0, "step");
+      for (int step = 1; step <= 5; ++step) {
+        progress.report(static_cast<double>(step), 5.0, "step");
         if (cv.wait_for(lock, stop, 35ms, [] { return false; })) {
           break;
         }
@@ -653,25 +660,25 @@ void test_inactivity_vs_total_deadline_and_no_retry() {
   require(executor.has_value(), "executor create failed");
 
   harnesscpp::ToolRegistry tools;
-  // Sub-binding A: inactivity = 80ms, total = 2000ms (progress_ok runs ~140ms > 80ms
+  // Sub-binding A: inactivity = 120ms, total = 2000ms (progress_ok runs ~175ms > 120ms
   // and must succeed; stall must fail with inactivity timeout).
   require(
       executor
           ->bind_tools(tools, client,
                        {.prefix = "a__",
                         .allowlist = std::vector<std::string>{"progress_ok", "stall"},
-                        .inactivity_timeout = 80ms,
+                        .inactivity_timeout = 120ms,
                         .total_timeout = 2000ms})
           .has_value(),
       "bind A failed");
-  // Sub-binding B: inactivity = 80ms, total = 140ms (endless_progress resets
+  // Sub-binding B: inactivity = 120ms, total = 200ms (endless_progress resets
   // inactivity every 25ms but must still hit total deadline!).
   require(executor
               ->bind_tools(tools, client,
                            {.prefix = "b__",
                             .allowlist = std::vector<std::string>{"endless_progress"},
-                            .inactivity_timeout = 80ms,
-                            .total_timeout = 140ms})
+                            .inactivity_timeout = 120ms,
+                            .total_timeout = 200ms})
               .has_value(),
           "bind B failed");
 
@@ -1564,24 +1571,25 @@ void test_overlapping_total_deadlines() {
                      [&] { return impl->long_entered.wait_plain(0ms); }),
           "long call did not start");
 
-  // Launch both shorter overlapping calls while long is active and timer is waiting.
+  // Launch mid call first and establish it on the server before starting the short
+  // deadline call so the short timer cannot race against mid's provider round-trip.
   auto mid_turn = harness->send(
       mid_conv, "run mid",
       {.on_tool_call = [&](const harnesscpp::ToolCall& c) { mid_call = c; },
        .on_finished = [&](auto res) { mid_done.emplace(std::move(res)); }});
+  require(mid_turn.has_value(), "send mid call failed");
+  require(pump_until(*harness, &*executor,
+                     [&] { return impl->short_complete_entered.wait_plain(0ms); }),
+          "mid call did not start concurrently with long");
+
   auto short_turn = harness->send(
       short_conv, "run short",
       {.on_tool_call = [&](const harnesscpp::ToolCall& c) { short_call = c; },
        .on_finished = [&](auto res) { short_done.emplace(std::move(res)); }});
-  require(mid_turn.has_value() && short_turn.has_value(),
-          "send overlapping shorter calls failed");
-
+  require(short_turn.has_value(), "send short call failed");
   require(pump_until(*harness, &*executor,
-                     [&] {
-                       return impl->short_complete_entered.wait_plain(0ms) &&
-                              impl->short_expire_entered.wait_plain(0ms);
-                     }),
-          "shorter overlapping calls did not start concurrently with long");
+                     [&] { return impl->short_expire_entered.wait_plain(0ms); }),
+          "short call did not start concurrently with long and mid");
 
   // Complete the mid call early (disarming its earlier deadline) while short expires.
   impl->release_short_complete.open();
@@ -1623,6 +1631,340 @@ void test_overlapping_total_deadlines() {
           "executor must be idle after clean shutdown");
 }
 
+// 9. Completed calls must never deliver stale progress even while the turn remains
+// active, both when queued before drain_progress() and when already swapped into a
+// drain batch before the callback reaches that entry.
+void test_completed_call_suppresses_stale_progress() {
+  struct StaleProgressServer {
+    Gate hold_entered;
+    Gate emit_hold_progress;
+    Gate hold_progress_sent;
+    Gate release_hold;
+
+    Gate first_prog_sent;
+    Gate release_first;
+    Gate second_prog_sent;
+    Gate release_second;
+
+    [[= mcp::tool{"Stale progress test tool"}]] std::string
+        op(std::string role, mcp::Progress progress, std::stop_token stop) {
+      if (role == "fast_done") {
+        progress.report(1.0, 2.0, "fast-stale");
+        return "fast-ok";
+      }
+      if (role == "hold") {
+        hold_entered.open();
+        if (emit_hold_progress.wait(stop)) {
+          progress.report(1.0, 2.0, "hold-live");
+          hold_progress_sent.open();
+        }
+        static_cast<void>(release_hold.wait(stop));
+        return "hold-ok";
+      }
+      if (role == "batch_first") {
+        progress.report(1.0, 2.0, "first-live");
+        first_prog_sent.open();
+        static_cast<void>(release_first.wait(stop));
+        return "first-ok";
+      }
+      // role == "batch_second": wait until batch_first queued first so batch order is
+      // deterministically [batch_first, batch_second].
+      static_cast<void>(first_prog_sent.wait(stop));
+      progress.report(1.0, 2.0, "second-stale");
+      second_prog_sent.open();
+      static_cast<void>(release_second.wait(stop));
+      return "second-ok";
+    }
+  };
+
+  auto impl = std::make_shared<StaleProgressServer>();
+  mcp::Server server{"stale-prog", "1"};
+  server.add(impl);
+  auto client_reply =
+      mcp::connect(server, {.name = "test", .version = "1", .timeout = 5s});
+  require(client_reply.has_value(), "connect failed");
+  auto client = std::make_shared<mcp::Client>(std::move(*client_reply));
+
+  std::vector<mcp_async::ProgressEvent> delivered;
+  std::function<void(const mcp_async::ProgressEvent&)> hook;
+  auto executor = mcp_async::AsyncMcpExecutor::create({
+      .max_concurrency = 2,
+      .max_pending = 4,
+      .on_progress =
+          [&](const mcp_async::ProgressEvent& event) {
+            delivered.push_back(event);
+            if (hook) {
+              hook(event);
+            }
+          },
+  });
+  require(executor.has_value(), "executor create failed");
+
+  harnesscpp::ToolRegistry tools;
+  require(executor->bind_tools(tools, client, {.prefix = "sp__"}).has_value(),
+          "bind failed");
+
+  auto provider = testing::ScriptedServer::create();
+  require(provider.has_value(), "ScriptedServer create failed");
+  enqueue_match(
+      *provider, "part one",
+      testing::anthropic_tool_stream({
+          {.id = "sp-fast", .name = "sp__op", .arguments = R"({"role":"fast_done"})"},
+          {.id = "sp-hold", .name = "sp__op", .arguments = R"({"role":"hold"})"},
+      }));
+  enqueue_match(*provider, R"("tool_use_id":"sp-fast")",
+                testing::anthropic_text_stream("part one done"));
+
+  enqueue_match(
+      *provider, "part two",
+      testing::anthropic_tool_stream({
+          {.id = "sp-b1", .name = "sp__op", .arguments = R"({"role":"batch_first"})"},
+          {.id = "sp-b2", .name = "sp__op", .arguments = R"({"role":"batch_second"})"},
+      }));
+  enqueue_match(*provider, R"("tool_use_id":"sp-b1")",
+                testing::anthropic_text_stream("part two done"));
+
+  auto harness = harnesscpp::Harness::create(
+      {.base_url = provider->url(), .api_key = "offline", .model = "test"},
+      std::move(tools));
+  require(harness.has_value(), "Harness create failed");
+
+  // Part 1: sp-fast reports progress and completes BEFORE drain_progress() while
+  // sp-hold keeps the turn active.
+  {
+    auto conv = harnesscpp::Conversation::create({});
+    std::optional<harnesscpp::ToolCall> fast_seen;
+    std::optional<harnesscpp::Result<harnesscpp::Completion>> done;
+    auto turn =
+        harness->send(conv, "part one",
+                      {.on_tool_call =
+                           [&](const harnesscpp::ToolCall& c) {
+                             if (c.id == "sp-fast") {
+                               fast_seen = c;
+                             }
+                           },
+                       .on_finished = [&](auto res) { done.emplace(std::move(res)); }});
+    require(turn.has_value(), "part one send failed");
+
+    // Pump harness.update() only (do not drain progress yet) until sp-fast succeeded
+    // and sp-hold is active.
+    require(pump_until(*harness, nullptr,
+                       [&] {
+                         return fast_seen.has_value() &&
+                                impl->hold_entered.wait_plain(0ms);
+                       }),
+            "sp-fast did not complete while sp-hold stayed active");
+    require(!fast_seen->is_error && fast_seen->result.text == R"("fast-ok")",
+            "sp-fast should have succeeded");
+    require(!done.has_value(), "turn must still be active");
+
+    // Queued progress for the already-completed sp-fast must not be delivered.
+    require(executor->drain_progress() == 0 && delivered.empty(),
+            "completed call must not deliver stale progress while turn stays active");
+
+    // Live progress from the still-running sp-hold call must still be delivered.
+    impl->emit_hold_progress.open();
+    require(impl->hold_progress_sent.wait_plain(), "sp-hold did not emit progress");
+    require(executor->drain_progress() == 1 && delivered.size() == 1 &&
+                delivered[0].call_id == "sp-hold" &&
+                delivered[0].report.message == "hold-live",
+            "still-running call should deliver live progress");
+
+    impl->release_hold.open();
+    require(pump_until(*harness, &*executor, [&] { return done.has_value(); }),
+            "part one turn did not finish");
+    require(*done && (**done).text == "part one done", "part one mismatch");
+  }
+
+  // Part 2: Coalesced entry already swapped into a drain_progress() batch must be
+  // suppressed if its call completes before the callback reaches it.
+  {
+    delivered.clear();
+    bool second_completed_during_callback = false;
+    hook = [&](const mcp_async::ProgressEvent& event) {
+      if (event.call_id == "sp-b1") {
+        impl->release_second.open();
+        // Wait until sp-b2's worker has finished execute_job (active_count drops 2->1).
+        const auto deadline = std::chrono::steady_clock::now() + kTestTimeout;
+        while (executor->active_count() > 1 &&
+               std::chrono::steady_clock::now() < deadline) {
+          std::this_thread::yield();
+        }
+        second_completed_during_callback = (executor->active_count() == 1);
+      }
+    };
+
+    auto conv = harnesscpp::Conversation::create({});
+    std::optional<harnesscpp::Result<harnesscpp::Completion>> done;
+    auto turn =
+        harness->send(conv, "part two",
+                      {.on_finished = [&](auto res) { done.emplace(std::move(res)); }});
+    require(turn.has_value(), "part two send failed");
+
+    require(pump_until(*harness, nullptr,
+                       [&] { return impl->second_prog_sent.wait_plain(0ms); }),
+            "both batch progress reports were not queued");
+    require(executor->active_count() == 2, "expected both batch calls active");
+
+    // Both sp-b1 and sp-b2 are in progress_queue_ and swapped into one drain batch.
+    // sp-b1's callback lets sp-b2 complete before drain_progress() advances to sp-b2.
+    const std::size_t count = executor->drain_progress();
+    hook = nullptr;
+    require(second_completed_during_callback,
+            "sp-b2 did not finish during sp-b1 callback");
+    require(count == 1 && delivered.size() == 1 && delivered[0].call_id == "sp-b1",
+            "entry already in drain batch must be suppressed once its call completes");
+
+    impl->release_first.open();
+    require(pump_until(*harness, &*executor, [&] { return done.has_value(); }),
+            "part two turn did not finish");
+    require(*done && (**done).text == "part two done", "part two mismatch");
+  }
+}
+
+// 10. Callback-initiated shutdown and replacement of AsyncMcpExecutor inside
+// drain_progress() keeps State alive through return, halts remaining old deliveries,
+// and leaves the replacement executor usable.
+void test_callback_shutdown_and_executor_replacement() {
+  struct ReplaceServer {
+    SignalCounter batch_reported;
+    Gate release_old;
+    Gate new_reported;
+    Gate release_new;
+
+    [[= mcp::tool{"Progress emitter"}]] std::string
+        work(std::string tag, mcp::Progress progress, std::stop_token stop) {
+      progress.report(1.0, 2.0, tag);
+      if (tag == "new-call") {
+        new_reported.open();
+        static_cast<void>(release_new.wait(stop));
+        return "new-ok";
+      }
+      batch_reported.increment();
+      static_cast<void>(release_old.wait(stop));
+      return tag;
+    }
+  };
+
+  auto impl = std::make_shared<ReplaceServer>();
+  mcp::Server server{"replace", "1"};
+  server.add(impl);
+  auto client_reply =
+      mcp::connect(server, {.name = "test", .version = "1", .timeout = 5s});
+  require(client_reply.has_value(), "connect failed");
+  auto client = std::make_shared<mcp::Client>(std::move(*client_reply));
+
+  auto provider = testing::ScriptedServer::create();
+  require(provider.has_value(), "ScriptedServer create failed");
+  enqueue_match(
+      *provider, "old batch",
+      testing::anthropic_tool_stream({
+          {.id = "old-1", .name = "r__work", .arguments = R"({"tag":"old-1"})"},
+          {.id = "old-2", .name = "r__work", .arguments = R"({"tag":"old-2"})"},
+      }));
+  enqueue_match(
+      *provider, "new turn",
+      testing::anthropic_tool_stream({
+          {.id = "new-1", .name = "r2__work", .arguments = R"({"tag":"new-call"})"},
+      }));
+  enqueue_match(*provider, R"("tool_use_id":"new-1")",
+                testing::anthropic_text_stream("replacement ok"));
+
+  const auto host_thread = std::this_thread::get_id();
+  std::vector<mcp_async::ProgressEvent> old_events;
+  std::vector<mcp_async::ProgressEvent> new_events;
+  bool replacement_created = false;
+  bool new_on_host = true;
+
+  std::optional<mcp_async::AsyncMcpExecutor> executor;
+  std::optional<harnesscpp::Harness> harness;
+
+  auto created = mcp_async::AsyncMcpExecutor::create({
+      .max_concurrency = 2,
+      .max_pending = 4,
+      .on_progress =
+          [&](const mcp_async::ProgressEvent& event) {
+            old_events.push_back(event);
+            // Drop every external reference to the old State (both Harness tool
+            // registrations and executor's own state_) by destroying old Harness and
+            // move-assigning a replacement executor in place.
+            harness.reset();
+            auto replacement = mcp_async::AsyncMcpExecutor::create({
+                .max_concurrency = 1,
+                .max_pending = 4,
+                .on_progress =
+                    [&](const mcp_async::ProgressEvent& next_event) {
+                      new_on_host =
+                          new_on_host && (std::this_thread::get_id() == host_thread);
+                      new_events.push_back(next_event);
+                    },
+            });
+            replacement_created = replacement.has_value();
+            if (replacement) {
+              *executor = std::move(*replacement);
+            }
+          },
+  });
+  require(created.has_value(), "initial executor create failed");
+  executor.emplace(std::move(*created));
+
+  {
+    harnesscpp::ToolRegistry tools;
+    require(executor->bind_tools(tools, client, {.prefix = "r__"}).has_value(),
+            "old bind failed");
+    auto h = harnesscpp::Harness::create(
+        {.base_url = provider->url(), .api_key = "offline", .model = "test"},
+        std::move(tools));
+    require(h.has_value(), "old harness create failed");
+    harness.emplace(std::move(*h));
+  }
+
+  auto old_conv = harnesscpp::Conversation::create({});
+  auto old_turn = harness->send(old_conv, "old batch", {});
+  require(old_turn.has_value(), "old send failed");
+  require(
+      pump_until(*harness, nullptr, [&] { return impl->batch_reported.load() >= 2; }),
+      "expected 2 progress events queued before drain");
+
+  // Callback shuts down and replaces *executor on the first event; the second event in
+  // the swapped batch must not be delivered and State must stay valid until return.
+  const std::size_t delivered_count = executor->drain_progress();
+  require(replacement_created, "replacement executor creation failed");
+  require(delivered_count == 1 && old_events.size() == 1,
+          "old executor must stop delivering remaining batch entries on shutdown");
+  require(!harness.has_value(), "old harness should have been destroyed by callback");
+
+  // Verify the replacement executor is fully usable for new tools, progress, and turns.
+  harnesscpp::ToolRegistry new_tools;
+  require(executor->bind_tools(new_tools, client, {.prefix = "r2__"}).has_value(),
+          "replacement bind failed");
+  auto new_harness = harnesscpp::Harness::create(
+      {.base_url = provider->url(), .api_key = "offline", .model = "test"},
+      std::move(new_tools));
+  require(new_harness.has_value(), "new harness create failed");
+
+  auto new_conv = harnesscpp::Conversation::create({});
+  std::optional<harnesscpp::Result<harnesscpp::Completion>> new_done;
+  auto new_turn = new_harness->send(
+      new_conv, "new turn",
+      {.on_finished = [&](auto res) { new_done.emplace(std::move(res)); }});
+  require(new_turn.has_value(), "new send failed");
+  require(pump_until(*new_harness, nullptr,
+                     [&] { return impl->new_reported.wait_plain(0ms); }),
+          "replacement call did not emit progress");
+  require(executor->drain_progress() == 1 && new_events.size() == 1 &&
+              new_events[0].call_id == "new-1" &&
+              new_events[0].report.message == "new-call" && new_on_host,
+          "replacement executor did not deliver progress on host thread");
+
+  impl->release_new.open();
+  require(pump_until(*new_harness, &*executor, [&] { return new_done.has_value(); }),
+          "replacement turn did not finish");
+  require(*new_done && (**new_done).text == "replacement ok",
+          "replacement turn completion mismatch");
+  executor->shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -1644,6 +1986,10 @@ int main() {
       {"teardown_and_result_error_semantics",
        &test_teardown_and_result_error_semantics},
       {"overlapping_total_deadlines", &test_overlapping_total_deadlines},
+      {"completed_call_suppresses_stale_progress",
+       &test_completed_call_suppresses_stale_progress},
+      {"callback_shutdown_and_executor_replacement",
+       &test_callback_shutdown_and_executor_replacement},
   };
 
   for (const auto& tc : cases) {

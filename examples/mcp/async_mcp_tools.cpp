@@ -153,6 +153,7 @@ struct QueuedCancelHook {
 struct ActiveCall {
   std::stop_source call_stop{};
   std::atomic<bool> total_timed_out{false};
+  std::atomic<bool> finished{false};
 };
 
 struct DeadlineEntry {
@@ -164,6 +165,7 @@ struct DeadlineEntry {
 struct PendingProgress {
   std::uint64_t job_id{};
   std::stop_token stop_token{};
+  std::shared_ptr<ActiveCall> active{};
   ProgressEvent event{};
 };
 
@@ -314,7 +316,9 @@ struct AsyncMcpExecutor::State final
 
     std::size_t delivered = 0;
     for (const auto& entry : batch) {
-      if (entry.stop_token.stop_requested() || is_progress_stopping()) {
+      if (entry.stop_token.stop_requested() ||
+          entry.active->finished.load(std::memory_order_acquire) ||
+          is_progress_stopping()) {
         continue;
       }
       (*callback)(entry.event);
@@ -430,6 +434,11 @@ private:
 
   void execute_job(QueuedJob& job, std::shared_ptr<mcp::Client> client,
                    std::shared_ptr<ActiveCall> active) {
+    struct FinishGuard {
+      ActiveCall* call;
+      ~FinishGuard() { call->finished.store(true, std::memory_order_release); }
+    } finish_guard{active.get()};
+
     if (job.reply.cancelled()) {
       return;
     }
@@ -477,12 +486,19 @@ private:
     mcp_call.progress =
         [this, job_id = job.id, turn_id = job.turn_id, call_id = job.call_id,
          tool_name = job.exposed_name, round = job.round, index = job.index,
-         reply_stop = job.reply_stop](const mcp::ProgressReport& report) {
+         reply_stop = job.reply_stop, active](const mcp::ProgressReport& report) {
           record_progress(job_id, turn_id, call_id, tool_name, round, index, reply_stop,
-                          report);
+                          active, report);
         };
 
     auto result = client->call_tool(job.remote_name, job.arguments, mcp_call);
+
+    // Mark the call finished and purge any queued progress before resolving
+    // job.reply so completed, failed, or cancelled calls never deliver stale
+    // updates even if the turn stays active or drain_progress() already
+    // swapped a batch.
+    active->finished.store(true, std::memory_order_release);
+    purge_progress(job.id);
 
     if (deadline_armed) {
       disarm_deadline(job.id);
@@ -490,12 +506,10 @@ private:
     }
 
     if (job.reply.cancelled()) {
-      purge_progress(job.id);
       return;
     }
 
     if (!result) {
-      purge_progress(job.id);
       const auto& error = result.error();
       if (error.fault == mcp::Fault::cancelled) {
         if (active->total_timed_out.load(std::memory_order_acquire)) {
@@ -600,13 +614,16 @@ private:
                        const std::string& call_id, const std::string& tool_name,
                        const std::uint32_t round, const std::uint32_t index,
                        const std::stop_token& reply_stop,
+                       const std::shared_ptr<ActiveCall>& active,
                        const mcp::ProgressReport& report) {
     if (reply_stop.stop_requested() ||
+        active->finished.load(std::memory_order_acquire) ||
         !has_progress_callback_.load(std::memory_order_acquire)) {
       return;
     }
     const std::scoped_lock lock{progress_mutex_};
-    if (progress_stopping_ || !progress_callback_ || reply_stop.stop_requested()) {
+    if (progress_stopping_ || !progress_callback_ || reply_stop.stop_requested() ||
+        active->finished.load(std::memory_order_acquire)) {
       return;
     }
     for (auto& existing : progress_queue_) {
@@ -617,7 +634,8 @@ private:
     }
     if (progress_queue_.size() >= max_pending_progress_) {
       std::erase_if(progress_queue_, [](const PendingProgress& entry) {
-        return entry.stop_token.stop_requested();
+        return entry.stop_token.stop_requested() ||
+               entry.active->finished.load(std::memory_order_acquire);
       });
     }
     if (progress_queue_.size() >= max_pending_progress_) {
@@ -626,6 +644,7 @@ private:
     progress_queue_.push_back(PendingProgress{
         .job_id = job_id,
         .stop_token = reply_stop,
+        .active = active,
         .event =
             ProgressEvent{
                 .turn_id = turn_id,
@@ -805,7 +824,8 @@ harnesscpp::Result<AsyncMcpExecutor> AsyncMcpExecutor::create(ExecutorOptions op
 harnesscpp::Status AsyncMcpExecutor::bind_tools(harnesscpp::ToolRegistry& registry,
                                                 std::shared_ptr<mcp::Client> client,
                                                 BindOptions options) {
-  if (!state_ || state_->is_stopping()) {
+  auto state = state_;
+  if (!state || state->is_stopping()) {
     return std::unexpected(invalid_state("AsyncMcpExecutor is not active"));
   }
   if (!client) {
@@ -910,7 +930,7 @@ harnesscpp::Status AsyncMcpExecutor::bind_tools(harnesscpp::ToolRegistry& regist
     return {};
   }
 
-  const auto client_index = state_->register_client(std::move(client));
+  const auto client_index = state->register_client(std::move(client));
   if (!client_index) {
     return std::unexpected(invalid_state("AsyncMcpExecutor is not active"));
   }
@@ -925,11 +945,10 @@ harnesscpp::Status AsyncMcpExecutor::bind_tools(harnesscpp::ToolRegistry& regist
     const std::string exposed_name = item.definition.name;
     auto status = registry.add_deferred_dynamic(
         std::move(item.definition),
-        [state = state_, index = *client_index,
-         remote_name = std::move(item.remote_name), exposed_name, policy,
-         concurrent = item.concurrent](const harnesscpp::ToolCallContext& context,
-                                       schemacpp::Json arguments,
-                                       harnesscpp::ToolReply<schemacpp::Json> reply) {
+        [state, index = *client_index, remote_name = std::move(item.remote_name),
+         exposed_name, policy, concurrent = item.concurrent](
+            const harnesscpp::ToolCallContext& context, schemacpp::Json arguments,
+            harnesscpp::ToolReply<schemacpp::Json> reply) {
           state->submit(index, remote_name, exposed_name, context, std::move(arguments),
                         std::move(reply), policy, concurrent);
         });
@@ -941,21 +960,27 @@ harnesscpp::Status AsyncMcpExecutor::bind_tools(harnesscpp::ToolRegistry& regist
 }
 
 std::size_t AsyncMcpExecutor::drain_progress() {
-  return state_ ? state_->drain_progress() : 0;
+  // Retain an owning snapshot for the entire call so callback-initiated
+  // shutdown or replacement of *this cannot destroy State while draining.
+  auto state = state_;
+  return state ? state->drain_progress() : 0;
 }
 
 void AsyncMcpExecutor::shutdown() noexcept {
-  if (state_) {
-    state_->shutdown();
+  auto state = state_;
+  if (state) {
+    state->shutdown();
   }
 }
 
 std::size_t AsyncMcpExecutor::active_count() const noexcept {
-  return state_ ? state_->active_count() : 0;
+  auto state = state_;
+  return state ? state->active_count() : 0;
 }
 
 std::size_t AsyncMcpExecutor::pending_count() const noexcept {
-  return state_ ? state_->pending_count() : 0;
+  auto state = state_;
+  return state ? state->pending_count() : 0;
 }
 
 } // namespace harnesscpp::mcp_async
