@@ -389,7 +389,7 @@ if (!added) {
 auto conversation = harnesscpp::Conversation::create({
     .system_prompt = "You are Mira. You sell rope and lamps.",
     .model = "qwen2.5:7b",
-    .sampling = harnesscpp::SamplingConfig{.temperature = 0.8},
+    .sampling = harnesscpp::SamplingOverrides{.temperature = 0.8},
     .tools = std::move(tools),
 });
 ```

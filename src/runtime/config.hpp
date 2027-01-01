@@ -9,6 +9,7 @@
 
 namespace harnesscpp {
 struct ConversationConfig;
+struct SamplingOverrides;
 } // namespace harnesscpp
 
 namespace harnesscpp::detail {
@@ -33,7 +34,7 @@ static_assert(minimum_queued_event_bytes_per_turn > terminal_event_reserve,
 // Merges per-field sampling overrides onto a Harness's base sampling config.
 // Each engaged field in `override` wins; unset fields inherit from `base`.
 [[nodiscard]] SamplingConfig merge_sampling(const SamplingConfig& base,
-                                            const SamplingConfig& override) noexcept;
+                                            const SamplingOverrides& override) noexcept;
 
 // Checks what a Conversation overrides under the rules its Harness's Config passed.
 // A failure is ErrorCategory::invalid_argument, because send() reports it.

@@ -144,7 +144,10 @@ UpdateStats PumpState::update(const UpdateOptions options) {
 
 void PumpState::shutdown() noexcept {
   for (const auto& route : routes_ | std::views::values) {
-    route->conversation_->busy = false;
+    // A completed turn's handle may outlive the next Harness's send().
+    if (!route->terminal_) {
+      route->conversation_->busy = false;
+    }
   }
   for (const auto& event : pending_callbacks_) {
     events_->release(event_turn_id(event.event), event.accounted_bytes);

@@ -60,13 +60,11 @@ struct SamplingConfig {
   /// that the limit leaves unusable, such as half a tool call, fails the turn with
   /// ErrorCategory::resource_limit.
   ///
-  /// Unset by default on a standalone SamplingConfig so a ConversationConfig::sampling
-  /// override inherits Config::sampling.max_tokens unless it sets one; Config::sampling
-  /// defaults max_tokens to 1024. The Anthropic Messages API requires this field, so
-  /// the Anthropic dialect rejects an unset effective value. It is optional for the
-  /// OpenAI-compatible dialect: when unset the field is omitted from the request and
-  /// the server default applies. Zero is rejected by both dialects.
-  std::optional<std::uint32_t> max_tokens{};
+  /// Defaults to 1024, including when only other sampling fields are initialized.
+  /// The Anthropic Messages API requires this field. OpenAI-compatible servers
+  /// receive it as `max_tokens` when set. Reset it to use the server
+  /// default there. Both dialects reject zero.
+  std::optional<std::uint32_t> max_tokens{1024};
   /// Optional sampling seed, for repeatable experiments against one server.
   ///
   /// The OpenAI-compatible dialect sends it as `seed` when set and omits the field
@@ -162,7 +160,7 @@ struct Config {
   ProviderDialect dialect{ProviderDialect::anthropic};
   /// Sampling parameters; max_tokens defaults to 1024. A ConversationConfig can
   /// override individual fields.
-  SamplingConfig sampling{.max_tokens = 1024};
+  SamplingConfig sampling{};
   /// Reasoning behavior requested from the provider.
   ReasoningMode reasoning_mode{ReasoningMode::provider_default};
   /// Retry behavior for transient pre-output failures.

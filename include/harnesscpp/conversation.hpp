@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <harnesscpp/config.hpp>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/message.hpp>
@@ -12,6 +13,15 @@
 #include <vector>
 
 namespace harnesscpp {
+
+/// Per-conversation sampling values. Each unset field inherits the corresponding
+/// value from the Harness's SamplingConfig, including a custom or unset token limit.
+struct SamplingOverrides {
+  std::optional<double> temperature{};
+  std::optional<double> top_p{};
+  std::optional<std::uint32_t> max_tokens{};
+  std::optional<std::uint32_t> seed{};
+};
 
 /// What the host configures for one Conversation.
 ///
@@ -32,10 +42,10 @@ struct ConversationConfig {
   ///
   /// Each field set here overrides the corresponding field of Config::sampling; any
   /// field left unset inherits the Harness's value. Setting only
-  /// `SamplingConfig{.temperature = 0.8}`, for example, keeps Config::sampling's
+  /// `SamplingOverrides{.temperature = 0.8}`, for example, keeps Config::sampling's
   /// `max_tokens`, `top_p` and `seed` on both Anthropic and OpenAI-compatible
   /// dialects.
-  std::optional<SamplingConfig> sampling{};
+  std::optional<SamplingOverrides> sampling{};
   /// Tools offered instead of Harness::tools(). An empty registry offers none.
   ///
   /// A tool outside this registry is neither offered nor callable. Names have to be

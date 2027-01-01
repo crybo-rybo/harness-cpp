@@ -243,7 +243,7 @@ Status validate_config(const Config& config) {
 }
 
 SamplingConfig merge_sampling(const SamplingConfig& base,
-                              const SamplingConfig& override) noexcept {
+                              const SamplingOverrides& override) noexcept {
   return SamplingConfig{
       .temperature = override.temperature ? override.temperature : base.temperature,
       .top_p = override.top_p ? override.top_p : base.top_p,
