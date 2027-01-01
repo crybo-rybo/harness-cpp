@@ -315,7 +315,8 @@ One that fails goes back to the model with the reason and the schema. Each corre
 costs one of `Config::max_tool_rounds`, and a turn that runs out of rounds fails with
 `max_tool_rounds`. Only the accepted answer enters the history.
 
-`send<Verdict>()` delivers the same result through `on_finished` in your main loop.
+In your main loop, pass `harnesscpp::AnswerCallbacks<Verdict>` to `send<Verdict>()`
+to receive the same result through `on_finished`.
 When migrating from v0.14.0, remove `AnswerCallbacks<T>::on_text_delta`.
 Typed turns withhold JSON until it passes validation. Plain `send()` still streams text.
 

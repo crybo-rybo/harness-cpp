@@ -49,10 +49,12 @@ With Ollama serving `qwen2.5:7b` locally, try these independently.
 ```
 
 [typed_answer.cpp](../examples/typed_answer.cpp) uses `ask<Verdict>()` to
-receive a Boolean and an explanation in one result. To use this in the
-[frame loop](../examples/main_loop.cpp), switch to `send<Verdict>()` and take
-a `harnesscpp::Result<harnesscpp::Answered<Verdict>>` in `on_finished`. Read
-`done->value` only on success. Keep calling `update()` until the turn finishes.
+receive a Boolean and an explanation in one result. To use the same `Verdict`
+in the [frame loop](../examples/main_loop.cpp), replace `harnesscpp::TurnCallbacks`
+with `harnesscpp::AnswerCallbacks<Verdict>` and remove `on_text_delta`. Typed turns
+deliver the validated answer through `on_finished`. Have it accept a
+`harnesscpp::Result<harnesscpp::Answered<Verdict>>` and read `result->value`
+only on success. Call `send<Verdict>()` and keep calling `update()` until the turn finishes.
 
 ## Install a CMake package
 

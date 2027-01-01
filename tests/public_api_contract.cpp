@@ -54,6 +54,11 @@ static_assert(default_config.max_tool_rounds == 8);
 static_assert(default_config.tool_round_limit ==
               harnesscpp::ToolRoundLimitPolicy::fail);
 static_assert(!default_config.max_tool_calls_per_turn.has_value());
+static_assert(harnesscpp::SamplingConfig{.temperature = 0.5}.max_tokens ==
+              default_config.sampling.max_tokens);
+constexpr harnesscpp::SamplingOverrides inherited{};
+static_assert(!inherited.temperature && !inherited.top_p && !inherited.max_tokens &&
+              !inherited.seed);
 static_assert(!default_config.sampling.temperature.has_value());
 static_assert(default_config.sampling.max_tokens == 4096);
 static_assert(!default_config.sampling.seed.has_value());
