@@ -874,6 +874,70 @@ TEST_CASE("curl transport rejects malformed fields and oversized trailer ids") {
   }
 }
 
+TEST_CASE("sequential hostname transfers reuse DNS without occupying a resolver slot") {
+  auto server = ScriptedServer::create();
+  REQUIRE(server);
+  StalledLookup lookup;
+  lookup.release_and_drain();
+  CurlTransport transport{
+      [&lookup](const std::string_view host) { return lookup(host); }, 1};
+
+  // Close each connection so the next one needs a resolved address.
+  for (const auto host : {"one.example", "one.example", "two.example", "one.example"}) {
+    CAPTURE(host);
+    server->enqueue({.body_chunks = {"ok"}});
+    std::string body;
+    auto sink = append_to(body);
+    const auto req = request(hostname_url(*server, host));
+    REQUIRE(transport.perform(req, {}, std::atomic{false}, sink));
+    CHECK(body == "ok");
+  }
+  CHECK(lookup.started_count() == 2);
+}
+
+TEST_CASE("a failed lookup does not poison the DNS cache") {
+  const auto server = serve({.body_chunks = {"ok"}});
+  const auto req = request(hostname_url(server, "retry.example"));
+  CurlTransport transport{[attempt = 0](std::string_view) mutable {
+    if (++attempt == 1) {
+      return std::vector<std::string>{};
+    }
+    return std::vector<std::string>{"127.0.0.1"};
+  }};
+  std::string body;
+  auto sink = append_to(body);
+  REQUIRE_FALSE(transport.perform(req, {}, std::atomic{false}, sink));
+  REQUIRE(transport.perform(req, {}, std::atomic{false}, sink));
+  CHECK(body == "ok");
+}
+
+TEST_CASE("DNS and the HTTP response share one transfer timeout") {
+  using namespace std::chrono_literals;
+  auto server = held_server();
+  auto req = request(hostname_url(server, "slow.example"));
+  req.timeouts.transfer = 750ms;
+  CurlTransport transport{[](std::string_view) {
+    std::this_thread::sleep_for(500ms);
+    return std::vector<std::string>{"127.0.0.1"};
+  }};
+  // Each phase fits in the budget on its own. A fresh timeout after DNS
+  // would allow this response through.
+  std::jthread release{[&server] {
+    if (server.wait_for_request(1, 2s)) {
+      std::this_thread::sleep_for(500ms);
+      server.release();
+    }
+  }};
+  std::string body;
+  auto sink = append_to(body);
+  const auto result = transport.perform(req, {}, std::atomic{false}, sink);
+  REQUIRE_FALSE(result);
+  CHECK(result.error().category == ErrorCategory::network);
+  CHECK(result.error().retryable);
+  CHECK(result.error().message == "transfer timed out");
+  CHECK(body.empty());
+}
+
 TEST_CASE("repeated cancellations against a stalled host share one DNS lookup") {
   using namespace std::chrono_literals;
   const auto server = serve({.body_chunks = {R"({"text":"resolved"})"}});
@@ -927,10 +991,7 @@ TEST_CASE("repeated cancellations against a stalled host share one DNS lookup") 
   REQUIRE(completed);
   CHECK(completed->status_code == 200);
   CHECK(body == R"({"text":"resolved"})");
-  // The follow-up request can legitimately coalesce with lookup #1 before its worker
-  // thread erases the host from in_flight_, or start lookup #2 right after.
-  CHECK(lookup.started_count() >= 1);
-  CHECK(lookup.started_count() <= 2);
+  CHECK(lookup.started_count() == 1);
   CHECK(lookup.peak_active_count() == 1);
   CHECK(only_request(server).target == "/v1/messages");
 }

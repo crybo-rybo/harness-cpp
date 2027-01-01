@@ -24,6 +24,9 @@ Local options include Ollama, vLLM and llama.cpp.
 [Guide](docs/guide.md) · [Cookbook](docs/cookbook.md) ·
 [Providers](docs/providers.md)
 
+The examples below use this checkout. If you install the pinned v0.14.0 release,
+follow the [v0.14.0 examples](https://github.com/crybo-rybo/harness-cpp/tree/v0.14.0/examples).
+
 ## Let an LLM use your C++ functions
 
 A customer asks, “Where is order 1042?” Your app already knows how to

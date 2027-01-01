@@ -60,7 +60,7 @@ TEST_CASE("Conversation persistence uses a canonical versioned document") {
   // The model, sampling and tools are the host's settings, not history.
   auto created = harnesscpp::Conversation::create({
       .model = "model",
-      .sampling = harnesscpp::SamplingConfig{.temperature = 0.5},
+      .sampling = harnesscpp::SamplingOverrides{.temperature = 0.5},
       .tools = harnesscpp::ToolRegistry{},
   });
   auto empty = created.to_json();
