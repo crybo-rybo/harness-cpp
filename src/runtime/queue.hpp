@@ -47,6 +47,11 @@ public:
   // Admits every event of one turn's non-empty batch, or none of them.
   [[nodiscard]] bool push_batch(std::vector<ToolCallEvent> events,
                                 std::size_t max_bytes_per_turn);
+  // Enqueues a deferred tool resolution from any thread and wakes wait_for_data().
+  // Returns false once close_deferred() has run during Harness teardown.
+  [[nodiscard]] bool push_deferred(DeferredToolResultEvent event);
+  // Rejects all subsequent push_deferred() calls during Harness teardown.
+  void close_deferred() noexcept;
   void release(const WorkerEvent& event);
   void release(TurnId turn_id, std::size_t payload_bytes);
 
@@ -69,6 +74,7 @@ private:
   std::condition_variable ready_{};
   std::deque<WorkerEvent> values_{};
   std::unordered_map<TurnId, std::size_t, TurnIdHash> bytes_by_turn_{};
+  bool deferred_closed_{false};
 };
 
 } // namespace harnesscpp::detail

@@ -51,19 +51,33 @@ Use a harness and its handles from one application thread. `send_and_wait()` and
 `update()` regularly. Check the immediate result of `send()` for admission
 errors such as `busy`. Check `on_finished` for errors after admission.
 
-A slow tool blocks the thread calling `update()`. A time budget limits how
-much work to start in a frame. It cannot interrupt a handler. Keep captured
-objects alive through the last callback or until the harness is destroyed.
+An ordinary tool handler runs synchronously inside `update()` and blocks that
+thread until it returns. A time budget limits how much work to start in a frame;
+it cannot interrupt a handler. For a slow job, an external request, or human
+approval, register a deferred tool with `ToolRegistry::add_deferred()` or
+`add_deferred_dynamic()`. Its handler receives a move-only `ToolReply<T>` and
+returns at once without holding up `update()` or other conversations. Resolving
+the `ToolReply<T>` from any thread only hands the result back to the host side;
+size checks, canonicalization, `on_tool_call`, and posting to the worker still
+run on the application thread inside `update()`. `send_and_wait()` and `ask<T>()`
+wake automatically when a deferred reply resolves from another thread, but never
+use them for a reply that only the waiting thread itself can resolve (such as a
+UI button click), or they will block forever. Keep captured objects alive
+through the last callback or until the harness is destroyed.
 
 The network worker is one thread for all turns of a harness. It waits in one
 place, for whichever comes first: network data, a command from your thread or the
-next retry. So no request waits for another turn's server, retry or tools. Only
-callbacks can: a tool handler that runs on your thread delays them for all turns.
+next retry. So no request waits for another turn's server, retry or tools. While
+a deferred tool is pending, its turn holds no request slot, and other
+conversations keep streaming and completing turns normally.
 
 - `Config::limits.max_concurrent_requests` caps the requests in flight, 4 by
   default. Further requests wait and go out in the order in which they were ready.
   A turn that waits for a retry or for a tool takes no place.
 - The callbacks of one turn arrive in order, and its outcome is the last one.
+  Deferred tools in one round may finish in any order; `on_tool_call` runs as
+  each resolves, while the worker sends results to the model in provider call-ID
+  order.
 - Between turns there is no order. A turn sent later can finish first, and the
   text of several turns can arrive interleaved.
 - `update()` delivers in the order of arrival. Text of one turn that waits for
@@ -73,9 +87,10 @@ callbacks can: a tool handler that runs on your thread delays them for all turns
 | Action on a [Turn](../include/harnesscpp/turn.hpp) | Effect |
 |---|---|
 | Drop the handle | The turn and its callbacks continue. |
-| `cancel()` | End the turn at once, whether it waits for its place, the server, a retry or a tool. Continue pumping to observe the outcome. |
+| `cancel()` | End the turn at once, whether it waits for its place, the server, a retry or a tool. Any pending `ToolReply<T>` reports `cancelled() == true` and requests stop on its `stop_token()`. Continue pumping to observe the outcome. |
 | `disconnect()` | Stop callbacks. Tool execution and history updates can continue. |
-| Destroy the harness | Cancel outstanding work, discard pending callbacks and join the worker. This does not wait for the server either. |
+| Destroy the harness | Cancel outstanding work, signal stop on pending `ToolReply<T>` handles, discard pending callbacks and join the worker. This does not wait for the server or pending deferred tools. |
 
-See the [frame-loop example](../examples/main_loop.cpp) and
-[tool controls](guide.md#refuse-or-limit-tool-calls).
+See the [frame-loop example](../examples/main_loop.cpp), the
+[deferred-tools example](../examples/deferred_tools.cpp), and
+[deferred tools](guide.md#run-slow-tools-without-blocking-update).

@@ -535,3 +535,135 @@ TEST_CASE("an admission hook that cancels stops the call it admitted") {
   REQUIRE(command);
   CHECK(std::holds_alternative<harnesscpp::detail::CancelTurnCommand>(*command));
 }
+
+TEST_CASE("deferred tool resolves inline in one pump unit like an ordinary tool") {
+  PumpFixture fixture;
+  harnesscpp::ToolRegistry registry;
+  REQUIRE(registry.add_deferred_dynamic(
+      tool_definition("inline_tool"),
+      [](schemacpp::Json, harnesscpp::ToolReply<schemacpp::Json> reply) {
+        CHECK(reply.complete(schemacpp::Json{.text = R"({"inline":true})"}));
+        CHECK_FALSE(reply.complete(schemacpp::Json{.text = R"({"again":true})"}));
+      }));
+  std::optional<harnesscpp::ToolCall> observed;
+  const auto route = fixture.add(
+      320,
+      {
+          .tools = harnesscpp::detail::ToolRegistryAccess::snapshot(registry).entries,
+          .callbacks = {.on_tool_call =
+                            [&](const harnesscpp::ToolCall& call) { observed = call; }},
+      });
+
+  const auto stats = fixture.push_and_update(tool_event(route->id(), "inline_tool"));
+  CHECK(stats.callbacks_delivered == 1);
+  CHECK(stats.events_remaining == 0);
+  REQUIRE(observed);
+  CHECK_FALSE(observed->is_error);
+  CHECK(observed->result.text == R"({"inline":true})");
+  const auto posted = pop_tool_result(fixture);
+  REQUIRE(posted);
+  CHECK(posted->result.text == R"({"inline":true})");
+}
+
+TEST_CASE("deferred tool holds until resolved and honors max_callbacks on settlement") {
+  PumpFixture fixture;
+  harnesscpp::ToolRegistry registry;
+  std::optional<harnesscpp::ToolReply<schemacpp::Json>> held;
+  REQUIRE(registry.add_deferred_dynamic(
+      tool_definition("slow"),
+      [&held](schemacpp::Json, harnesscpp::ToolReply<schemacpp::Json> reply) {
+        held.emplace(std::move(reply));
+      }));
+  std::optional<harnesscpp::ToolCall> observed;
+  const auto route = fixture.add(
+      321,
+      {
+          .tools = harnesscpp::detail::ToolRegistryAccess::snapshot(registry).entries,
+          .callbacks = {.on_tool_call =
+                            [&](const harnesscpp::ToolCall& call) { observed = call; }},
+      });
+
+  CHECK(fixture.push_and_update(tool_event(route->id(), "slow")).callbacks_delivered ==
+        1);
+  REQUIRE(held);
+  CHECK_FALSE(held->cancelled());
+  CHECK_FALSE(observed.has_value());
+  CHECK(fixture.commands->size() == 0);
+
+  REQUIRE(held->complete(schemacpp::Json{.text = R"({"done":1})"}));
+  // max_callbacks = 0 ingests the resolution without running on_tool_call or posting.
+  const auto paused = fixture.update({.max_callbacks = 0});
+  CHECK(paused.callbacks_delivered == 0);
+  CHECK(paused.events_remaining == 1);
+  CHECK(paused.budget_exhausted);
+  CHECK_FALSE(observed.has_value());
+  CHECK(fixture.commands->size() == 0);
+
+  const auto settled = fixture.update();
+  CHECK(settled.callbacks_delivered == 1);
+  CHECK(settled.events_remaining == 0);
+  REQUIRE(observed);
+  CHECK(observed->result.text == R"({"done":1})");
+  const auto posted = pop_tool_result(fixture);
+  REQUIRE(posted);
+  CHECK(posted->result.text == R"({"done":1})");
+}
+
+TEST_CASE("deferred stop_token fires on cancel and shutdown") {
+  SECTION("cancel") {
+    PumpFixture fixture;
+    harnesscpp::ToolRegistry registry;
+    std::optional<harnesscpp::ToolReply<schemacpp::Json>> held;
+    REQUIRE(registry.add_deferred_dynamic(
+        tool_definition("slow"),
+        [&held](schemacpp::Json, harnesscpp::ToolReply<schemacpp::Json> reply) {
+          held.emplace(std::move(reply));
+        }));
+    const auto route = fixture.add(
+        322,
+        {.tools = harnesscpp::detail::ToolRegistryAccess::snapshot(registry).entries});
+    CHECK(
+        fixture.push_and_update(tool_event(route->id(), "slow")).callbacks_delivered ==
+        1);
+    REQUIRE(held);
+
+    bool stop_fired = false;
+    bool late_fail_inside_callback = true;
+    const std::stop_callback on_stop{held->stop_token(), [&] {
+                                       stop_fired = true;
+                                       late_fail_inside_callback = held->fail("late");
+                                     }};
+    CHECK(route->cancel());
+    CHECK(stop_fired);
+    CHECK_FALSE(late_fail_inside_callback);
+    CHECK(held->cancelled());
+    CHECK_FALSE(held->complete(schemacpp::Json{.text = "{}"}));
+    // Only the cancel command was posted; no tool result.
+    CHECK(fixture.commands->size() == 1);
+  }
+
+  SECTION("shutdown") {
+    PumpFixture fixture;
+    harnesscpp::ToolRegistry registry;
+    std::optional<harnesscpp::ToolReply<schemacpp::Json>> held;
+    REQUIRE(registry.add_deferred_dynamic(
+        tool_definition("slow"),
+        [&held](schemacpp::Json, harnesscpp::ToolReply<schemacpp::Json> reply) {
+          held.emplace(std::move(reply));
+        }));
+    const auto route = fixture.add(
+        323,
+        {.tools = harnesscpp::detail::ToolRegistryAccess::snapshot(registry).entries});
+    CHECK(
+        fixture.push_and_update(tool_event(route->id(), "slow")).callbacks_delivered ==
+        1);
+    REQUIRE(held);
+
+    bool stop_fired = false;
+    const std::stop_callback on_stop{held->stop_token(), [&] { stop_fired = true; }};
+    fixture.pump.shutdown();
+    CHECK(stop_fired);
+    CHECK(held->cancelled());
+    CHECK_FALSE(held->complete(schemacpp::Json{.text = "{}"}));
+  }
+}

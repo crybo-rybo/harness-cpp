@@ -56,7 +56,7 @@ struct ToolManifest {
   if (entry.definition.name.empty()) {
     return invalid("tool name must not be empty");
   }
-  if (!entry.handler) {
+  if (!entry.handler && !entry.deferred_handler) {
     return invalid("tool handler must not be empty");
   }
   return detail::compact_schema(entry.definition.input_schema.text, "tool input schema")
@@ -159,6 +159,43 @@ Status ToolRegistry::add_dynamic(ToolDefinition definition,
   detail::RegisteredTool entry{
       .definition = std::move(definition),
       .handler = detail::adapt_handler(std::move(handler)),
+  };
+  return add_entries(impl_.get(), std::span{&entry, 1});
+}
+
+Status ToolRegistry::add_deferred_dynamic(ToolDefinition definition,
+                                          DeferredToolHandler handler) {
+  detail::DispatchedDeferredHandler adapted{};
+  if (handler) {
+    adapted = [inner = std::move(handler)](
+                  const ToolCallContext&, const schemacpp::Json& input,
+                  detail::DeferredReplySource& source) mutable -> std::optional<Error> {
+      inner(input, ToolReply<schemacpp::Json>{source.make_handle()});
+      return std::nullopt;
+    };
+  }
+  return add_deferred_entry(std::move(definition), std::move(adapted));
+}
+
+Status ToolRegistry::add_deferred_dynamic(ToolDefinition definition,
+                                          ContextualDeferredToolHandler handler) {
+  detail::DispatchedDeferredHandler adapted{};
+  if (handler) {
+    adapted = [inner = std::move(handler)](
+                  const ToolCallContext& context, const schemacpp::Json& input,
+                  detail::DeferredReplySource& source) mutable -> std::optional<Error> {
+      inner(context, input, ToolReply<schemacpp::Json>{source.make_handle()});
+      return std::nullopt;
+    };
+  }
+  return add_deferred_entry(std::move(definition), std::move(adapted));
+}
+
+Status ToolRegistry::add_deferred_entry(ToolDefinition definition,
+                                        detail::DispatchedDeferredHandler handler) {
+  detail::RegisteredTool entry{
+      .definition = std::move(definition),
+      .deferred_handler = std::move(handler),
   };
   return add_entries(impl_.get(), std::span{&entry, 1});
 }

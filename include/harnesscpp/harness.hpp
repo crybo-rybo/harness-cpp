@@ -25,10 +25,12 @@ namespace harnesscpp {
 /// activity.
 ///
 /// Turns of different Conversations run at the same time, so a slow answer or a retry
-/// in one does not hold up another. A tool handler runs inside update() and delays the
-/// callbacks of all turns until it returns. The callbacks of one turn arrive in order
-/// and its outcome comes last. There is no order between turns: one that was sent
-/// later can finish first.
+/// in one does not hold up another. An ordinary tool handler runs inside update() and
+/// delays the callbacks of all turns until it returns; register a slow tool with
+/// ToolRegistry::add_deferred() or ToolRegistry::add_deferred_dynamic() so it can
+/// finish off-thread or on a later frame without blocking update(). The callbacks of
+/// one turn arrive in order and its outcome comes last. There is no order between
+/// turns: one that was sent later can finish first.
 ///
 /// Use the Harness and its associated handles from one host thread; concurrent
 /// application access is not internally synchronized.
@@ -203,6 +205,10 @@ public:
   /// programs and tests rather than host-owned main loops:
   /// - It pumps update() until this turn terminates, so callbacks and app-thread tool
   ///   handlers belonging to every other accepted turn run inside the call.
+  /// - It wakes when a deferred tool reply resolves from another thread. Do not use it
+  ///   when a deferred tool can only be resolved by the waiting thread itself (such as
+  ///   a UI prompt on the main loop), or the call will block forever; use send() and
+  ///   update() instead.
   /// - No Turn handle is exposed for controlling the waited turn.
   /// - Calling it from inside a callback is rejected with ErrorCategory::invalid_state.
   /// - An exception thrown by another turn's callback propagates out of this call and

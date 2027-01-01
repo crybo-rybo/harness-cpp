@@ -268,3 +268,49 @@ TEST_CASE("event queue wait_for_data returns for queued and newly pushed data") 
   REQUIRE(popped);
   CHECK(std::get<harnesscpp::detail::CancelledEvent>(*popped).turn_id.value == 212);
 }
+
+TEST_CASE("event queue push_deferred wakes wait_for_data and respects close_deferred") {
+  harnesscpp::detail::EventQueue queue;
+  const auto turn_id = harnesscpp::TurnId{.value = 213};
+  // Deferred tool results carry zero streamed-event bytes so they never eat into
+  // the worker's per-turn streamed event quota.
+  const harnesscpp::detail::WorkerEvent sample{
+      harnesscpp::detail::DeferredToolResultEvent{
+          .turn_id = turn_id,
+          .call = {.id = "call-1", .name = "slow", .arguments = {.text = "{}"}},
+          .outcome = {.kind = harnesscpp::detail::DeferredOutcomeKind::value,
+                      .value = {.text = std::string(1024, 'x')}},
+      }};
+  CHECK(harnesscpp::detail::event_turn_id(sample) == turn_id);
+  CHECK(harnesscpp::detail::event_payload_bytes(sample) == 0);
+
+  std::latch waiter_started{1};
+  std::atomic<bool> unblocked{false};
+  std::jthread waiter{[&] {
+    waiter_started.count_down();
+    queue.wait_for_data();
+    unblocked.store(true, std::memory_order_release);
+  }};
+  waiter_started.wait();
+  REQUIRE(queue.push_deferred(harnesscpp::detail::DeferredToolResultEvent{
+      .turn_id = turn_id,
+      .call = {.id = "call-1", .name = "slow", .arguments = {.text = "{}"}},
+      .outcome = {.kind = harnesscpp::detail::DeferredOutcomeKind::value,
+                  .value = {.text = R"({"ok":true})"}},
+  }));
+  waiter.join();
+  CHECK(unblocked.load(std::memory_order_acquire));
+  const auto popped = queue.try_pop();
+  REQUIRE(popped);
+  const auto* resolved =
+      std::get_if<harnesscpp::detail::DeferredToolResultEvent>(&*popped);
+  REQUIRE(resolved != nullptr);
+  CHECK(resolved->call.id == "call-1");
+  CHECK(resolved->outcome.value.text == R"({"ok":true})");
+
+  queue.close_deferred();
+  CHECK_FALSE(queue.push_deferred(harnesscpp::detail::DeferredToolResultEvent{
+      .turn_id = turn_id,
+  }));
+  CHECK(queue.size() == 0);
+}

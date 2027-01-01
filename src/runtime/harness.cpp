@@ -126,6 +126,7 @@ public:
   }
 
   ~Impl() {
+    pump_.cancel_deferred();
     worker_.request_stop();
     if (worker_.joinable()) {
       worker_.join();
@@ -200,6 +201,7 @@ public:
             .max_tool_calls = config_.max_tool_calls_per_turn,
             .callbacks = std::move(callbacks),
             .validate_answer = std::move(response->validate),
+            .events = events_,
         });
     auto request = detail::ModelRequest{
         .system_prompt = settings.system_prompt,

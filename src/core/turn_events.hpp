@@ -34,6 +34,30 @@ struct ToolCallEvent {
   std::uint32_t index{};
 };
 
+enum class DeferredOutcomeKind : std::uint8_t {
+  value,
+  tool_error,
+  oversized,
+  dropped,
+  unknown_exception,
+};
+
+struct DeferredOutcome {
+  DeferredOutcomeKind kind{DeferredOutcomeKind::dropped};
+  schemacpp::Json value{};
+  Error error{};
+};
+
+// Resolution of a deferred tool call handed back to the host thread for validation,
+// byte-budget charging, observation, and worker notification inside update().
+struct DeferredToolResultEvent {
+  TurnId turn_id{};
+  ToolCallBlock call{};
+  std::uint32_t round{};
+  std::uint32_t index{};
+  DeferredOutcome outcome{};
+};
+
 // A typed turn's candidate answer, a canonical JSON object for the host thread to
 // validate.
 struct AnswerEvent {
@@ -75,8 +99,9 @@ struct CancelledEvent {
   TurnId turn_id{};
 };
 
-using WorkerEvent = std::variant<TextDeltaEvent, ToolCallEvent, AnswerEvent,
-                                 CompletionEvent, ErrorEvent, CancelledEvent>;
+using WorkerEvent =
+    std::variant<TextDeltaEvent, ToolCallEvent, DeferredToolResultEvent, AnswerEvent,
+                 CompletionEvent, ErrorEvent, CancelledEvent>;
 
 [[nodiscard]] inline TurnId event_turn_id(const WorkerEvent& event) noexcept {
   return std::visit([](const auto& value) { return value.turn_id; }, event);

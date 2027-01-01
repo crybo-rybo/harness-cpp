@@ -194,6 +194,10 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
   # The offline examples check the exchange and signal failure with their exit code.
   if(HARNESSCPP_BUILD_EXAMPLES)
     add_test(
+      NAME "testing.deferred tools example"
+      COMMAND harnesscpp_deferred_tools_example
+    )
+    add_test(
       NAME "testing.scripted consumer example"
       COMMAND harnesscpp_scripted_testing_example
     )
@@ -202,7 +206,8 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
       COMMAND harnesscpp_typed_payloads_example
     )
     set_tests_properties(
-      "testing.scripted consumer example" "testing.typed payloads example"
+      "testing.deferred tools example" "testing.scripted consumer example"
+      "testing.typed payloads example"
       PROPERTIES TIMEOUT 15
     )
   endif()
@@ -232,6 +237,7 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
       integration/concurrency_tests.cpp
       integration/conversation_config_tests.cpp
       integration/curl_harness_tests.cpp
+      integration/deferred_tool_tests.cpp
       integration/harness_edge_tests.cpp
       integration/harness_tests.cpp
       integration/openai_integration_tests.cpp
@@ -422,4 +428,15 @@ harnesscpp_add_compile_fail_test(
   strict-answer
   strict_answer.cpp
   "Inventory has no strict schema: Inventory::counts"
+)
+# Deferred reflected tool handlers must take ToolReply<T> and return void.
+harnesscpp_add_compile_fail_test(
+  deferred-wrong-signature
+  deferred_wrong_signature.cpp
+  "last parameter must be harnesscpp::ToolReply<T>"
+)
+harnesscpp_add_compile_fail_test(
+  deferred-non-void-return
+  deferred_non_void_return.cpp
+  "a deferred tool handler must return void and resolve through"
 )

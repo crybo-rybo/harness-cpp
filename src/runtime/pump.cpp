@@ -126,7 +126,15 @@ UpdateStats PumpState::update(const UpdateOptions options) {
   };
 }
 
+void PumpState::cancel_deferred() noexcept {
+  events_->close_deferred();
+  for (const auto& route : routes_ | std::views::values) {
+    route->stop_deferred();
+  }
+}
+
 void PumpState::shutdown() noexcept {
+  cancel_deferred();
   for (const auto& route : routes_ | std::views::values) {
     // A completed turn's handle may outlive the next Harness's send().
     if (!route->terminal_) {
@@ -233,6 +241,7 @@ void PumpState::apply_terminal(TurnRoute& route, WorkerEvent& event) {
       std::holds_alternative<CancelledEvent>(event)) {
     route.conversation_->busy = false;
     route.terminal_ = true;
+    route.stop_deferred();
   }
 }
 

@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -40,6 +41,8 @@ struct TurnRouteOptions {
   // A typed turn's answer check. It is not a callback: disconnecting leaves it in
   // place, as it leaves tool handlers, so the turn can still complete.
   AnswerValidator validate_answer{};
+  // Host event queue, used by deferred tools to deliver off-thread resolutions.
+  std::weak_ptr<EventQueue> events{};
 };
 
 class TurnRoute final {
@@ -56,6 +59,7 @@ public:
   [[nodiscard]] bool terminal() const noexcept;
   [[nodiscard]] bool finished() const noexcept;
   void retire() noexcept;
+  void stop_deferred() noexcept;
 
   [[nodiscard]] bool has_callback(const WorkerEvent& event) const noexcept;
   // Takes the event by mutable reference so the payloads it owns move into the
@@ -69,11 +73,13 @@ private:
 
   [[nodiscard]] std::optional<Result<ToolResultBlock>>
   admit(const ToolCallEvent& event);
-  // `handler_error` receives the error a handler returned or threw, or what was wrong
-  // with the call's arguments, for the observer.
-  [[nodiscard]] std::optional<Result<ToolResultBlock>>
-  produce(const ToolCallEvent& event, std::optional<Error>& handler_error);
   void dispatch(ToolCallEvent& event);
+  void dispatch_deferred(DispatchedDeferredHandler& handler, ToolCallEvent& event,
+                         const ToolCallContext& context);
+  void settle_deferred(DeferredToolResultEvent& event);
+  void finish_tool_call(ToolCallBlock& call, std::uint32_t round, std::uint32_t index,
+                        Result<ToolResultBlock> result,
+                        std::optional<Error> handler_error);
   // Runs the validator on a candidate answer and posts its verdict.
   void settle_answer(const AnswerEvent& event);
   // Empty when the answer is accepted; otherwise what the model is told.
@@ -82,13 +88,18 @@ private:
   void charge_result(Result<ToolResultBlock>& result);
   void post(WorkerCommand command);
   [[nodiscard]] std::optional<ToolCall>
-  observation(const ToolCallEvent& event, const Result<ToolResultBlock>& result,
+  observation(std::uint32_t round, std::uint32_t index,
+              const Result<ToolResultBlock>& result,
               std::optional<Error> handler_error) const;
 
   TurnId turn_id_{};
   std::weak_ptr<CommandQueue> commands_{};
+  std::weak_ptr<EventQueue> events_{};
   std::shared_ptr<ConversationState> conversation_{};
   FrozenToolEntries tools_{};
+  // Lazily initialized only if a deferred tool actually runs on this turn, so
+  // ordinary turns incur zero stop_source allocation overhead.
+  std::stop_source cancel_source_{std::nostopstate};
   std::size_t max_tool_result_bytes_{};
   std::size_t remaining_exchange_bytes_{std::numeric_limits<std::size_t>::max()};
   [[maybe_unused]] std::size_t max_conversation_bytes_{};
@@ -126,6 +137,9 @@ public:
   [[nodiscard]] bool updating() const noexcept;
 
   [[nodiscard]] UpdateStats update(UpdateOptions options);
+  // Signals stop on all pending deferred tool replies and rejects further deferred
+  // pushes before the worker joins during Harness teardown.
+  void cancel_deferred() noexcept;
   void shutdown() noexcept;
 
 private:

@@ -69,6 +69,11 @@ std::size_t event_payload_bytes(const WorkerEvent& event) noexcept {
           return value.provider_request_id.size();
         } else if constexpr (std::is_same_v<Event, ErrorEvent>) {
           return error_payload_bytes(value.error);
+        } else if constexpr (std::is_same_v<Event, DeferredToolResultEvent>) {
+          // Deferred tool results are bounded by max_tool_result_bytes and
+          // max_conversation_bytes (not the worker's streamed-event queue budget),
+          // and at most one resolution can exist per admitted in-flight deferred call.
+          return 0;
         } else {
           return 0;
         }
@@ -181,6 +186,23 @@ bool EventQueue::push_batch(std::vector<ToolCallEvent> events,
   }
   ready_.notify_one();
   return true;
+}
+
+bool EventQueue::push_deferred(DeferredToolResultEvent event) {
+  {
+    const std::scoped_lock lock{mutex_};
+    if (deferred_closed_) {
+      return false;
+    }
+    values_.emplace_back(std::move(event));
+  }
+  ready_.notify_one();
+  return true;
+}
+
+void EventQueue::close_deferred() noexcept {
+  const std::scoped_lock lock{mutex_};
+  deferred_closed_ = true;
 }
 
 void EventQueue::release(const WorkerEvent& event) {

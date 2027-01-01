@@ -12,6 +12,7 @@ The headers under
 - [Refuse or limit tool calls](#refuse-or-limit-tool-calls)
 - [Get a typed answer](#get-a-typed-answer)
 - [Run in a main loop](#run-in-a-main-loop)
+- [Run slow tools without blocking update()](#run-slow-tools-without-blocking-update)
 - [Run several characters](#run-several-characters)
 - [Limit the history](#limit-the-history)
 - [Handle errors](#handle-errors)
@@ -401,13 +402,106 @@ Dropping the `Turn` handle does nothing to the turn. A conversation runs one tur
 at a time, and a second `send()` on it fails with `busy`.
 
 Different conversations run at the same time. A slow answer or a retry in one of them
-does not hold up the rest. A slow tool does not hold up their requests, but it runs on
-your thread, so all callbacks wait until it returns. Outcomes arrive in the order in
-which the turns finish, not in the order in which you sent them. At most
+does not hold up the rest. An ordinary tool handler runs on your thread and delays
+callbacks until it returns; use a [deferred tool](#run-slow-tools-without-blocking-update)
+for work that takes longer than a frame. Outcomes arrive in the order in which the
+turns finish, not in the order in which you sent them. At most
 `limits.max_concurrent_requests` requests are open at once, 4 by default. The rest wait
 until one ends. Set it to 1 for a local server that handles one request at a time, as
 Ollama does unless `OLLAMA_NUM_PARALLEL` is set. Otherwise a request can reach
 `timeouts.idle` while the server still works on others.
+
+## Run slow tools without blocking update()
+
+An ordinary tool returns its result inside `Harness::update()`. When a tool needs a
+job on another thread, a network request, or a person's click, register it with
+`add_deferred<Args>()` (or `add_deferred_dynamic()` for a hand-written schema). Its
+handler receives a move-only `harnesscpp::ToolReply<T>` instead of returning a value,
+and may take a leading `const harnesscpp::ToolCallContext&`.
+
+### Offload a job to another thread
+
+Move the `ToolReply<T>` onto a worker thread or thread pool and resolve it with
+`complete()` or `fail()` when the job finishes:
+
+```cpp
+struct TravelArgs {
+  std::string destination;
+};
+
+struct TravelResult {
+  bool arrived;
+};
+
+tools.add_deferred<TravelArgs>(
+    {.name = "travel", .description = "Walk somewhere"},
+    [&](TravelArgs args, harnesscpp::ToolReply<TravelResult> reply) {
+      pool.post([args = std::move(args), reply = std::move(reply)]() mutable {
+        if (reply.cancelled()) {
+          return;
+        }
+        if (bridge_is_out(args.destination)) {
+          reply.fail("the bridge is out");
+        } else {
+          reply.complete(TravelResult{.arrived = true});
+        }
+      });
+    });
+```
+
+`ToolReply<T>` is thread-safe and resolves at most once. Resolving only hands the
+result to the host side; byte-limit checks, `on_tool_call`, and sending the result
+to the worker still run on your application thread inside `Harness::update()`.
+
+- Use `ToolReply<void>` for a tool with no return value (`reply.complete()` sends `{}`).
+- Use `add_deferred<Args, schemacpp::SchemaMode::strict>()` to send `"strict":true`,
+  and `add_deferred_dynamic()` with `ToolReply<schemacpp::Json>` for a hand-written
+  schema.
+- `reply.stop_token()` returns a `std::stop_token` that requests stop as soon as the
+  turn is cancelled, fails, or the `Harness` is destroyed, so background work can
+  register a `std::stop_callback` instead of polling `reply.cancelled()`.
+- Resolving inside the handler behaves identically to an ordinary tool. Dropping an
+  unresolved `ToolReply<T>` sends a tool error to the model so the turn never hangs.
+  Resolving after cancellation or teardown does nothing and returns `false`.
+- `send_and_wait()` and `ask<T>()` wake automatically when a deferred reply resolves
+  from another thread. Never call them when only the waiting thread itself can
+  resolve the reply (such as a UI prompt below), or they will block forever.
+
+### Ask a person for approval on the main loop
+
+In a UI or game loop driven by `send()` and `update()`, stash the `ToolReply<T>`
+until the user clicks Approve or Deny. Other conversations keep running normally
+while the prompt is open:
+
+```cpp
+struct PendingApproval {
+  PurchaseArgs args;
+  harnesscpp::ToolReply<PurchaseResult> reply;
+};
+
+std::vector<PendingApproval> approvals;
+
+tools.add_deferred<PurchaseArgs>(
+    {.name = "buy_item", .description = "Ask the user to approve a purchase"},
+    [&](PurchaseArgs args, harnesscpp::ToolReply<PurchaseResult> reply) {
+      approvals.push_back({std::move(args), std::move(reply)});
+    });
+
+// Later, when the user clicks Approve or Deny on the main thread:
+if (approved) {
+  pending.reply.complete(PurchaseResult{.approved = true});
+} else {
+  pending.reply.fail("the user declined the purchase");
+}
+```
+
+Try [deferred_tools.cpp](../examples/deferred_tools.cpp) to run both patterns
+offline on loopback:
+
+```sh
+cmake --build build/dev --target harnesscpp_deferred_tools_example
+./build/dev/examples/harnesscpp_deferred_tools_example
+```
 
 ## Run several characters
 
