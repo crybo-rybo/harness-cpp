@@ -39,6 +39,15 @@ and that the next request contains an error.
 Link `harness-cpp::testing` to use the server in your own tests. With an installed
 package, request the `testing` component as shown in the [guide](guide.md#test-without-a-model).
 
+## Bind tools from an MCP server (opt-in)
+
+[examples/mcp/](../examples/mcp/) is a separate CMake project that discovers and
+binds selected tools from an [mcp-in-cpp](https://github.com/crybo-rybo/mcp-in-cpp)
+client with `mcp::bind_tools()`, registers them beside a local C++ tool via
+`ToolRegistry::add()`, and verifies schemas, dispatch, and refusal offline with
+`ScriptedServer`. See [Using MCP server tools](mcp.md) for build commands,
+timeout configuration, and dependency pins.
+
 ## Get typed answers or stream into a UI
 
 With Ollama serving `qwen2.5:7b` locally, try these independently.

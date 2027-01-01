@@ -15,6 +15,7 @@ Each link is relative to this checkout.
 - [Architecture](docs/architecture.md): call update() on the host thread after asynchronous send(). Turns of different conversations run at the same time and finish in any order.
 - [Cookbook](docs/cookbook.md): build examples and inspect schemas offline.
 - [schema-cpp integration](docs/schemacpp.md): dependency setup, upgrading, canonical JSON, duplicate keys and Base64 byte limits.
+- [MCP integration (opt-in)](docs/mcp.md): binding selected MCP tools via `mcp::bind_tools()` and `ToolRegistry::add()`, timeouts, result formats and synchronous update-thread behavior.
 
 ## Compiled examples
 
@@ -24,6 +25,7 @@ Each link is relative to this checkout.
 - [Streaming](examples/main_loop.cpp): send, callbacks and update.
 - [Offline testing](examples/testing_scripted.cpp): link harness-cpp::testing for scripted HTTP. Give each response a match text when several turns run at once.
 - [Offline batch and receipt](examples/typed_payloads.cpp): JsonObject, JsonArray, a corrected tool call and a typed Base64 reply.
+- [Opt-in MCP tools](examples/mcp/mcp_tools.cpp): standalone CMake example and offline ScriptedServer verification across in-process and stdio MCP servers.
 
 ## Reference
 
