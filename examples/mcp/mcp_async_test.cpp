@@ -2299,7 +2299,8 @@ void test_delayed_transport_deadline_and_shutdown() {
     require(pump_until(*harness, nullptr,
                        [&] {
                          return done_seen.has_value() &&
-                                control->short_entered.wait_plain(0ms);
+                                control->short_entered.wait_plain(0ms) &&
+                                executor->active_count() == 1;
                        }),
             "expected sd-done completed and sd-run in flight before shutdown");
     require(!run_seen.has_value() && executor->active_count() == 1,
