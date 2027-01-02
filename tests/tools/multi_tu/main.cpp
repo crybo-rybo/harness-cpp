@@ -25,7 +25,7 @@ namespace {
          R"("],"type":"object"},"name":"echo"}],"version":1})";
 }
 
-[[nodiscard]] bool manifest_is(const harnesscpp::ToolRegistry& registry,
+[[nodiscard]] bool manifest_is(const harness::ToolRegistry& registry,
                                const std::string& expected) {
   const auto manifest = registry.to_json();
   return manifest && manifest->text == expected;
@@ -34,11 +34,11 @@ namespace {
 } // namespace
 
 int main() {
-  harnesscpp::ToolRegistry inventory_a{};
-  harnesscpp::ToolRegistry inventory_b{};
-  harnesscpp::ToolRegistry both{};
-  harnesscpp::ToolRegistry echo_a{};
-  harnesscpp::ToolRegistry echo_b{};
+  harness::ToolRegistry inventory_a{};
+  harness::ToolRegistry inventory_b{};
+  harness::ToolRegistry both{};
+  harness::ToolRegistry echo_a{};
+  harness::ToolRegistry echo_b{};
   if (!register_inventory_from_a(inventory_a) ||
       !register_inventory_from_b(inventory_b) || !register_inventory_from_a(both) ||
       !register_inventory_from_b(both) || !register_echo_from_a(echo_a) ||

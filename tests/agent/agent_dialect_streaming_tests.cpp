@@ -3,9 +3,9 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cstddef>
 #include <format>
-#include <harnesscpp/harnesscpp.hpp>
-#include <harnesscpp/testing/scripted_server.hpp>
-#include <harnesscpp/testing/streams.hpp>
+#include <harness/harness.hpp>
+#include <harness/testing/scripted_server.hpp>
+#include <harness/testing/streams.hpp>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -15,20 +15,20 @@
 
 namespace {
 
-using harnesscpp::Agent;
-using harnesscpp::AgentConfig;
-using harnesscpp::ErrorCategory;
-using harnesscpp::FinishReason;
-using harnesscpp::ProviderDialect;
-using harnesscpp::testing::anthropic_text_stream;
-using harnesscpp::testing::anthropic_text_tool_stream;
-using harnesscpp::testing::anthropic_tool_stream;
-using harnesscpp::testing::openai_text_stream;
-using harnesscpp::testing::openai_text_tool_stream;
-using harnesscpp::testing::openai_tool_stream;
-using harnesscpp::testing::ScriptedResponse;
-using harnesscpp::testing::ScriptedServer;
-using harnesscpp::testing::ToolUseBlock;
+using harness::Agent;
+using harness::AgentConfig;
+using harness::ErrorCategory;
+using harness::FinishReason;
+using harness::ProviderDialect;
+using harness::testing::anthropic_text_stream;
+using harness::testing::anthropic_text_tool_stream;
+using harness::testing::anthropic_tool_stream;
+using harness::testing::openai_text_stream;
+using harness::testing::openai_text_tool_stream;
+using harness::testing::openai_tool_stream;
+using harness::testing::ScriptedResponse;
+using harness::testing::ScriptedServer;
+using harness::testing::ToolUseBlock;
 
 struct CallTrace {
   std::vector<std::string> events{};
@@ -845,7 +845,7 @@ TEST_CASE("request IDs and diagnostics never expose secrets or unbounded body ID
     REQUIRE(!failed.has_value());
     CHECK(failed.error().provider_request_id.empty());
     CHECK(failed.error().provider_message == "bad key [redacted]");
-    const auto described = harnesscpp::describe(failed.error());
+    const auto described = harness::describe(failed.error());
     CHECK_FALSE(described.contains(key));
     CHECK(described.contains("bad key [redacted]"));
   }
@@ -863,7 +863,7 @@ TEST_CASE("request IDs and diagnostics never expose secrets or unbounded body ID
     const auto failed = agent.run("Hello");
     REQUIRE(!failed.has_value());
     CHECK(failed.error().provider_request_id.empty());
-    const auto described = harnesscpp::describe(failed.error());
+    const auto described = harness::describe(failed.error());
     CHECK(described.size() < 256);
     CHECK(described.contains("busy"));
   }
@@ -879,7 +879,7 @@ TEST_CASE("request IDs and diagnostics never expose secrets or unbounded body ID
     const auto failed = agent.run("Hello");
     REQUIRE(!failed.has_value());
     CHECK(failed.error().provider_request_id == "req_safe-42.1");
-    CHECK(harnesscpp::describe(failed.error()).contains("request req_safe-42.1"));
+    CHECK(harness::describe(failed.error()).contains("request req_safe-42.1"));
   }
 
   SECTION("success path drops control-bearing, oversized, and key-bearing body and "
@@ -942,6 +942,6 @@ TEST_CASE("request IDs and diagnostics never expose secrets or unbounded body ID
     CHECK(failed.error().provider_request_id == "req_cb_1");
     CHECK_FALSE(failed.error().message.contains(key));
     CHECK(failed.error().message.contains("[redacted]"));
-    CHECK_FALSE(harnesscpp::describe(failed.error()).contains(key));
+    CHECK_FALSE(harness::describe(failed.error()).contains(key));
   }
 }

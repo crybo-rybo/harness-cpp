@@ -1,11 +1,11 @@
 #pragma once
 
 #include <cstddef>
-#include <harnesscpp/error.hpp>
+#include <harness/error.hpp>
 #include <string>
 #include <string_view>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 
 inline constexpr std::size_t maximum_error_provider_message_bytes = 1024;
 inline constexpr std::size_t maximum_request_id_bytes = 256;
@@ -31,4 +31,4 @@ inline constexpr std::size_t maximum_request_id_bytes = 256;
 // of `error`, sanitizes provider_request_id, and cleans/bounds provider_message.
 void redact_error(Error& error, std::string_view key);
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

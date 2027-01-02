@@ -18,7 +18,7 @@
 #include <variant>
 #include <vector>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -630,4 +630,4 @@ std::unique_ptr<ProviderAdapter> make_openai_adapter() {
   return std::make_unique<OpenAiAdapter>();
 }
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

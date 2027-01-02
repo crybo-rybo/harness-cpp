@@ -1,4 +1,4 @@
-#include <harnesscpp/harnesscpp.hpp>
+#include <harness/harness.hpp>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -8,18 +8,18 @@
 }
 
 int main() {
-  auto agent = harnesscpp::Agent::create({
+  auto agent = harness::Agent::create({
       .base_url = "http://127.0.0.1:11434/v1",
       .model = "qwen2.5:7b",
-      .dialect = harnesscpp::ProviderDialect::openai_compatible,
+      .dialect = harness::ProviderDialect::openai_compatible,
       .system_prompt = "Answer briefly and use order_status for order lookups.",
   });
   if (!agent) {
-    std::cerr << harnesscpp::describe(agent.error()) << '\n';
+    std::cerr << harness::describe(agent.error()) << '\n';
     return 1;
   }
   if (auto added = agent->tools().add<^^order_status>(); !added) {
-    std::cerr << harnesscpp::describe(added.error()) << '\n';
+    std::cerr << harness::describe(added.error()) << '\n';
     return 1;
   }
 
@@ -28,7 +28,7 @@ int main() {
         prompt, [](const std::string_view delta) { std::cout << delta << std::flush; });
     std::cout << '\n';
     if (!reply) {
-      std::cerr << harnesscpp::describe(reply.error()) << '\n';
+      std::cerr << harness::describe(reply.error()) << '\n';
       return false;
     }
     return true;

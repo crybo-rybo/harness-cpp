@@ -12,9 +12,9 @@
 
 namespace {
 
-using namespace harnesscpp;
-using namespace harnesscpp::detail;
-using namespace harnesscpp::test_fixtures;
+using namespace harness;
+using namespace harness::detail;
+using namespace harness::test_fixtures;
 
 // Most OpenAI data arrives as unnamed `message` events.
 [[nodiscard]] StreamResult event(const ProviderAdapter& adapter,
@@ -491,7 +491,7 @@ TEST_CASE("OpenAI stream error descriptors map recognized, fallback, and unsafe 
 }
 
 TEST_CASE("OpenAI streaming refusals stay bounded") {
-  using harnesscpp::detail::http_policy::maximum_error_body_bytes;
+  using harness::detail::http_policy::maximum_error_body_bytes;
   const auto adapter = openai_adapter();
 
   ProviderDecodeState state{};

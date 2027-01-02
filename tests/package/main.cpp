@@ -1,9 +1,9 @@
-#include <harnesscpp/harnesscpp.hpp>
+#include <harness/harness.hpp>
 #include <string>
 
 #ifdef TESTING_SUPPORT
-#include <harnesscpp/testing/scripted_server.hpp>
-#include <harnesscpp/testing/streams.hpp>
+#include <harness/testing/scripted_server.hpp>
+#include <harness/testing/streams.hpp>
 #endif
 
 [[= schemacpp::tool{"Track an order"}]] std::string order_status(int order_id) {
@@ -11,7 +11,7 @@
 }
 
 int main() {
-  harnesscpp::ToolRegistry registry;
+  harness::ToolRegistry registry;
   if (!registry.add<^^order_status>()) {
     return 1;
   }
@@ -20,10 +20,10 @@ int main() {
     return 2;
   }
 
-  auto agent = harnesscpp::Agent::create({
+  auto agent = harness::Agent::create({
       .base_url = "http://127.0.0.1:11434/v1",
       .model = "qwen2.5:7b",
-      .dialect = harnesscpp::ProviderDialect::openai_compatible,
+      .dialect = harness::ProviderDialect::openai_compatible,
   });
   if (!agent || !agent->tools().add<^^order_status>() ||
       !agent->tools().contains("order_status")) {
@@ -31,21 +31,21 @@ int main() {
   }
 
 #ifdef TESTING_SUPPORT
-  auto server = harnesscpp::testing::ScriptedServer::create();
+  auto server = harness::testing::ScriptedServer::create();
   if (!server) {
     return 4;
   }
-  server->enqueue({.body_chunks = {harnesscpp::testing::openai_tool_stream({
+  server->enqueue({.body_chunks = {harness::testing::openai_tool_stream({
                        {.id = "call_1",
                         .name = "order_status",
                         .arguments = R"({"order_id":1042})"},
                    })}});
   server->enqueue(
-      {.body_chunks = {harnesscpp::testing::openai_text_stream("Order 1042 is out.")}});
-  auto live = harnesscpp::Agent::create({
+      {.body_chunks = {harness::testing::openai_text_stream("Order 1042 is out.")}});
+  auto live = harness::Agent::create({
       .base_url = server->url() + "/v1",
       .model = "qwen2.5:7b",
-      .dialect = harnesscpp::ProviderDialect::openai_compatible,
+      .dialect = harness::ProviderDialect::openai_compatible,
   });
   if (!live || !live->tools().add<^^order_status>()) {
     return 5;

@@ -22,7 +22,7 @@
       "displayName": "Address and undefined behavior sanitizers",
       "inherits": "dev",
       "cacheVariables": {
-        "HARNESSCPP_SANITIZER": "address-undefined"
+        "HARNESS_SANITIZER": "address-undefined"
       }
     },
     {
@@ -30,7 +30,7 @@
       "displayName": "Thread sanitizer",
       "inherits": "dev",
       "cacheVariables": {
-        "HARNESSCPP_SANITIZER": "thread"
+        "HARNESS_SANITIZER": "thread"
       }
     }
   ]

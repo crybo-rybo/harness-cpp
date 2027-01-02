@@ -1,20 +1,20 @@
 #pragma once
 
 #include <cstddef>
-#include <harnesscpp/error.hpp>
-#include <harnesscpp/message.hpp>
-#include <harnesscpp/tool.hpp>
+#include <harness/error.hpp>
+#include <harness/message.hpp>
+#include <harness/tool.hpp>
 #include <schemacpp/error.hpp>
 #include <span>
 #include <string>
 #include <string_view>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 
 inline constexpr std::string_view handler_failed_message =
     "tool handler returned an error";
 
-// Formats a schemacpp codec failure as a harness-cpp diagnostic about `subject`.
+// Formats a schemacpp codec failure as a harness.cpp diagnostic about `subject`.
 [[nodiscard]] inline std::string describe_codec_failure(const std::string_view subject,
                                                         const schemacpp::Error& error) {
   std::string text{subject};
@@ -35,4 +35,4 @@ inline constexpr std::string_view handler_failed_message =
 dispatch_tool(std::span<const RegisteredTool> tools, const ToolCallBlock& call,
               const ToolCallContext& context, std::size_t max_result_bytes);
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

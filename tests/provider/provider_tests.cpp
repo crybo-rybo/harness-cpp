@@ -10,9 +10,9 @@
 
 namespace {
 
-using namespace harnesscpp;
-using namespace harnesscpp::detail;
-using namespace harnesscpp::test_fixtures;
+using namespace harness;
+using namespace harness::detail;
+using namespace harness::test_fixtures;
 
 [[nodiscard]] ModelRequest request() {
   return ModelRequest{
@@ -57,8 +57,7 @@ TEST_CASE("requests carry the configured network options") {
     INFO(networked.model);
     const auto adapter = make_provider_adapter(networked.dialect);
     REQUIRE(adapter);
-    networked.extra_headers = {
-        HttpHeader{.name = "x-harnesscpp-example", .value = "1"}};
+    networked.extra_headers = {HttpHeader{.name = "x-harness-example", .value = "1"}};
     networked.ca_bundle_path = "/tmp/ca.pem";
     networked.proxy = "http://proxy.internal:3128";
 
@@ -68,7 +67,7 @@ TEST_CASE("requests carry the configured network options") {
     CHECK(encoded->proxy == "http://proxy.internal:3128");
     const auto anthropic = networked.dialect == ProviderDialect::anthropic;
     REQUIRE(encoded->headers.size() == (anthropic ? 5U : 4U));
-    CHECK(encoded->headers.back().name == "x-harnesscpp-example");
+    CHECK(encoded->headers.back().name == "x-harness-example");
     CHECK(encoded->headers.back().value == "1");
     CHECK(header(*encoded, anthropic ? "x-api-key" : "authorization") ==
           (anthropic ? "sanitized-test-key" : "Bearer sanitized-key"));

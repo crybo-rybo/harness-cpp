@@ -1,7 +1,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <expected>
-#include <harnesscpp/harnesscpp.hpp>
+#include <harness/harness.hpp>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -28,8 +28,8 @@ struct LookupResult {
         "The name to look up"}]] std::string name) {
   ++lookup_calls;
   last_lookup_name = name;
-  if (name != "harnesscpp") {
-    return schemacpp::fail("only the name harnesscpp has a code");
+  if (name != "harness") {
+    return schemacpp::fail("only the name harness has a code");
   }
   return LookupResult{.code = std::string{lookup_code}};
 }
@@ -40,8 +40,8 @@ struct LookupResult {
 }
 
 [[nodiscard]] int report_error(const std::string_view operation,
-                               const harnesscpp::Error& error) {
-  std::cerr << operation << " failed: " << harnesscpp::describe(error) << '\n';
+                               const harness::Error& error) {
+  std::cerr << operation << " failed: " << harness::describe(error) << '\n';
   return 1;
 }
 
@@ -51,31 +51,31 @@ struct LookupResult {
   return 1;
 }
 
-[[nodiscard]] std::expected<harnesscpp::AgentConfig, std::string>
+[[nodiscard]] std::expected<harness::AgentConfig, std::string>
 config_from_environment() {
-  auto base_url = environment("HARNESSCPP_E2E_BASE_URL");
-  auto model = environment("HARNESSCPP_E2E_MODEL");
+  auto base_url = environment("HARNESS_E2E_BASE_URL");
+  auto model = environment("HARNESS_E2E_MODEL");
   if (base_url.empty() || model.empty()) {
-    return std::unexpected("Set HARNESSCPP_E2E_BASE_URL and HARNESSCPP_E2E_MODEL");
+    return std::unexpected("Set HARNESS_E2E_BASE_URL and HARNESS_E2E_MODEL");
   }
-  const auto dialect_name = environment("HARNESSCPP_E2E_DIALECT");
+  const auto dialect_name = environment("HARNESS_E2E_DIALECT");
   if (!dialect_name.empty() && dialect_name != "openai" &&
       dialect_name != "anthropic") {
-    return std::unexpected("HARNESSCPP_E2E_DIALECT must be openai or anthropic, not " +
+    return std::unexpected("HARNESS_E2E_DIALECT must be openai or anthropic, not " +
                            dialect_name);
   }
   const bool anthropic = dialect_name == "anthropic";
-  auto api_key = environment("HARNESSCPP_E2E_API_KEY");
+  auto api_key = environment("HARNESS_E2E_API_KEY");
   if (anthropic && api_key.empty()) {
     return std::unexpected(
-        "HARNESSCPP_E2E_DIALECT=anthropic requires HARNESSCPP_E2E_API_KEY");
+        "HARNESS_E2E_DIALECT=anthropic requires HARNESS_E2E_API_KEY");
   }
-  return harnesscpp::AgentConfig{
+  return harness::AgentConfig{
       .base_url = std::move(base_url),
       .api_key = std::move(api_key),
       .model = std::move(model),
-      .dialect = anthropic ? harnesscpp::ProviderDialect::anthropic
-                           : harnesscpp::ProviderDialect::openai_compatible,
+      .dialect = anthropic ? harness::ProviderDialect::anthropic
+                           : harness::ProviderDialect::openai_compatible,
       .system_prompt = "You are a deterministic protocol conformance agent. Follow "
                        "the instructions exactly and answer briefly.",
       .sampling =
@@ -83,8 +83,8 @@ config_from_environment() {
               .temperature = anthropic ? std::nullopt : std::optional{0.0},
               .max_tokens = 512,
           },
-      .reasoning_mode = anthropic ? harnesscpp::ReasoningMode::provider_default
-                                  : harnesscpp::ReasoningMode::disabled,
+      .reasoning_mode = anthropic ? harness::ReasoningMode::provider_default
+                                  : harness::ReasoningMode::disabled,
       .timeouts =
           {
               .connect = std::chrono::seconds{5},
@@ -100,7 +100,7 @@ config_from_environment() {
     std::cerr << config.error() << '\n';
     return 2;
   }
-  auto agent = harnesscpp::Agent::create(std::move(*config));
+  auto agent = harness::Agent::create(std::move(*config));
   if (!agent) {
     return report_error("Agent::create", agent.error());
   }
@@ -110,7 +110,7 @@ config_from_environment() {
 
   std::string streamed;
   const auto first = agent->run(
-      "Call e2e_lookup_code with name \"harnesscpp\" now. After its result, reply with "
+      "Call e2e_lookup_code with name \"harness\" now. After its result, reply with "
       "only the code it returned.",
       [&streamed](const std::string_view delta) { streamed.append(delta); });
   if (!first) {
@@ -123,9 +123,9 @@ config_from_environment() {
             std::to_string(first->tool_call_count) +
             " handler_calls=" + std::to_string(lookup_calls));
   }
-  if (last_lookup_name != "harnesscpp") {
+  if (last_lookup_name != "harness") {
     return report_failure("Streamed tool run",
-                          "expected argument name=\"harnesscpp\", observed \"" +
+                          "expected argument name=\"harness\", observed \"" +
                               last_lookup_name + "\"");
   }
   if (streamed.empty()) {

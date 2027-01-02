@@ -22,9 +22,9 @@
 ///
 /// The error-body builders are the non-2xx counterpart: pair one with a
 /// ScriptedResponse::status the provider would have returned with it, because
-/// harness-cpp classifies the response by that status rather than decoding the body as
+/// harness.cpp classifies the response by that status rather than decoding the body as
 /// a stream.
-namespace harnesscpp::testing {
+namespace harness::testing {
 
 /// One tool call announced by a scripted stream.
 ///
@@ -41,7 +41,7 @@ struct ToolUseBlock {
 };
 
 // Frame pieces shared by the builders below. Not part of the API. The name
-// avoids `detail` so it cannot shadow harnesscpp::detail inside harnesscpp::testing.
+// avoids `detail` so it cannot shadow harness::detail inside harness::testing.
 namespace stream_frames {
 
 [[nodiscard]] inline std::string
@@ -337,4 +337,4 @@ openai_tool_stream(const std::initializer_list<ToolUseBlock> blocks,
       schemacpp::escape_json_string(type));
 }
 
-} // namespace harnesscpp::testing
+} // namespace harness::testing

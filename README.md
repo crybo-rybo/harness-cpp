@@ -1,23 +1,23 @@
-# ![harness-cpp](docs/harness-cpp.svg)
+# ![harness.cpp](docs/harness.cpp.svg)
 
 <p align="center">
-  <a href="https://github.com/crybo-rybo/harness-cpp/actions/workflows/ci.yml"><img src="https://github.com/crybo-rybo/harness-cpp/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/crybo-rybo/harness.cpp/actions/workflows/ci.yml"><img src="https://github.com/crybo-rybo/harness.cpp/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#build-and-install"><img src="https://img.shields.io/badge/C%2B%2B-26-176da0" alt="C++26"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-14877e" alt="MIT license"></a>
 </p>
 
-**harness-cpp is a synchronous C++26 library for LLM agents with reflected tool calling and inline text streaming.**
+**harness.cpp is a synchronous C++26 library for LLM agents with reflected tool calling and inline text streaming.**
 
 Annotate an ordinary C++ function with [schema-cpp](https://github.com/crybo-rybo/schema-cpp), register it on an `Agent`, and call `run()`. The library derives the tool schema with C++26 static reflection, sends streaming HTTP requests to an Anthropic or OpenAI-compatible server, runs requested tools on the calling thread, and returns the final reply.
 
-[Quickstart](#quickstart) · [Offline test](#try-the-offline-tool-test) · [Streaming](#streaming-follow-up-and-reset) · [Build and install](#build-and-install) · [Reference](docs/reference.md) · [Migrating from v0.15.0](#migrating-from-v0150)
+[Quickstart](#quickstart) · [Offline test](#try-the-offline-tool-test) · [Streaming](#streaming-follow-up-and-reset) · [Build and install](#build-and-install) · [Reference](docs/reference.md) · [Migrating from v0.16.0](#migrating-from-v0160)
 
 ## Quickstart
 
 This complete program is compiled as [examples/quickstart.cpp](examples/quickstart.cpp).
 
 ```cpp
-#include <harnesscpp/harnesscpp.hpp>
+#include <harness/harness.hpp>
 #include <iostream>
 #include <string>
 
@@ -26,30 +26,30 @@ This complete program is compiled as [examples/quickstart.cpp](examples/quicksta
 }
 
 int main() {
-  auto agent = harnesscpp::Agent::create({
+  auto agent = harness::Agent::create({
       .base_url = "http://127.0.0.1:11434/v1",
       .model = "qwen2.5:7b",
-      .dialect = harnesscpp::ProviderDialect::openai_compatible,
+      .dialect = harness::ProviderDialect::openai_compatible,
   });
   if (!agent) {
-    std::cerr << harnesscpp::describe(agent.error()) << '\n';
+    std::cerr << harness::describe(agent.error()) << '\n';
     return 1;
   }
   if (auto added = agent->tools().add<^^order_status>(); !added) {
-    std::cerr << harnesscpp::describe(added.error()) << '\n';
+    std::cerr << harness::describe(added.error()) << '\n';
     return 1;
   }
 
   auto reply = agent->run("Where is order 1042?");
   if (!reply) {
-    std::cerr << harnesscpp::describe(reply.error()) << '\n';
+    std::cerr << harness::describe(reply.error()) << '\n';
     return 1;
   }
   std::cout << reply->text << '\n';
 }
 ```
 
-When the model calls `order_status`, harness-cpp validates the JSON arguments, runs `order_status(1042)` on the thread that called `run()`, sends the result back with the original call ID, and returns the final text in `reply->text`.
+When the model calls `order_status`, harness.cpp validates the JSON arguments, runs `order_status(1042)` on the thread that called `run()`, sends the result back with the original call ID, and returns the final text in `reply->text`.
 
 ## Try the offline tool test
 
@@ -64,7 +64,7 @@ ctest --test-dir build/dev --output-on-failure -R '^agent\.acceptance'
 
 That runs the offline scripted loopback tests for direct text and the fragmented `order_status` tool round. Run the full offline test suite with `ctest --test-dir build/dev --output-on-failure` or `./scripts/test.sh`.
 
-To run the quickstart binary against a local Ollama server, start Ollama, pull `qwen2.5:7b`, and execute `./build/dev/examples/harnesscpp_quickstart_example`.
+To run the quickstart binary against a local Ollama server, start Ollama, pull `qwen2.5:7b`, and execute `./build/dev/examples/harness_quickstart_example`.
 
 ## Streaming, follow-up, and reset
 
@@ -80,15 +80,15 @@ Each `Agent` owns one conversation history. A follow-up `run()` sends the commit
 
 ## Build and install
 
-To build [v0.16.0](https://github.com/crybo-rybo/harness-cpp/releases/tag/v0.16.0) from source, check out the `v0.16.0` tag and run the commands below.
+To build [v0.17.0](https://github.com/crybo-rybo/harness.cpp/releases/tag/v0.17.0) from source, check out the `v0.17.0` tag and run the commands below.
 
-By default, `HARNESSCPP_BUILD_TESTING_SUPPORT` matches `HARNESSCPP_BUILD_TESTS`, so setting `HARNESSCPP_BUILD_TESTS=OFF` omits the scripted-server testing component and its `Threads` dependency. Top-level examples remain enabled unless you also pass `-DHARNESSCPP_BUILD_EXAMPLES=OFF`.
+By default, `HARNESS_BUILD_TESTING_SUPPORT` matches `HARNESS_BUILD_TESTS`, so setting `HARNESS_BUILD_TESTS=OFF` omits the scripted-server testing component and its `Threads` dependency. Top-level examples remain enabled unless you also pass `-DHARNESS_BUILD_EXAMPLES=OFF`.
 
 ### Install as a CMake package
 
 ```sh
 cmake -S . -B build/install-tree -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" -DHARNESSCPP_BUILD_TESTS=OFF
+  -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" -DHARNESS_BUILD_TESTS=OFF
 cmake --build build/install-tree
 cmake --install build/install-tree --prefix /path/to/prefix
 ```
@@ -96,24 +96,25 @@ cmake --install build/install-tree --prefix /path/to/prefix
 Then find the installed package in your project with `-DCMAKE_PREFIX_PATH=/path/to/prefix`.
 
 ```cmake
-find_package(harness-cpp 0.16 CONFIG REQUIRED)
-target_link_libraries(app PRIVATE harness-cpp::harness-cpp)
+find_package(harness 0.17 CONFIG REQUIRED)
+target_link_libraries(app PRIVATE harness::harness)
 ```
 
 ### Use from a local checkout
 
-A project can also add a local checkout directly through `add_subdirectory` or `FetchContent`. Pass `-DFETCHCONTENT_SOURCE_DIR_HARNESS-CPP=/absolute/path/to/checkout` when using `FetchContent`. Both `harness-cpp::harness-cpp` and `harnesscpp::harnesscpp` are provided as link targets, and `<harnesscpp/harnesscpp.hpp>` brings in the public headers and `schema-cpp`.
+A project can also add a local checkout directly through `add_subdirectory` or `FetchContent`. Pass `-DFETCHCONTENT_SOURCE_DIR_HARNESS=/absolute/path/to/checkout` when using `FetchContent`. Link `harness::harness`, and include `<harness/harness.hpp>` for the public headers and `schema-cpp`.
 
-See [docs/reference.md](docs/reference.md) for provider configuration, tool signatures, error handling, limits, and the optional `harness-cpp::testing` scripted server.
+See [docs/reference.md](docs/reference.md) for provider configuration, tool signatures, error handling, limits, and the optional `harness::testing` scripted server.
 
-## Migrating from v0.15.0
+## Migrating from v0.16.0
 
-Version 0.16.0 introduces a breaking API change. Projects that rely on the asynchronous `send()` and `update()` runtime should stay on [v0.15.0](https://github.com/crybo-rybo/harness-cpp/releases/tag/v0.15.0).
+Version 0.17.0 renames the package, headers, namespace, and build options from [v0.16.0](https://github.com/crybo-rybo/harness.cpp/releases/tag/v0.16.0) with no runtime behavior changes and no compatibility aliases. Rebuild your project in a fresh build directory so stale cached options are cleared.
 
-- Replace `Harness`, `Config`, and `Conversation` with `Agent::create(AgentConfig)` and `Agent::run()`.
-- Schedule `Agent::run()` on whichever application thread you choose. HTTP transfers, streaming callbacks, and tool handlers execute inline on that thread, and an `Agent` must not be accessed concurrently or mutated during a run.
-- Expect no automatic retries or rollback of side effects. Committed history stays unchanged when a run fails, while external tool effects and streamed text deltas already delivered cannot be undone.
-- The following v0.15.0 APIs and features were removed. `Harness`, `Conversation`, `Turn`, `TurnId`, `send()`, `update()`, `send_and_wait()`, `ask<T>()`, `ResponseFormat`, `Conversation::to_json()`, `Conversation::from_json()`, `Conversation::keep_last_turns()`, `on_tool_request`, automatic retries, cancellation, dynamic tools, stateful toolboxes, and Anthropic `prompt_caching`.
+- Replace `#include <harnesscpp/harnesscpp.hpp>` and `<harnesscpp/...>` with `#include <harness/harness.hpp>` and `<harness/...>` (including `<harness/testing/...>` and `<harness/version.hpp>`).
+- Replace namespace `harnesscpp::` with `harness::` and version macros `HARNESSCPP_*` with `HARNESS_*`.
+- Replace `find_package(harness-cpp 0.16 ...)` and `harness-cpp::harness-cpp` or `harnesscpp::harnesscpp` with `find_package(harness 0.17 CONFIG REQUIRED)` and `harness::harness` (and `harness::testing` for scripted server support).
+- Rename CMake options `HARNESSCPP_*` to `HARNESS_*` and smoke test environment variables `HARNESSCPP_E2E_*` to `HARNESS_E2E_*`.
+- If your project still uses the asynchronous `send()` and `update()` runtime, stay on [v0.15.0](https://github.com/crybo-rybo/harness.cpp/releases/tag/v0.15.0).
 
 ## Development checks
 

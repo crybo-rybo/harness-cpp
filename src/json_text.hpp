@@ -2,11 +2,11 @@
 
 #include "error.hpp"
 
-#include <harnesscpp/error.hpp>
+#include <harness/error.hpp>
 #include <schemacpp/json.hpp>
 #include <string_view>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 
 [[nodiscard]] Status validate_json(std::string_view input, ErrorCategory category,
                                    std::string_view failure_message);
@@ -27,4 +27,4 @@ parse_json_object(std::string_view text, ErrorCategory category,
 
 [[nodiscard]] schemacpp::Json make_json_error_object(std::string_view message);
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

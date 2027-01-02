@@ -19,7 +19,7 @@
 #include <utility>
 #include <vector>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 namespace {
 
 constexpr auto minimum_curl_version = CURL_VERSION_BITS(7, 84, 0);
@@ -573,4 +573,4 @@ Result<HttpResult> http_post(const HttpRequest& request,
   };
 }
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

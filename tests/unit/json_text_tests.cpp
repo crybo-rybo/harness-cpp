@@ -1,25 +1,25 @@
 // The text-level entry points in src/json_text.hpp are thin layers over
 // schemacpp's public JSON core, whose own tests hold it to the golden fixtures. So
 // each entry point must give the core's verdict and canonical text, and report a
-// rejection as a harness-cpp Error under the caller's category and message, followed by
-// the core's reason when the text is not JSON. The helpers harness-cpp spells itself
+// rejection as a harness.cpp Error under the caller's category and message, followed by
+// the core's reason when the text is not JSON. The helpers harness.cpp spells itself
 // are checked against literal text.
 
 #include "json_text.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
-#include <harnesscpp/error.hpp>
+#include <harness/error.hpp>
 #include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 
 namespace {
 
-constexpr auto category = harnesscpp::ErrorCategory::protocol;
+constexpr auto category = harness::ErrorCategory::protocol;
 constexpr std::string_view failure = "test JSON is not valid";
 
-void check_rejection(const harnesscpp::Error& error, const std::string_view message) {
+void check_rejection(const harness::Error& error, const std::string_view message) {
   CHECK(error.category == category);
   CHECK(error.message == message);
   CHECK_FALSE(error.retryable);
@@ -45,12 +45,12 @@ TEST_CASE("the JSON text helpers give the core's verdict under the caller's "
     REQUIRE(view.has_value() == valid);
     const bool object = valid && view->kind() == schemacpp::JsonKind::object;
 
-    const auto validated = harnesscpp::detail::validate_json(input, category, failure);
+    const auto validated = harness::detail::validate_json(input, category, failure);
     REQUIRE(validated.has_value() == valid);
     const auto validated_object =
-        harnesscpp::detail::validate_json_object(input, category, failure);
+        harness::detail::validate_json_object(input, category, failure);
     REQUIRE(validated_object.has_value() == object);
-    const auto parsed = harnesscpp::detail::parse_json_object(input, category, failure);
+    const auto parsed = harness::detail::parse_json_object(input, category, failure);
     REQUIRE(parsed.has_value() == object);
 
     std::string message{failure};
@@ -68,7 +68,7 @@ TEST_CASE("the JSON text helpers give the core's verdict under the caller's "
 }
 
 TEST_CASE("compact_schema drops whitespace and keeps the author's order and spelling") {
-  using harnesscpp::detail::compact_schema;
+  using harness::detail::compact_schema;
   const auto schema = compact_schema(
       R"({ "type" : "object", "properties": { "z": {"maximum": 1.50}, "a": {} } })",
       "test schema");
@@ -78,7 +78,7 @@ TEST_CASE("compact_schema drops whitespace and keeps the author's order and spel
 
   const auto array = compact_schema("[]", "test schema");
   REQUIRE_FALSE(array);
-  CHECK(array.error().category == harnesscpp::ErrorCategory::invalid_argument);
+  CHECK(array.error().category == harness::ErrorCategory::invalid_argument);
   CHECK(array.error().message == "test schema must be a valid JSON object");
 
   const auto nested = [](const std::size_t depth) {
@@ -93,7 +93,7 @@ TEST_CASE("compact_schema drops whitespace and keeps the author's order and spel
 
 TEST_CASE("a JSON text rejection locates the fault and repeats none of the text") {
   const auto rejected =
-      harnesscpp::detail::validate_json("{\"secret\":1,\n \"b\" 2}", category, failure);
+      harness::detail::validate_json("{\"secret\":1,\n \"b\" 2}", category, failure);
   REQUIRE_FALSE(rejected);
   REQUIRE(rejected.error().json_location);
   CHECK(rejected.error().json_location->line == 2);
@@ -106,13 +106,13 @@ TEST_CASE("validate_json_object omits json_location for valid non-objects and ke
           "for malformed JSON") {
   // Pins the diagnostic contract rather than parser allocation count.
   const auto wrong_root =
-      harnesscpp::detail::validate_json_object("[0,1,2]", category, failure);
+      harness::detail::validate_json_object("[0,1,2]", category, failure);
   REQUIRE_FALSE(wrong_root);
   check_rejection(wrong_root.error(), failure);
   CHECK_FALSE(wrong_root.error().json_location);
 
   const auto malformed =
-      harnesscpp::detail::validate_json_object("[1,\n]", category, failure);
+      harness::detail::validate_json_object("[1,\n]", category, failure);
   REQUIRE_FALSE(malformed);
   CHECK(malformed.error().category == category);
   REQUIRE(malformed.error().json_location);
@@ -121,16 +121,16 @@ TEST_CASE("validate_json_object omits json_location for valid non-objects and ke
 }
 
 TEST_CASE("json_root_is_object reads only the first byte after whitespace") {
-  CHECK(harnesscpp::detail::json_root_is_object("{"));
-  CHECK(harnesscpp::detail::json_root_is_object(" \t\n\r{\"a\":1}"));
-  CHECK_FALSE(harnesscpp::detail::json_root_is_object(""));
-  CHECK_FALSE(harnesscpp::detail::json_root_is_object(" \t\n\r"));
-  CHECK_FALSE(harnesscpp::detail::json_root_is_object("[{}]"));
-  CHECK_FALSE(harnesscpp::detail::json_root_is_object("\f{}"));
+  CHECK(harness::detail::json_root_is_object("{"));
+  CHECK(harness::detail::json_root_is_object(" \t\n\r{\"a\":1}"));
+  CHECK_FALSE(harness::detail::json_root_is_object(""));
+  CHECK_FALSE(harness::detail::json_root_is_object(" \t\n\r"));
+  CHECK_FALSE(harness::detail::json_root_is_object("[{}]"));
+  CHECK_FALSE(harness::detail::json_root_is_object("\f{}"));
 }
 
 TEST_CASE("make_json_error_object quotes the message as canonical JSON") {
-  CHECK(harnesscpp::detail::make_json_error_object("").text == R"({"error":""})");
-  CHECK(harnesscpp::detail::make_json_error_object("bad \"quote\"\n\t\\\x01").text ==
+  CHECK(harness::detail::make_json_error_object("").text == R"({"error":""})");
+  CHECK(harness::detail::make_json_error_object("bad \"quote\"\n\t\\\x01").text ==
         R"({"error":"bad \"quote\"\n\t\\\u0001"})");
 }

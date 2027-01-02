@@ -11,11 +11,11 @@ status=0
 
 # Resolve dependency headers through CMake, including installed packages and
 # FetchContent overrides. No dependency sources are linted in this repository.
-lint_build_dir="${HARNESSCPP_LINT_BUILD_DIR:-build/lint}"
+lint_build_dir="${HARNESS_LINT_BUILD_DIR:-build/lint}"
 cmake -S . -B "${lint_build_dir}" -G Ninja \
   -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" \
-  -DHARNESSCPP_BUILD_TESTS=OFF -DHARNESSCPP_BUILD_EXAMPLES=OFF \
-  -DHARNESSCPP_BUILD_TESTING_SUPPORT=OFF
+  -DHARNESS_BUILD_TESTS=OFF -DHARNESS_BUILD_EXAMPLES=OFF \
+  -DHARNESS_BUILD_TESTING_SUPPORT=OFF
 json_includes=()
 while IFS= read -r include_dir; do
   if [[ -n "${include_dir}" ]]; then
@@ -42,7 +42,7 @@ fi
   "${json_includes[@]}" || status=1
 
 # Reflection-free C++23 sources and their headers may include only the standard
-# library, libcurl, other C++23 src/ headers, <harnesscpp/(config|error).hpp>,
+# library, libcurl, other C++23 src/ headers, <harness/(config|error).hpp>,
 # and <schemacpp/(error|json).hpp>.
 c23_headers=()
 for file in "${c23_sources[@]}"; do
@@ -55,9 +55,9 @@ if [[ -f src/kernel.hpp ]]; then
   c23_headers+=(src/kernel.hpp)
 fi
 
-if grep -nE '#[[:space:]]*include[[:space:]]*[<"](harnesscpp|schemacpp|providers)/|#[[:space:]]*include[[:space:]]*"tool_internal\.hpp"' \
+if grep -nE '#[[:space:]]*include[[:space:]]*[<"](harness|schemacpp|providers)/|#[[:space:]]*include[[:space:]]*"tool_internal\.hpp"' \
   "${c23_sources[@]}" "${c23_headers[@]}" |
-  grep -vE '<harnesscpp/(config|error)\.hpp>' |
+  grep -vE '<harness/(config|error)\.hpp>' |
   grep -vE '<schemacpp/(error|json)\.hpp>'; then
   echo "error: a reflection-free C++23 file includes a header outside its boundary" >&2
   status=1

@@ -1,12 +1,12 @@
 #include "error.hpp"
 
-#include <harnesscpp/config.hpp>
-#include <harnesscpp/error.hpp>
+#include <harness/config.hpp>
+#include <harness/error.hpp>
 #include <meta>
 #include <string>
 #include <string_view>
 
-namespace harnesscpp {
+namespace harness {
 namespace {
 
 template <typename Enum>
@@ -58,4 +58,4 @@ std::string describe(const Error& error) {
   return detail::clean_text(line);
 }
 
-} // namespace harnesscpp
+} // namespace harness

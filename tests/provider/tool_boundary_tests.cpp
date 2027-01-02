@@ -11,9 +11,9 @@
 
 namespace {
 
-using namespace harnesscpp;
-using namespace harnesscpp::detail;
-using namespace harnesscpp::test_fixtures;
+using namespace harness;
+using namespace harness::detail;
+using namespace harness::test_fixtures;
 
 void start_message(const ProviderAdapter& adapter, ProviderDecodeState& state) {
   REQUIRE(decode(

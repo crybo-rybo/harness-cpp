@@ -9,7 +9,7 @@
 #include <string_view>
 #include <utility>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 namespace {
 
 // OpenAI requests nest tool schemas four levels down (tools[].function.parameters).
@@ -102,4 +102,4 @@ schemacpp::Json make_json_error_object(const std::string_view message) {
   return schemacpp::Json{.text = std::move(text)};
 }
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

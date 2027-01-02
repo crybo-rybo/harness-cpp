@@ -2,21 +2,21 @@
 
 #include <chrono>
 #include <cstddef>
-#include <harnesscpp/config.hpp>
-#include <harnesscpp/error.hpp>
+#include <harness/config.hpp>
+#include <harness/error.hpp>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 /// @file
-/// A scripted HTTP server on loopback for offline tests of a harness-cpp Agent.
+/// A scripted HTTP server on loopback for offline tests of a harness.cpp Agent.
 ///
 /// The server answers each request from a script, in order. Point
 /// `AgentConfig::base_url` at `url()` and call `Agent::create()` to exercise the
 /// real libcurl blocking HTTP transfer, SSE framing, provider encoding/decoding,
 /// reflected tool dispatch, streaming callbacks, and transactional history.
-namespace harnesscpp::testing {
+namespace harness::testing {
 
 /// One HTTP request as the server received it.
 struct CapturedRequest {
@@ -78,7 +78,7 @@ struct ScriptedResponse {
 /// The server listens on an ephemeral port and serves every connection at once,
 /// each on its own thread. As a request arrives, it takes the first response in the
 /// script that fits it: see ScriptedResponse::match. A request that no response fits
-/// gets status 404 with an error body of type `unscripted_request`. harness-cpp
+/// gets status 404 with an error body of type `unscripted_request`. harness.cpp
 /// reports this as a `protocol` failure whose provider_detail ends in
 /// `:unscripted_request`.
 ///
@@ -159,4 +159,4 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
-} // namespace harnesscpp::testing
+} // namespace harness::testing

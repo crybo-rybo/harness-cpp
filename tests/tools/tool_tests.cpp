@@ -2,7 +2,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
-#include <harnesscpp/tool.hpp>
+#include <harness/tool.hpp>
 #include <schemacpp/codec.hpp>
 #include <schemacpp/json.hpp>
 #include <stdexcept>
@@ -23,7 +23,7 @@ int add_invocations = 0;
 }
 
 [[= schemacpp::tool{"Echo with call context"}]] std::string
-    contextual(const harnesscpp::ToolCallContext& ctx, std::string label) {
+    contextual(const harness::ToolCallContext& ctx, std::string label) {
   return std::string{ctx.call_id} + ":" + std::string{ctx.tool_name} + ":" +
          std::to_string(ctx.round) + ":" + std::to_string(ctx.index) + ":" + label;
 }
@@ -58,7 +58,7 @@ int add_invocations = 0;
 } // namespace
 
 TEST_CASE("ToolRegistry registers reflected functions and namespaces atomically") {
-  harnesscpp::ToolRegistry registry;
+  harness::ToolRegistry registry;
   CHECK(registry.empty());
   CHECK(registry.size() == 0);
 
@@ -74,13 +74,13 @@ TEST_CASE("ToolRegistry registers reflected functions and namespaces atomically"
   // Duplicate name is rejected without mutating the registry.
   const auto dup = registry.add<^^duplicate_add>();
   REQUIRE_FALSE(dup);
-  CHECK(dup.error().category == harnesscpp::ErrorCategory::invalid_argument);
+  CHECK(dup.error().category == harness::ErrorCategory::invalid_argument);
   CHECK(registry.size() == 6);
 
   // Strict mode marks registered entries strict.
-  harnesscpp::ToolRegistry strict_registry;
+  harness::ToolRegistry strict_registry;
   REQUIRE(strict_registry.add<^^test_tools::add, schemacpp::SchemaMode::strict>());
-  const auto entries = harnesscpp::detail::registered_tools(strict_registry);
+  const auto entries = harness::detail::registered_tools(strict_registry);
   REQUIRE(entries.size() == 1);
   CHECK(entries[0].strict);
 
@@ -97,19 +97,19 @@ TEST_CASE("ToolRegistry registers reflected functions and namespaces atomically"
 
 TEST_CASE("dispatch_tool invokes reflected functions, passes context, and isolates "
           "errors and exceptions") {
-  harnesscpp::ToolRegistry registry;
+  harness::ToolRegistry registry;
   REQUIRE(registry.add<^^test_tools>());
-  const auto tools = harnesscpp::detail::registered_tools(registry);
+  const auto tools = harness::detail::registered_tools(registry);
 
   SECTION("successful invocation and ToolCallContext") {
-    const harnesscpp::ToolCallBlock call{
+    const harness::ToolCallBlock call{
         .id = "c1",
         .name = "contextual",
         .arguments = {.text = R"({"label":"hi"})"},
     };
-    const harnesscpp::ToolCallContext ctx{
+    const harness::ToolCallContext ctx{
         .call_id = call.id, .tool_name = call.name, .round = 2, .index = 1};
-    const auto result = harnesscpp::detail::dispatch_tool(tools, call, ctx, 4096);
+    const auto result = harness::detail::dispatch_tool(tools, call, ctx, 4096);
     REQUIRE(result);
     CHECK_FALSE(result->is_error);
     CHECK(result->tool_call_id == "c1");
@@ -118,12 +118,12 @@ TEST_CASE("dispatch_tool invokes reflected functions, passes context, and isolat
 
   SECTION("schema decode failure reports tool error without invoking function") {
     test_tools::add_invocations = 0;
-    const harnesscpp::ToolCallBlock call{
+    const harness::ToolCallBlock call{
         .id = "c2",
         .name = "add",
         .arguments = {.text = R"({"a":"wrong","b":2})"},
     };
-    const auto result = harnesscpp::detail::dispatch_tool(tools, call, {}, 4096);
+    const auto result = harness::detail::dispatch_tool(tools, call, {}, 4096);
     REQUIRE(result);
     CHECK(result->is_error);
     CHECK(result->result.text.contains("$.a"));
@@ -131,12 +131,12 @@ TEST_CASE("dispatch_tool invokes reflected functions, passes context, and isolat
   }
 
   SECTION("controlled failure forwards only model_message and hides private detail") {
-    const harnesscpp::ToolCallBlock call{
+    const harness::ToolCallBlock call{
         .id = "c3",
         .name = "refuse_call",
         .arguments = {.text = R"({"reason":"blocked"})"},
     };
-    const auto result = harnesscpp::detail::dispatch_tool(tools, call, {}, 4096);
+    const auto result = harness::detail::dispatch_tool(tools, call, {}, 4096);
     REQUIRE(result);
     CHECK(result->is_error);
     CHECK(result->result.text.contains("model-visible: blocked"));
@@ -144,26 +144,26 @@ TEST_CASE("dispatch_tool invokes reflected functions, passes context, and isolat
   }
 
   SECTION("exceptions never leak text to the model") {
-    const harnesscpp::ToolCallBlock std_call{
+    const harness::ToolCallBlock std_call{
         .id = "c4", .name = "explode", .arguments = {.text = R"({"code":1})"}};
-    const auto r1 = harnesscpp::detail::dispatch_tool(tools, std_call, {}, 4096);
+    const auto r1 = harness::detail::dispatch_tool(tools, std_call, {}, 4096);
     REQUIRE(r1);
     CHECK(r1->is_error);
     CHECK_FALSE(r1->result.text.contains("secret stack message"));
     CHECK(r1->result.text.contains("tool handler returned an error"));
 
-    const harnesscpp::ToolCallBlock raw_call{
+    const harness::ToolCallBlock raw_call{
         .id = "c5", .name = "explode_raw", .arguments = {.text = R"({"code":1})"}};
-    const auto r2 = harnesscpp::detail::dispatch_tool(tools, raw_call, {}, 4096);
+    const auto r2 = harness::detail::dispatch_tool(tools, raw_call, {}, 4096);
     REQUIRE(r2);
     CHECK(r2->is_error);
     CHECK(r2->result.text.contains("tool handler returned an error"));
   }
 
   SECTION("unknown tool lists registered names sorted") {
-    const harnesscpp::ToolCallBlock call{
+    const harness::ToolCallBlock call{
         .id = "c6", .name = "unknown_tool", .arguments = {.text = "{}"}};
-    const auto result = harnesscpp::detail::dispatch_tool(tools, call, {}, 4096);
+    const auto result = harness::detail::dispatch_tool(tools, call, {}, 4096);
     REQUIRE(result);
     CHECK(result->is_error);
     CHECK(result->result.text.contains("add"));
@@ -171,10 +171,10 @@ TEST_CASE("dispatch_tool invokes reflected functions, passes context, and isolat
   }
 
   SECTION("oversized result fails with resource_limit") {
-    const harnesscpp::ToolCallBlock call{
+    const harness::ToolCallBlock call{
         .id = "c7", .name = "big_reply", .arguments = {.text = R"({"size":200})"}};
-    const auto result = harnesscpp::detail::dispatch_tool(tools, call, {}, 64);
+    const auto result = harness::detail::dispatch_tool(tools, call, {}, 64);
     REQUIRE_FALSE(result);
-    CHECK(result.error().category == harnesscpp::ErrorCategory::resource_limit);
+    CHECK(result.error().category == harness::ErrorCategory::resource_limit);
   }
 }

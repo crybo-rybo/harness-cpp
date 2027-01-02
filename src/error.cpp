@@ -10,7 +10,7 @@
 #include <string_view>
 #include <utility>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 namespace {
 
 constexpr std::size_t shortest_substring_secret = 8;
@@ -157,4 +157,4 @@ void redact_error(Error& error, const std::string_view key) {
   error.provider_request_id = sanitize_request_id(error.provider_request_id, key);
 }
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail
