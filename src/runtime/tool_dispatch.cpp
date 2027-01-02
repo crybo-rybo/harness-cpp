@@ -56,11 +56,12 @@ successful_result(const ToolCallBlock& call, const schemacpp::Json& value,
 // The model already received every registered name in the request's tool list, so
 // naming them back is a reminder rather than a disclosure. They are sorted, so the
 // text does not depend on the order of registration.
-[[nodiscard]] std::string unknown_tool_message(const ToolSnapshot& snapshot,
-                                               const std::string_view requested) {
+[[nodiscard]] std::string
+unknown_tool_message(const std::span<const ToolRegistrationPtr> tools,
+                     const std::string_view requested) {
   std::vector<std::string_view> names;
-  names.reserve(snapshot.size());
-  for (const auto& registration : snapshot) {
+  names.reserve(tools.size());
+  for (const auto& registration : tools) {
     names.emplace_back(registration->definition.name);
   }
   std::ranges::sort(names);
@@ -128,15 +129,14 @@ Result<ToolResultBlock> error_result(const ToolCallBlock& call,
   };
 }
 
-Result<ToolResultBlock> dispatch_tool(const ToolSnapshot& snapshot,
+Result<ToolResultBlock> dispatch_tool(const std::span<const ToolRegistrationPtr> tools,
                                       const ToolCallBlock& call,
                                       const ToolCallContext& context,
                                       const std::size_t max_result_bytes,
                                       std::optional<Error>* const handler_error) {
-  const auto* const registration = find_tool(snapshot, call.name);
+  const auto* const registration = find_tool(tools, call.name);
   if (registration == nullptr) {
-    return error_result(call, unknown_tool_message(snapshot, call.name),
-                        max_result_bytes);
+    return error_result(call, unknown_tool_message(tools, call.name), max_result_bytes);
   }
   return dispatch_tool_handler(registration->handler, call, context, max_result_bytes,
                                handler_error);

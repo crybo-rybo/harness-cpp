@@ -157,6 +157,40 @@ function(harnesscpp_add_catch_suite TARGET)
   catch_discover_tests("${TARGET}" ${HARNESSCPP_DISCOVER_ARGS})
 endfunction()
 
+# Synchronous Agent acceptance and integration tests: link ONLY harness-cpp::agent
+# and the standalone scripted server object (no legacy runtime, worker, turn machine,
+# pump, queue, or curl_multi/DNS transport).
+if(HARNESSCPP_BUILD_TESTING_SUPPORT)
+  harnesscpp_add_catch_suite(
+    harnesscpp_agent_tests
+    PREFIX "agent."
+    LIBS harness-cpp::agent harnesscpp_scripted_server
+    TIMEOUT 15
+    SOURCES
+      agent/agent_acceptance_tests.cpp
+  )
+
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_executable(harnesscpp_agent_tls_probe agent/agent_tls_probe.cpp)
+  target_link_libraries(
+    harnesscpp_agent_tls_probe
+    PRIVATE harness-cpp::agent harnesscpp_project_options
+  )
+  add_test(
+    NAME "agent.self-signed TLS is rejected by default and accepted with ca_bundle or opt-out"
+    COMMAND
+      "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/agent/agent_tls_test.py"
+      --probe "$<TARGET_FILE:harnesscpp_agent_tls_probe>"
+      --cert "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-cert.pem"
+      --key "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-key.pem"
+  )
+  set_tests_properties(
+    "agent.self-signed TLS is rejected by default and accepted with ca_bundle or opt-out"
+    PROPERTIES TIMEOUT 15
+  )
+endif()
+
 harnesscpp_add_catch_suite(
   harnesscpp_runtime_tests
   PREFIX "runtime."
@@ -296,7 +330,7 @@ harnesscpp_add_catch_suite(
   harnesscpp_sse_tests
   PREFIX "protocol."
   CXX_STANDARD 23
-  LIBS harnesscpp_kernel
+  LIBS harnesscpp_core_kernel
   INCLUDES "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/src"
   SOURCES protocol/sse_tests.cpp
 )

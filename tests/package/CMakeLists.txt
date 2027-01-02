@@ -24,8 +24,14 @@ if(TESTING_SUPPORT)
   target_compile_definitions(harnesscpp_package_consumer PRIVATE TESTING_SUPPORT)
 endif()
 
+add_executable(agent_quickstart_consumer agent_quickstart.cpp)
+target_link_libraries(agent_quickstart_consumer PRIVATE harness-cpp::agent)
+
 # Sanitizer flags are deliberately not part of harness-cpp's installed interface.
-foreach(consumer_target IN ITEMS json_consumer harnesscpp_package_consumer)
+foreach(
+  consumer_target
+  IN ITEMS json_consumer harnesscpp_package_consumer agent_quickstart_consumer
+)
   if(SANITIZER STREQUAL "address-undefined")
     target_compile_options("${consumer_target}" PRIVATE -fsanitize=address,undefined)
     target_link_options("${consumer_target}" PRIVATE -fsanitize=address,undefined)
@@ -38,3 +44,4 @@ endforeach()
 enable_testing()
 add_test(NAME installed-json-consumer COMMAND json_consumer)
 add_test(NAME installed-consumer COMMAND harnesscpp_package_consumer)
+add_test(NAME installed-agent-consumer COMMAND agent_quickstart_consumer)

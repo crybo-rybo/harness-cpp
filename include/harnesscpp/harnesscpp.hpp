@@ -4,6 +4,7 @@
 // typed answers needs the schemacpp:: annotations, schemacpp::Json, and the
 // codec, so this one include supplies both libraries.
 
+#include <harnesscpp/agent.hpp>
 #include <harnesscpp/config.hpp>
 #include <harnesscpp/conversation.hpp>
 #include <harnesscpp/error.hpp>

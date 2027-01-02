@@ -74,8 +74,8 @@ struct FrozenToolSnapshot {
 };
 
 /// The registration named `name`, or nullptr.
-[[nodiscard]] const RegisteredTool* find_tool(const ToolSnapshot& tools,
-                                              std::string_view name) noexcept;
+[[nodiscard]] const RegisteredTool*
+find_tool(std::span<const ToolRegistrationPtr> tools, std::string_view name) noexcept;
 
 } // namespace harnesscpp::detail
 
@@ -90,9 +90,13 @@ public:
   [[nodiscard]] const detail::ToolSnapshot& entries() const noexcept {
     return entries_;
   }
+  [[nodiscard]] std::span<const ToolDefinition> definitions() const noexcept {
+    return definitions_;
+  }
 
 private:
   detail::ToolSnapshot entries_{};
+  std::vector<ToolDefinition> definitions_{};
   detail::FrozenToolSnapshot frozen_{};
 };
 
@@ -110,6 +114,14 @@ public:
   /// Restores an inactive (moved-from) registry to an empty active one, so a
   /// Harness handed such a registry still offers a usable tools().
   static void ensure_active(ToolRegistry& tools);
+
+  /// Borrows the currently registered tool entries without freezing a snapshot.
+  [[nodiscard]] static std::span<const ToolRegistrationPtr>
+  entries(const ToolRegistry& tools) noexcept;
+
+  /// Borrows the currently registered tool definitions without freezing a snapshot.
+  [[nodiscard]] static std::span<const ToolDefinition>
+  definitions(const ToolRegistry& tools) noexcept;
 
   /// Freezes the registrations and derived schemas for one accepted turn.
   /// @param tools Active registry; ensure_active() runs first.

@@ -48,11 +48,9 @@ namespace harnesscpp::detail {
 template <class Encode>
 [[nodiscard]] Status for_each_request_message(const ModelRequest& request,
                                               Encode&& encode) {
-  if (request.history) {
-    for (const auto& message : *request.history) {
-      if (auto status = encode(message); !status) {
-        return status;
-      }
+  for (const auto& message : request.history_view()) {
+    if (auto status = encode(message); !status) {
+      return status;
     }
   }
   for (const auto& message : request.messages) {
@@ -109,12 +107,13 @@ using StrictFlag = std::optional<schemacpp::literal<true>>;
 template <typename Tool, typename Append>
 [[nodiscard]] Result<std::optional<std::vector<Tool>>>
 encode_tools(const ModelRequest& request, const Append& append) {
-  if (!request.tools || request.tools->empty()) {
+  const auto tools = request.tools_view();
+  if (tools.empty()) {
     return std::nullopt;
   }
   std::vector<Tool> encoded{};
-  encoded.reserve(request.tools->size());
-  for (const auto& tool : *request.tools) {
+  encoded.reserve(tools.size());
+  for (const auto& tool : tools) {
     if (auto status = append(encoded, tool); !status) {
       return std::unexpected(std::move(status.error()));
     }

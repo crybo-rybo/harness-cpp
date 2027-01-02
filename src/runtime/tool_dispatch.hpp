@@ -7,6 +7,7 @@
 #include <functional>
 #include <harnesscpp/error.hpp>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -44,7 +45,7 @@ template <typename Fn>
 // std::exception and `handler_error` is not null, the error is also kept there for
 // the host.
 [[nodiscard]] Result<ToolResultBlock>
-dispatch_tool(const ToolSnapshot& snapshot, const ToolCallBlock& call,
+dispatch_tool(std::span<const ToolRegistrationPtr> tools, const ToolCallBlock& call,
               const ToolCallContext& context, std::size_t max_result_bytes,
               std::optional<Error>* handler_error = nullptr);
 

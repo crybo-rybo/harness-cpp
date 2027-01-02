@@ -18,7 +18,7 @@
 
 namespace harnesscpp::detail {
 
-const RegisteredTool* find_tool(const ToolSnapshot& tools,
+const RegisteredTool* find_tool(const std::span<const ToolRegistrationPtr> tools,
                                 const std::string_view name) noexcept {
   const auto found = std::ranges::find_if(
       tools, [name](const auto& entry) { return entry->definition.name == name; });
@@ -112,11 +112,16 @@ Status ToolRegistry::Impl::add(std::span<detail::RegisteredTool> entries) {
   // allocation failure leaves no part of the batch registered.
   detail::ToolSnapshot added{};
   added.reserve(entries.size());
+  std::vector<ToolDefinition> added_definitions{};
+  added_definitions.reserve(entries.size());
   for (auto& entry : entries) {
+    added_definitions.push_back(entry.definition);
     added.push_back(std::make_shared<const detail::RegisteredTool>(std::move(entry)));
   }
   entries_.reserve(entries_.size() + added.size());
+  definitions_.reserve(definitions_.size() + added_definitions.size());
   std::ranges::move(added, std::back_inserter(entries_));
+  std::ranges::move(added_definitions, std::back_inserter(definitions_));
   return {};
 }
 
@@ -236,6 +241,19 @@ void ToolRegistryAccess::ensure_active(ToolRegistry& tools) {
   if (tools.impl_ == nullptr) {
     tools.impl_ = std::make_unique<ToolRegistry::Impl>();
   }
+}
+
+std::span<const ToolRegistrationPtr>
+ToolRegistryAccess::entries(const ToolRegistry& tools) noexcept {
+  return tools.impl_ == nullptr
+             ? std::span<const ToolRegistrationPtr>{}
+             : std::span<const ToolRegistrationPtr>{tools.impl_->entries()};
+}
+
+std::span<const ToolDefinition>
+ToolRegistryAccess::definitions(const ToolRegistry& tools) noexcept {
+  return tools.impl_ == nullptr ? std::span<const ToolDefinition>{}
+                                : tools.impl_->definitions();
 }
 
 FrozenToolSnapshot ToolRegistryAccess::snapshot(ToolRegistry& tools) {

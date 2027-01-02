@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <schemacpp/json.hpp>
+#include <span>
 #include <string>
 #include <variant>
 #include <vector>
@@ -85,8 +86,21 @@ struct ModelRequest {
   std::string model{};
   SamplingConfig sampling{};
 
+  // Non-owning borrowed views used by the synchronous Agent so caller-thread
+  // runs read owned history and tool definitions directly without snapshots.
+  std::span<const Message> borrowed_history{};
+  std::span<const ToolDefinition> borrowed_tools{};
+
+  [[nodiscard]] std::span<const Message> history_view() const noexcept {
+    return history ? std::span<const Message>{*history} : borrowed_history;
+  }
+
+  [[nodiscard]] std::span<const ToolDefinition> tools_view() const noexcept {
+    return tools ? std::span<const ToolDefinition>{*tools} : borrowed_tools;
+  }
+
   [[nodiscard]] std::size_t message_count() const noexcept {
-    return (history ? history->size() : 0U) + messages.size();
+    return history_view().size() + messages.size();
   }
 };
 
