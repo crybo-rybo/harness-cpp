@@ -1,12 +1,9 @@
-#include "core/model.hpp"
-#include "core/provider.hpp"
+#include "error.hpp"
 #include "http.hpp"
-#include "kernel/error.hpp"
-#include "kernel/json_text.hpp"
-#include "kernel/sse.hpp"
-#include "kernel/transport/transport.hpp"
-#include "runtime/tool_dispatch.hpp"
-#include "runtime/tool_registry_impl.hpp"
+#include "json_text.hpp"
+#include "providers/provider.hpp"
+#include "sse.hpp"
+#include "tool_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,7 +16,6 @@
 #include <limits>
 #include <optional>
 #include <ranges>
-#include <schemacpp/error.hpp>
 #include <schemacpp/json.hpp>
 #include <span>
 #include <string>
@@ -57,7 +53,7 @@ constexpr std::size_t max_tool_argument_depth = schemacpp::max_json_depth - 5;
       "content-type", "accept", "authorization", "x-api-key", "anthropic-version",
   };
   return std::ranges::any_of(managed, [name](const std::string_view reserved) {
-    return detail::transport_policy::header_name_equal(name, reserved);
+    return detail::http_policy::header_name_equal(name, reserved);
   });
 }
 
@@ -119,7 +115,7 @@ constexpr std::size_t max_tool_argument_depth = schemacpp::max_json_depth - 5;
   if (auto ok = validate_sampling(config.sampling, config.dialect); !ok) {
     return ok;
   }
-  if (auto ok = detail::transport_policy::validate_timeouts(config.timeouts); !ok) {
+  if (auto ok = detail::http_policy::validate_timeouts(config.timeouts); !ok) {
     return ok;
   }
   const auto& limits = config.limits;
@@ -137,7 +133,7 @@ constexpr std::size_t max_tool_argument_depth = schemacpp::max_json_depth - 5;
   if (config.max_tool_calls_per_run == 0) {
     return invalid_config("max_tool_calls_per_run must be greater than 0");
   }
-  if (!detail::transport_policy::validate_headers(config.extra_headers)) {
+  if (!detail::http_policy::validate_headers(config.extra_headers)) {
     return invalid_config("extra header name or value is invalid");
   }
   if (std::ranges::any_of(config.extra_headers, [](const HttpHeader& header) {
@@ -152,27 +148,6 @@ constexpr std::size_t max_tool_argument_depth = schemacpp::max_json_depth - 5;
     return invalid_config("proxy or CA bundle path contains invalid characters");
   }
   return {};
-}
-
-[[nodiscard]] Config to_provider_config(const AgentConfig& config) {
-  Config adapted{};
-  adapted.base_url = config.base_url;
-  adapted.api_key = config.api_key;
-  adapted.model = config.model;
-  adapted.dialect = config.dialect;
-  adapted.sampling = config.sampling;
-  adapted.reasoning_mode = config.reasoning_mode;
-  adapted.timeouts = config.timeouts;
-  adapted.limits.max_sse_event_bytes = config.limits.max_sse_event_bytes;
-  adapted.limits.max_response_bytes = config.limits.max_response_bytes;
-  adapted.limits.max_tool_arguments_bytes = config.limits.max_tool_arguments_bytes;
-  adapted.limits.max_tool_result_bytes = config.limits.max_tool_result_bytes;
-  adapted.limits.max_conversation_bytes = config.limits.max_conversation_bytes;
-  adapted.tls_verify_peer = config.tls_verify_peer;
-  adapted.ca_bundle_path = config.ca_bundle_path;
-  adapted.proxy = config.proxy;
-  adapted.extra_headers = config.extra_headers;
-  return adapted;
 }
 
 [[nodiscard]] std::size_t
@@ -200,7 +175,6 @@ committed_payload_bytes(const std::string_view system_prompt,
 // Plain per-run state local to one Agent::run() call; dropped on return or failure.
 struct RunState {
   const AgentConfig& config;
-  std::span<const detail::ToolRegistrationPtr> tools;
   std::string secret_key;
   std::move_only_function<void(std::string_view)> on_text;
   detail::ModelRequest request{};
@@ -257,9 +231,8 @@ observed_refusal(detail::ModelResponse& response,
 // Sends one model request over blocking HTTP, feeds SSE into the provider decoder,
 // and delivers text deltas synchronously to state.on_text as chunks arrive.
 [[nodiscard]] Result<detail::ModelResponse>
-request_model(const detail::ProviderAdapter& provider, const Config& provider_config,
-              RunState& state) {
-  auto wire_request = provider.make_request(provider_config, state.request);
+request_model(const detail::ProviderAdapter& provider, RunState& state) {
+  auto wire_request = provider.make_request(state.config, state.request);
   if (!wire_request) {
     return std::unexpected(std::move(wire_request.error()));
   }
@@ -329,6 +302,9 @@ request_model(const detail::ProviderAdapter& provider, const Config& provider_co
         return std::unexpected(std::move(*refusal));
       }
     }
+    if (error.provider_request_id.empty() && !fallback_request_id.empty()) {
+      error.provider_request_id = std::string{fallback_request_id};
+    }
     return std::unexpected(std::move(error));
   };
 
@@ -370,8 +346,6 @@ request_model(const detail::ProviderAdapter& provider, const Config& provider_co
          add_tokens(total.cache_write_input_tokens, delta.cache_write_input_tokens);
 }
 
-// Removes empty text blocks while keeping every Anthropic thinking block in its
-// original position among the surviving content blocks.
 void drop_empty_text_blocks(detail::ModelResponse& response) {
   std::size_t out = 0;
   auto thinking = response.thinking.begin();
@@ -400,7 +374,7 @@ void drop_empty_text_blocks(detail::ModelResponse& response) {
 // replaced with `{}` invalidate any thinking block that followed that call.
 void drop_thinking_after_replaced_call(
     detail::ModelResponse& response,
-    const std::span<const std::optional<Error>> argument_errors) {
+    const std::span<const std::optional<std::string>> argument_errors) {
   std::size_t call = 0;
   for (std::size_t index = 0; index < response.content.size(); ++index) {
     if (std::holds_alternative<ToolCallBlock>(response.content[index]) &&
@@ -413,8 +387,7 @@ void drop_thinking_after_replaced_call(
   }
 }
 
-// Validates a complete model response before any tool runs or history commits.
-[[nodiscard]] Result<std::vector<std::optional<Error>>>
+[[nodiscard]] Result<std::vector<std::optional<std::string>>>
 validate_response(detail::ModelResponse& response, const RunState& state) {
   if (auto refusal = observed_refusal(response)) {
     return std::unexpected(std::move(*refusal));
@@ -452,7 +425,7 @@ validate_response(detail::ModelResponse& response, const RunState& state) {
         make_error(ErrorCategory::resource_limit, std::move(message)));
   }
 
-  std::vector<std::optional<Error>> argument_errors{};
+  std::vector<std::optional<std::string>> argument_errors{};
   std::vector<std::string> response_ids{};
 
   for (auto& block : response.content) {
@@ -481,11 +454,9 @@ validate_response(detail::ModelResponse& response, const RunState& state) {
     }
     response_ids.push_back(call->id);
 
-    auto reject_args = [&call](Error error) -> std::optional<Error> {
+    auto reject_args = [&call](std::string diagnostic) -> std::optional<std::string> {
       call->arguments.text = "{}";
-      error.model_message = error.message;
-      error.tool_stage = schemacpp::ErrorStage::arguments;
-      return error;
+      return diagnostic;
     };
 
     const std::string_view raw_args =
@@ -494,12 +465,12 @@ validate_response(detail::ModelResponse& response, const RunState& state) {
                                             "the arguments must be one JSON object",
                                             {.reject_duplicate_keys = true});
     if (!parsed) {
-      argument_errors.push_back(reject_args(std::move(parsed.error())));
+      argument_errors.push_back(reject_args(std::move(parsed.error().message)));
       continue;
     }
     if (parsed->depth() > max_tool_argument_depth) {
-      argument_errors.push_back(reject_args(make_error(
-          ErrorCategory::tool, "the arguments nest arrays and objects too deeply")));
+      argument_errors.push_back(
+          reject_args("the arguments nest arrays and objects too deeply"));
       continue;
     }
     auto canonical = parsed->to_json();
@@ -521,7 +492,7 @@ validate_response(detail::ModelResponse& response, const RunState& state) {
         make_error(ErrorCategory::protocol,
                    "model finished with tool_use without calling any tools"));
   }
-  if (!argument_errors.empty() && state.tools.empty()) {
+  if (!argument_errors.empty() && state.request.tools.empty()) {
     return std::unexpected(
         make_error(ErrorCategory::protocol,
                    "model returned tool calls when no tools were available"));
@@ -529,11 +500,9 @@ validate_response(detail::ModelResponse& response, const RunState& state) {
   return argument_errors;
 }
 
-// Checks round/call/byte budgets before any side effects, invokes the round's tools
-// on the caller's thread in model order, and appends the exchange to state.request.
 [[nodiscard]] Status
 run_tool_round(detail::ModelResponse response,
-               const std::span<const std::optional<Error>> argument_errors,
+               const std::span<const std::optional<std::string>> argument_errors,
                RunState& state) {
   if (state.tool_rounds >= state.config.max_tool_rounds) {
     return std::unexpected(
@@ -576,7 +545,7 @@ run_tool_round(detail::ModelResponse response,
 
     Result<ToolResultBlock> result;
     if (const auto& arg_error = argument_errors[call_index]) {
-      result = detail::error_result(*call, arg_error->model_message,
+      result = detail::error_result(*call, *arg_error,
                                     state.config.limits.max_tool_result_bytes);
     } else {
       const ToolCallContext context{
@@ -585,7 +554,7 @@ run_tool_round(detail::ModelResponse response,
           .round = state.tool_rounds,
           .index = call_index,
       };
-      result = detail::dispatch_tool(state.tools, *call, context,
+      result = detail::dispatch_tool(state.request.tools, *call, context,
                                      state.config.limits.max_tool_result_bytes);
     }
     if (!result) {
@@ -639,10 +608,8 @@ run_tool_round(detail::ModelResponse response,
     history.push_back(std::move(message));
   }
 
-  std::string request_id = std::move(response.provider_request_id);
-  if (detail::contains_secret(request_id, state.secret_key)) {
-    request_id.clear();
-  }
+  auto request_id =
+      detail::sanitize_request_id(response.provider_request_id, state.secret_key);
   return Reply{
       .text = std::move(text),
       .finish_reason = response.finish_reason,
@@ -657,8 +624,6 @@ run_tool_round(detail::ModelResponse response,
 
 Agent::Agent(AgentConfig config, ToolRegistry tools) noexcept
     : config_(std::move(config)), tools_(std::move(tools)), active_(true) {}
-
-Agent::~Agent() = default;
 
 Agent::Agent(Agent&& other) noexcept
     : config_(std::move(other.config_)), tools_(std::move(other.tools_)),
@@ -682,17 +647,8 @@ Result<Agent> Agent::create(AgentConfig config, ToolRegistry tools) {
   if (auto http = detail::init_http_client(); !http) {
     return std::unexpected(std::move(http.error()));
   }
-  detail::ToolRegistryAccess::ensure_active(tools);
   return Agent{std::move(config), std::move(tools)};
 }
-
-ToolRegistry& Agent::tools() noexcept { return tools_; }
-
-const ToolRegistry& Agent::tools() const noexcept { return tools_; }
-
-void Agent::reset() noexcept { history_.clear(); }
-
-const std::vector<Message>& Agent::messages() const noexcept { return history_; }
 
 Result<Reply> Agent::run(const std::string_view user_message) {
   return run(user_message, {});
@@ -711,20 +667,19 @@ Result<Reply> Agent::run(const std::string_view user_message,
 
   RunState state{
       .config = config_,
-      .tools = detail::ToolRegistryAccess::entries(tools_),
       .secret_key = detail::clean_text(config_.api_key),
       .on_text = std::move(on_text),
       .request =
           {
               .system_prompt = config_.system_prompt,
+              .history = history_,
               .messages = {Message{
                   .role = Role::user,
                   .content = {TextBlock{.text = std::string{user_message}}},
               }},
+              .tools = detail::registered_tools(tools_),
               .model = config_.model,
               .sampling = config_.sampling,
-              .borrowed_history = history_,
-              .borrowed_tools = detail::ToolRegistryAccess::definitions(tools_),
           },
       .conversation_bytes = committed_payload_bytes(config_.system_prompt, history_),
   };
@@ -738,10 +693,9 @@ Result<Reply> Agent::run(const std::string_view user_message,
       config_.limits.max_conversation_bytes - state.conversation_bytes;
 
   const auto provider = detail::make_provider_adapter(config_.dialect);
-  const Config provider_config = to_provider_config(config_);
 
   while (true) {
-    auto response = request_model(*provider, provider_config, state);
+    auto response = request_model(*provider, state);
     if (!response) {
       return state.fail(std::move(response.error()));
     }

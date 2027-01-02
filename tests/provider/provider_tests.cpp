@@ -1,6 +1,5 @@
-#include "core/model.hpp"
-#include "core/provider.hpp"
 #include "fixture_support.hpp"
+#include "providers/provider.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
@@ -82,45 +81,46 @@ namespace {
 // of that round stays as an assistant message of its own, so the assistant
 // message of the next round follows it directly. The accepted answer is prose
 // followed by the answer JSON as a second text block.
-[[nodiscard]] ModelRequest adjacent_assistant_history_request() {
-  auto model_request = request();
-  model_request.history =
-      std::make_shared<const std::vector<Message>>(
-          std::vector<Message>{
-              Message{.role = Role::user, .content = {TextBlock{.text = "question"}}},
-              Message{.role = Role::assistant,
-                      .content = {TextBlock{.text = "Let me answer."}}},
-              Message{.role = Role::assistant,
-                      .content =
-                          {
-                              TextBlock{.text = "Looking it up."},
-                              ToolCallBlock{
-                                  .id = "tool_1",
-                                  .name = "lookup",
-                                  .arguments =
-                                      schemacpp::Json{.text = R"({"key":"value"})"},
-                              },
-                          }},
-              Message{.role = Role::user,
-                      .content =
-                          {
-                              ToolResultBlock{
-                                  .tool_call_id = "tool_1",
-                                  .result = schemacpp::Json{.text = R"({"answer":42})"},
-                              },
-                          }},
-              Message{.role = Role::assistant,
-                      .content =
-                          {
-                              TextBlock{.text = "Found it."},
-                              TextBlock{.text = R"({"answer":42})"},
-                          }},
-          });
-  model_request.messages = {
-      Message{.role = Role::user, .content = {TextBlock{.text = "Thanks."}}},
+struct AdjacentHistoryFixture {
+  std::vector<Message> history{
+      Message{.role = Role::user, .content = {TextBlock{.text = "question"}}},
+      Message{.role = Role::assistant,
+              .content = {TextBlock{.text = "Let me answer."}}},
+      Message{.role = Role::assistant,
+              .content =
+                  {
+                      TextBlock{.text = "Looking it up."},
+                      ToolCallBlock{
+                          .id = "tool_1",
+                          .name = "lookup",
+                          .arguments = schemacpp::Json{.text = R"({"key":"value"})"},
+                      },
+                  }},
+      Message{.role = Role::user,
+              .content =
+                  {
+                      ToolResultBlock{
+                          .tool_call_id = "tool_1",
+                          .result = schemacpp::Json{.text = R"({"answer":42})"},
+                      },
+                  }},
+      Message{.role = Role::assistant,
+              .content =
+                  {
+                      TextBlock{.text = "Found it."},
+                      TextBlock{.text = R"({"answer":42})"},
+                  }},
   };
-  return model_request;
-}
+
+  [[nodiscard]] ModelRequest make_request() const {
+    auto model_request = request();
+    model_request.history = history;
+    model_request.messages = {
+        Message{.role = Role::user, .content = {TextBlock{.text = "Thanks."}}},
+    };
+    return model_request;
+  }
+};
 
 // The string member `field` of the element at `index` of the array at `name`.
 [[nodiscard]] std::string element_string(const schemacpp::JsonView& owner,
@@ -143,8 +143,9 @@ TEST_CASE("Anthropic request merges adjacent assistant messages in order") {
   const auto adapter = make_provider_adapter(ProviderDialect::anthropic);
   REQUIRE(adapter);
 
+  const AdjacentHistoryFixture history_fixture{};
   const auto encoded =
-      adapter->make_request(anthropic_config(), adjacent_assistant_history_request());
+      adapter->make_request(anthropic_config(), history_fixture.make_request());
   REQUIRE(encoded);
   const auto body = json_view(encoded->body);
   CHECK(member_strings(body, "messages", "role") ==
@@ -163,8 +164,9 @@ TEST_CASE("OpenAI request keeps adjacent assistant messages and joins their text
   const auto adapter = make_provider_adapter(ProviderDialect::openai_compatible);
   REQUIRE(adapter);
 
+  const AdjacentHistoryFixture history_fixture{};
   const auto encoded =
-      adapter->make_request(openai_config(), adjacent_assistant_history_request());
+      adapter->make_request(openai_config(), history_fixture.make_request());
   REQUIRE(encoded);
   const auto body = json_view(encoded->body);
   CHECK(member_strings(body, "messages", "role") ==

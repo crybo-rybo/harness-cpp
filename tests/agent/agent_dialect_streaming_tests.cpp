@@ -820,3 +820,128 @@ TEST_CASE("Anthropic schema_enforcement_failed and context_window_exceeded fail 
   CHECK(scope.trace.events.empty());
   CHECK(agent->messages().empty());
 }
+
+TEST_CASE("request IDs and diagnostics never expose secrets or unbounded body IDs on "
+          "success or error") {
+  constexpr std::string_view key = "sk-test-secret-987654";
+  auto make_agent = [&](const ProviderDialect dialect, ScriptedServer& server) {
+    auto config = dialect_config(dialect, server);
+    config.api_key = std::string{key};
+    auto agent = Agent::create(std::move(config));
+    REQUIRE(agent.has_value());
+    return std::move(*agent);
+  };
+
+  SECTION("Anthropic SSE error with control byte splitting key in request_id and "
+          "provider_message redacts completely in error and describe()") {
+    auto server = start_server();
+    server.enqueue(whole("event: error\n"
+                         "data: {\"type\":\"error\",\"error\":{\"type\":\"api_error\","
+                         "\"message\":\"bad key sk-test-sec\\u0001ret-987654\"},"
+                         "\"request_id\":\"req-sk-test-sec\\u0001ret-987654\"}\n\n"));
+
+    auto agent = make_agent(ProviderDialect::anthropic, server);
+    const auto failed = agent.run("Hello");
+    REQUIRE(!failed.has_value());
+    CHECK(failed.error().provider_request_id.empty());
+    CHECK(failed.error().provider_message == "bad key [redacted]");
+    const auto described = harnesscpp::describe(failed.error());
+    CHECK_FALSE(described.contains(key));
+    CHECK(described.contains("bad key [redacted]"));
+  }
+
+  SECTION("Anthropic SSE error with 20000-byte body request_id drops ID and bounds "
+          "describe()") {
+    auto server = start_server();
+    server.enqueue(
+        whole("event: error\n"
+              "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\","
+              "\"message\":\"busy\"},\"request_id\":\"" +
+              std::string(20'000, 'a') + "\"}\n\n"));
+
+    auto agent = make_agent(ProviderDialect::anthropic, server);
+    const auto failed = agent.run("Hello");
+    REQUIRE(!failed.has_value());
+    CHECK(failed.error().provider_request_id.empty());
+    const auto described = harnesscpp::describe(failed.error());
+    CHECK(described.size() < 256);
+    CHECK(described.contains("busy"));
+  }
+
+  SECTION("Anthropic SSE error preserves safe body request_id") {
+    auto server = start_server();
+    server.enqueue(
+        whole("event: error\n"
+              "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\","
+              "\"message\":\"retry\"},\"request_id\":\"req_safe-42.1\"}\n\n"));
+
+    auto agent = make_agent(ProviderDialect::anthropic, server);
+    const auto failed = agent.run("Hello");
+    REQUIRE(!failed.has_value());
+    CHECK(failed.error().provider_request_id == "req_safe-42.1");
+    CHECK(harnesscpp::describe(failed.error()).contains("request req_safe-42.1"));
+  }
+
+  SECTION("success path drops control-bearing, oversized, and key-bearing body and "
+          "header request IDs while preserving safe IDs") {
+    auto server = start_server();
+    // 1) Anthropic body request_id with control byte splitting the API key.
+    server.enqueue(
+        whole(anthropic_text_stream("one", "msg_1", "req-sk-test-sec\x01ret-987654")));
+    // 2) Anthropic body request_id oversized (20,000 bytes).
+    server.enqueue(
+        whole(anthropic_text_stream("two", "msg_2", std::string(20'000, 'z'))));
+    // 3) Anthropic body request_id containing key directly.
+    server.enqueue(whole(anthropic_text_stream(
+        "three", "msg_3", std::string{"req-"} + std::string{key})));
+    // 4) Safe Anthropic body request_id preserved.
+    server.enqueue(whole(anthropic_text_stream("four", "msg_4", "req_safe-body.9")));
+
+    auto anthropic = make_agent(ProviderDialect::anthropic, server);
+    const auto r1 = anthropic.run("1");
+    REQUIRE(r1.has_value());
+    CHECK(r1->provider_request_id.empty());
+
+    const auto r2 = anthropic.run("2");
+    REQUIRE(r2.has_value());
+    CHECK(r2->provider_request_id.empty());
+
+    const auto r3 = anthropic.run("3");
+    REQUIRE(r3.has_value());
+    CHECK(r3->provider_request_id.empty());
+
+    const auto r4 = anthropic.run("4");
+    REQUIRE(r4.has_value());
+    CHECK(r4->provider_request_id == "req_safe-body.9");
+
+    // 5) OpenAI HTTP header request-id containing key dropped; safe ID preserved.
+    server.enqueue(
+        whole(openai_text_stream("five"), std::string{"hdr-"} + std::string{key}));
+    server.enqueue(whole(openai_text_stream("six"), "req_openai_safe-7"));
+
+    auto openai = make_agent(ProviderDialect::openai_compatible, server);
+    const auto r5 = openai.run("5");
+    REQUIRE(r5.has_value());
+    CHECK(r5->provider_request_id.empty());
+
+    const auto r6 = openai.run("6");
+    REQUIRE(r6.has_value());
+    CHECK(r6->provider_request_id == "req_openai_safe-7");
+  }
+
+  SECTION("callback exception containing control-split secret is redacted before "
+          "describe()") {
+    auto server = start_server();
+    server.enqueue(whole(openai_text_stream("hello"), "req_cb_1"));
+
+    auto agent = make_agent(ProviderDialect::openai_compatible, server);
+    const auto failed = agent.run("Hello", [](std::string_view) {
+      throw std::runtime_error("boom sk-test-sec\x01ret-987654");
+    });
+    REQUIRE(!failed.has_value());
+    CHECK(failed.error().provider_request_id == "req_cb_1");
+    CHECK_FALSE(failed.error().message.contains(key));
+    CHECK(failed.error().message.contains("[redacted]"));
+    CHECK_FALSE(harnesscpp::describe(failed.error()).contains(key));
+  }
+}

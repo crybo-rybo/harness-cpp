@@ -1,11 +1,11 @@
-#include "kernel/kernel.hpp"
-
 #include "http.hpp"
 
-#include "kernel/error.hpp"
+#include "error.hpp"
+#include "kernel.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -22,7 +23,6 @@ namespace harnesscpp::detail {
 namespace {
 
 constexpr auto minimum_curl_version = CURL_VERSION_BITS(7, 84, 0);
-constexpr std::size_t maximum_request_id_bytes = 256;
 
 struct EasyDeleter {
   void operator()(CURL* easy) const noexcept { curl_easy_cleanup(easy); }
@@ -37,7 +37,7 @@ struct HeaderListDeleter {
 using HeaderList = std::unique_ptr<curl_slist, HeaderListDeleter>;
 
 struct BlockingTransfer {
-  const TransportRequest& request;
+  const HttpRequest& request;
   const BodyChunkSink& body_sink;
   CURL* easy{};
   std::size_t received_bytes{};
@@ -46,6 +46,27 @@ struct BlockingTransfer {
   std::optional<Error> callback_error{};
   std::string error_body{};
 };
+
+[[nodiscard]] bool valid_header_name(const std::string_view name) noexcept {
+  if (name.empty()) {
+    return false;
+  }
+  return std::ranges::all_of(name, [](const char character) {
+    const auto value = static_cast<unsigned char>(character);
+    constexpr std::string_view punctuation{"!#$%&'*+-.^_`|~"};
+    return std::isalnum(value) != 0 ||
+           punctuation.find(character) != std::string_view::npos;
+  });
+}
+
+// RFC 9110 field-value: printable ASCII, horizontal tab, and obs-text (0x80-0xFF).
+// Rejecting NUL and other controls prevents curl_slist_append C-string truncation.
+[[nodiscard]] bool valid_header_value(const std::string_view value) noexcept {
+  return std::ranges::none_of(value, [](const char character) {
+    const auto byte = static_cast<unsigned char>(character);
+    return (byte < 0x20U && byte != '\t') || byte == 0x7FU;
+  });
+}
 
 [[nodiscard]] std::string_view trim(std::string_view value) noexcept {
   while (!value.empty() &&
@@ -59,9 +80,51 @@ struct BlockingTransfer {
   return value;
 }
 
+[[nodiscard]] std::string_view
+error_token(const schemacpp::JsonView& document) noexcept {
+  const auto error = document.find("error");
+  if (!error) {
+    return {};
+  }
+  for (const auto* name : {"type", "code"}) {
+    const auto field = error->find(name);
+    if (const auto token = field ? field->string() : std::nullopt) {
+      return *token;
+    }
+  }
+  return {};
+}
+
+[[nodiscard]] std::string
+detail_from_document(const schemacpp::JsonView& document,
+                     const std::string_view provider_namespace) {
+  if (provider_namespace.empty()) {
+    return {};
+  }
+  const auto token = error_token(document);
+  if (token.empty()) {
+    return {};
+  }
+  return http_policy::sanitize_provider_detail(std::string{provider_namespace} + ":" +
+                                               std::string{token});
+}
+
+[[nodiscard]] std::string body_message(const std::string_view body,
+                                       const schemacpp::JsonView* document) {
+  if (document != nullptr) {
+    return http_policy::provider_message(*document);
+  }
+  const auto trimmed = trim(body);
+  if (trimmed.empty() || trimmed.starts_with('<') || trimmed.starts_with('{') ||
+      trimmed.starts_with('[')) {
+    return {};
+  }
+  return std::string{body};
+}
+
 [[nodiscard]] Status account_bytes(BlockingTransfer& transfer,
                                    const std::size_t bytes) {
-  const auto limit = transfer.request.limits.max_response_bytes;
+  const auto limit = transfer.request.max_response_bytes;
   if (transfer.received_bytes > limit || bytes > limit - transfer.received_bytes) {
     return std::unexpected(
         make_error(ErrorCategory::resource_limit, "response exceeds configured limit"));
@@ -122,24 +185,20 @@ template <typename Accept>
         make_error(ErrorCategory::protocol, "malformed response header"));
   }
   const auto value = trim(field.substr(colon + 1));
-  if (transport_policy::header_name_equal(name, "content-length")) {
-    const auto length = transport_policy::parse_size(value);
+  if (http_policy::header_name_equal(name, "content-length")) {
+    const auto length = http_policy::parse_size(value);
     if (!length) {
       return std::unexpected(
           make_error(ErrorCategory::protocol, "invalid response length"));
     }
-    if (*length > transfer.request.limits.max_response_bytes) {
+    if (*length > transfer.request.max_response_bytes) {
       return std::unexpected(make_error(ErrorCategory::resource_limit,
                                         "response exceeds configured limit"));
     }
-  } else if (transport_policy::header_name_equal(name, "request-id") ||
-             transport_policy::header_name_equal(name, "x-request-id") ||
-             transport_policy::header_name_equal(name, "anthropic-request-id")) {
-    if (value.size() > maximum_request_id_bytes) {
-      return std::unexpected(make_error(ErrorCategory::protocol,
-                                        "provider request identifier is too large"));
-    }
-    transfer.provider_request_id = value;
+  } else if (http_policy::header_name_equal(name, "request-id") ||
+             http_policy::header_name_equal(name, "x-request-id") ||
+             http_policy::header_name_equal(name, "anthropic-request-id")) {
+    transfer.provider_request_id = sanitize_request_id(value);
   }
   return {};
 }
@@ -158,7 +217,7 @@ template <typename Accept>
     return status;
   }
   if (transfer.status_code < 200 || transfer.status_code >= 300) {
-    transport_policy::append_error_body(transfer.error_body, chunk);
+    http_policy::append_error_body(transfer.error_body, chunk);
     return {};
   }
   auto status = transfer.body_sink(chunk);
@@ -168,7 +227,7 @@ template <typename Accept>
       error.message = "response consumer rejected response data";
     }
     error.provider_detail =
-        transport_policy::sanitize_provider_detail(error.provider_detail);
+        http_policy::sanitize_provider_detail(error.provider_detail);
     return std::unexpected(std::move(error));
   }
   return {};
@@ -187,7 +246,7 @@ std::size_t body_callback(char* data, const std::size_t size, const std::size_t 
 }
 
 [[nodiscard]] Result<HeaderList> build_headers(const std::vector<HttpHeader>& headers) {
-  if (auto status = transport_policy::validate_headers(headers); !status) {
+  if (auto status = http_policy::validate_headers(headers); !status) {
     return std::unexpected(std::move(status.error()));
   }
   HeaderList list;
@@ -222,11 +281,148 @@ idle_timeout_seconds(const std::chrono::milliseconds value) noexcept {
                       seconds, static_cast<Rep>(std::numeric_limits<long>::max()))));
 }
 
-[[nodiscard]] Error classify_curl_error(const CURLcode code,
-                                        const std::optional<Error>& callback_error) {
+} // namespace
+
+namespace http_policy {
+
+bool header_name_equal(const std::string_view left,
+                       const std::string_view right) noexcept {
+  if (left.size() != right.size()) {
+    return false;
+  }
+  return std::ranges::equal(left, right, [](const char lhs, const char rhs) {
+    return std::tolower(static_cast<unsigned char>(lhs)) ==
+           std::tolower(static_cast<unsigned char>(rhs));
+  });
+}
+
+std::optional<std::size_t> parse_size(const std::string_view value) noexcept {
+  std::size_t parsed{};
+  const auto result =
+      std::from_chars(value.data(), value.data() + value.size(), parsed);
+  if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) {
+    return std::nullopt;
+  }
+  return parsed;
+}
+
+Status validate_timeouts(const TransportTimeouts& timeouts) {
+  constexpr auto zero = std::chrono::milliseconds::zero();
+  if (timeouts.connect <= zero || timeouts.idle <= zero ||
+      (timeouts.transfer && *timeouts.transfer <= zero)) {
+    return std::unexpected(make_error(
+        ErrorCategory::invalid_config,
+        "transport timeouts must be greater than 0 (transfer may be unset)"));
+  }
+  return {};
+}
+
+Status validate_request(const HttpRequest& request, const BodyChunkSink& body_sink) {
+  if (request.url.empty()) {
+    return std::unexpected(
+        make_error(ErrorCategory::invalid_config, "transport URL is empty"));
+  }
+  if (!body_sink) {
+    return std::unexpected(
+        make_error(ErrorCategory::invalid_state, "response sink is missing"));
+  }
+  return validate_timeouts(request.timeouts);
+}
+
+Status validate_headers(const std::vector<HttpHeader>& headers) {
+  for (const auto& header : headers) {
+    if (!valid_header_name(header.name) || !valid_header_value(header.value)) {
+      return std::unexpected(
+          make_error(ErrorCategory::protocol, "invalid request header"));
+    }
+  }
+  return {};
+}
+
+void append_error_body(std::string& body, const std::string_view chunk) {
+  if (body.size() < maximum_error_body_bytes) {
+    body.append(chunk.substr(0, maximum_error_body_bytes - body.size()));
+  }
+}
+
+Error http_error(const std::int32_t status, const std::string& request_id) {
+  Error error;
+  if (status == 401 || status == 403) {
+    error = make_error(ErrorCategory::authentication, "provider authentication failed");
+  } else if (status == 429) {
+    error = make_error(ErrorCategory::rate_limit, "provider rate limit exceeded", true);
+  } else if (status >= 500 && status <= 599) {
+    error = make_error(ErrorCategory::network, "provider server error", true);
+  } else {
+    error = make_error(ErrorCategory::protocol, "provider rejected the request");
+  }
+  error.provider_request_id = sanitize_request_id(request_id);
+  error.http_status = static_cast<std::uint16_t>(status);
+  return error;
+}
+
+// `body` and `provider_namespace` are the adjacent views http.hpp declares.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+Error http_error(const std::int32_t status, const std::string& request_id,
+                 const std::string_view body,
+                 const std::string_view provider_namespace) {
+  // NOLINTEND(bugprone-easily-swappable-parameters)
+  auto error = http_error(status, request_id);
+  if (body.empty()) {
+    return error;
+  }
+  const auto document = schemacpp::JsonView::parse(body);
+  if (document) {
+    error.provider_detail = detail_from_document(*document, provider_namespace);
+  }
+  error.provider_message = body_message(body, document ? &*document : nullptr);
+  return error;
+}
+
+std::string http_error_detail(const std::string_view body,
+                              const std::string_view provider_namespace) {
+  if (provider_namespace.empty() || body.empty()) {
+    return {};
+  }
+  const auto document = schemacpp::JsonView::parse(body);
+  return document ? detail_from_document(*document, provider_namespace) : std::string{};
+}
+
+std::string provider_message(const schemacpp::JsonView& payload) {
+  const auto error = payload.find("error");
+  for (const auto& candidate : {error ? error->find("message") : std::nullopt, error,
+                                payload.find("message"), payload.find("detail")}) {
+    if (const auto text = candidate ? candidate->string() : std::nullopt;
+        text && !text->empty()) {
+      return std::string{*text};
+    }
+  }
+  return {};
+}
+
+bool valid_provider_token(const std::string_view token) noexcept {
+  return !token.empty() && std::ranges::all_of(token, [](const char value) {
+    return std::isalnum(static_cast<unsigned char>(value)) != 0 || value == '_';
+  });
+}
+
+std::string sanitize_provider_detail(const std::string_view detail) {
+  constexpr std::size_t maximum_size = 128;
+  const auto separator = detail.find(':');
+  if (detail.size() > maximum_size || separator == std::string_view::npos ||
+      !valid_provider_token(detail.substr(0, separator)) ||
+      !valid_provider_token(detail.substr(separator + 1))) {
+    return {};
+  }
+  return std::string{detail};
+}
+
+Error classify_curl_error(const int curl_code,
+                          const std::optional<Error>& callback_error) {
   if (callback_error) {
     return *callback_error;
   }
+  const auto code = static_cast<CURLcode>(curl_code);
   if (code == CURLE_FILESIZE_EXCEEDED) {
     return make_error(ErrorCategory::resource_limit,
                       "response exceeds configured limit");
@@ -245,7 +441,7 @@ idle_timeout_seconds(const std::chrono::milliseconds value) noexcept {
   return make_error(ErrorCategory::network, "network transfer failed", true);
 }
 
-} // namespace
+} // namespace http_policy
 
 Status init_http_client() {
   static char cleanup_tag{};
@@ -286,12 +482,12 @@ Status init_http_client() {
   return state.status;
 }
 
-Result<TransportResult> http_post(const TransportRequest& request,
-                                  const BodyChunkSink& body_sink) {
+Result<HttpResult> http_post(const HttpRequest& request,
+                             const BodyChunkSink& body_sink) {
   if (auto init = init_http_client(); !init) {
     return std::unexpected(std::move(init.error()));
   }
-  if (auto valid = transport_policy::validate_request(request, body_sink); !valid) {
+  if (auto valid = http_policy::validate_request(request, body_sink); !valid) {
     return std::unexpected(std::move(valid.error()));
   }
   auto headers = build_headers(request.headers);
@@ -323,7 +519,7 @@ Result<TransportResult> http_post(const TransportRequest& request,
   set_opt(CURLOPT_HTTPHEADER, headers->get());
   set_opt(CURLOPT_NOSIGNAL, 1L);
   set_opt(CURLOPT_MAXFILESIZE_LARGE,
-          static_cast<curl_off_t>(request.limits.max_response_bytes));
+          static_cast<curl_off_t>(request.max_response_bytes));
   set_opt(CURLOPT_WRITEFUNCTION, body_callback);
   set_opt(CURLOPT_WRITEDATA, &transfer);
   set_opt(CURLOPT_HEADERFUNCTION, header_callback);
@@ -352,7 +548,8 @@ Result<TransportResult> http_post(const TransportRequest& request,
     transfer.status_code = read_response_code(easy.get()).value_or(0);
   }
   if (result != CURLE_OK) {
-    auto error = classify_curl_error(result, transfer.callback_error);
+    auto error = http_policy::classify_curl_error(static_cast<int>(result),
+                                                  transfer.callback_error);
     if (error.provider_request_id.empty()) {
       error.provider_request_id = transfer.provider_request_id;
     }
@@ -367,10 +564,10 @@ Result<TransportResult> http_post(const TransportRequest& request,
   }
   if (transfer.status_code < 200 || transfer.status_code >= 300) {
     return std::unexpected(
-        transport_policy::http_error(transfer.status_code, transfer.provider_request_id,
-                                     transfer.error_body, request.provider_namespace));
+        http_policy::http_error(transfer.status_code, transfer.provider_request_id,
+                                transfer.error_body, request.provider_namespace));
   }
-  return TransportResult{
+  return HttpResult{
       .status_code = transfer.status_code,
       .provider_request_id = std::move(transfer.provider_request_id),
   };

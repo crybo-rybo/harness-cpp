@@ -10,14 +10,12 @@
 #include <vector>
 
 /// @file
-/// A scripted HTTP server on loopback for tests of a harness-cpp host.
+/// A scripted HTTP server on loopback for offline tests of a harness-cpp Agent.
 ///
-/// The server answers each request from a script, in order. A test
-/// sets `Config::base_url` to `url()` and calls the ordinary
-/// `Harness::create`. Thus a scripted turn runs the shipping runtime and
-/// transport: libcurl, HTTP/1.1, SSE framing, the provider request encoder and
-/// stream decoder, retry scheduling, tool dispatch, transactional history, and
-/// the pump that delivers callbacks on the host thread.
+/// The server answers each request from a script, in order. Point
+/// `AgentConfig::base_url` at `url()` and call `Agent::create()` to exercise the
+/// real libcurl blocking HTTP transfer, SSE framing, provider encoding/decoding,
+/// reflected tool dispatch, streaming callbacks, and transactional history.
 namespace harnesscpp::testing {
 
 /// One HTTP request as the server received it.
@@ -112,13 +110,13 @@ public:
   ScriptedServer& operator=(const ScriptedServer&) = delete;
 
   /// Returns the base URL of the server, for example `http://127.0.0.1:49152`.
-  /// It is a valid `Config::base_url` for each dialect.
+  /// It is a valid `AgentConfig::base_url` for each dialect.
   /// @return The base URL.
   [[nodiscard]] std::string url() const;
 
   /// Appends one response to the end of the script.
   ///
-  /// A test can call this while a Harness runs, for example to script the next
+  /// A test can call this while an Agent runs, for example to script the next
   /// round only after it observed the previous round.
   /// @param response Answer for the next request that it fits and that no earlier
   /// response takes.

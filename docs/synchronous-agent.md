@@ -1,23 +1,21 @@
 # Synchronous Agent
 
-This documents the synchronous caller-thread `harnesscpp::Agent` (plan steps 1–3
+This documents the synchronous caller-thread `harnesscpp::Agent` (plan steps 1–4
 of [synchronous-agent-plan.md](synchronous-agent-plan.md)).
 
 ## Overview
 
-- Public header: `<harnesscpp/agent.hpp>`, also re-exported from the umbrella
-  header `<harnesscpp/harnesscpp.hpp>`.
-- Examples: [examples/agent_quickstart.cpp](../examples/agent_quickstart.cpp)
-  (minimal tool call) and
-  [examples/agent_streaming.cpp](../examples/agent_streaming.cpp) (inline text
+- Public header: `<harnesscpp/harnesscpp.hpp>` (umbrella over `agent.hpp`,
+  `config.hpp`, `error.hpp`, `message.hpp`, `tool.hpp`, `version.hpp`, and
+  `<schemacpp/schemacpp.hpp>`).
+- Examples: [examples/quickstart.cpp](../examples/quickstart.cpp) (minimal tool
+  call) and [examples/streaming.cpp](../examples/streaming.cpp) (inline text
   streaming, follow-up turns, and `reset()`).
-- Implementation: [src/agent.cpp](../src/agent.cpp) with direct blocking libcurl
-  HTTP in [src/http.cpp](../src/http.cpp).
-- Current CMake target: `harness-cpp::agent` (exported by
-  `find_package(harness-cpp CONFIG REQUIRED)`; links no worker, turn machine,
-  pump, queue, retry scheduler, `curl_multi`, or custom DNS threads). Later
-  milestones remove the legacy runtime and promote this to the sole
-  `harness-cpp::harness-cpp` target.
+- Implementation: [src/agent.cpp](../src/agent.cpp), [src/tool.cpp](../src/tool.cpp),
+  [src/http.cpp](../src/http.cpp), [src/sse.cpp](../src/sse.cpp), and
+  [src/providers/](../src/providers/).
+- CMake target: `harness-cpp::harness-cpp` (optional scripted-server testing
+  component: `harness-cpp::testing`).
 - Supported dialects: `ProviderDialect::openai_compatible` and
   `ProviderDialect::anthropic`.
 
@@ -26,16 +24,9 @@ of [synchronous-agent-plan.md](synchronous-agent-plan.md)).
 Requires GCC 16.2+ (C++26 reflection), CMake 3.30+, Ninja, and libcurl 7.84+.
 
 ```bash
-cmake -S . -B build/sync -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++
-cmake --build build/sync --target harnesscpp_agent_quickstart_example harnesscpp_agent_streaming_example harnesscpp_agent_tests harnesscpp_agent_tls_probe
-ctest --test-dir build/sync -R '^agent\.' --output-on-failure
-```
-
-To build and run the full test suite (including preserved legacy tests):
-
-```bash
-cmake --build build/sync -j 8
-ctest --test-dir build/sync --output-on-failure
+cmake -S . -B build/lean -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++
+cmake --build build/lean -j 8
+ctest --test-dir build/lean --output-on-failure
 ```
 
 ## Inline streaming, follow-up, and reset

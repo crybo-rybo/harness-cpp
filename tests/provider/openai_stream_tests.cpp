@@ -1,6 +1,6 @@
-#include "core/model.hpp"
 #include "fixture_support.hpp"
-#include "kernel/transport/transport.hpp"
+#include "http.hpp"
+#include "providers/provider.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -77,7 +77,6 @@ TEST_CASE("OpenAI stream completes only after post-finish usage and DONE") {
   CHECK(response.usage.input_tokens == 12);
   CHECK(response.usage.output_tokens == 3);
   CHECK(response.provider_request_id == "req-header");
-  CHECK(state.semantic_output_consumed);
   CHECK(state.completed);
 }
 
@@ -154,7 +153,6 @@ TEST_CASE("OpenAI stream preserves interleaved tool fragments in index order") {
   CHECK(second.name == "days");
   CHECK(second.arguments.text == R"({"days":3})");
   CHECK(response.finish_reason == FinishReason::tool_use);
-  CHECK(state.semantic_output_consumed);
 }
 
 TEST_CASE("OpenAI stream accepts repeated tool metadata") {
@@ -492,8 +490,8 @@ TEST_CASE("OpenAI stream error descriptors map recognized, fallback, and unsafe 
   }
 }
 
-TEST_CASE("OpenAI streaming refusals consume semantic output and stay bounded") {
-  using harnesscpp::detail::transport_policy::maximum_error_body_bytes;
+TEST_CASE("OpenAI streaming refusals stay bounded") {
+  using harnesscpp::detail::http_policy::maximum_error_body_bytes;
   const auto adapter = openai_adapter();
 
   ProviderDecodeState state{};
@@ -502,7 +500,6 @@ TEST_CASE("OpenAI streaming refusals consume semantic output and stay bounded") 
     apply(*adapter, state,
           chunk(R"({"index":0,"delta":{"refusal":")" + piece +
                 R"("},"finish_reason":null})"));
-    CHECK(state.semantic_output_consumed);
   }
   REQUIRE(state.response.refusal);
   CHECK(state.response.refusal->message.size() == maximum_error_body_bytes);
@@ -510,7 +507,6 @@ TEST_CASE("OpenAI streaming refusals consume semantic output and stay bounded") 
   ProviderDecodeState filtered{};
   apply(*adapter, filtered,
         chunk(R"({"index":0,"delta":{},"finish_reason":"content_filter"})"));
-  CHECK(filtered.semantic_output_consumed);
   REQUIRE(filtered.response.refusal);
   CHECK(filtered.response.refusal->detail == "openai:content_filter");
 }

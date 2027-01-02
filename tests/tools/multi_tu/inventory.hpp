@@ -1,6 +1,6 @@
 #pragma once
 
-#include <harnesscpp/tool_registry.hpp>
+#include <harnesscpp/tool.hpp>
 
 // Two translation units register tools under one name while seeing different
 // declarations: each declares a different part of namespace inventory_tools, and

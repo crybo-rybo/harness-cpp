@@ -1,7 +1,7 @@
 #pragma once
 
-#include "core/provider.hpp"
-#include "provider/shared.hpp"
+#include "providers/provider.hpp"
+#include "providers/shared.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
@@ -39,8 +39,8 @@ namespace harnesscpp::test_fixtures {
   return fixture(HARNESSCPP_OPENAI_FIXTURE_DIR, name);
 }
 
-[[nodiscard]] inline Config anthropic_config() {
-  return Config{
+[[nodiscard]] inline AgentConfig anthropic_config() {
+  return AgentConfig{
       .base_url = "https://api.anthropic.test/",
       .api_key = "sanitized-test-key",
       .model = "claude-test",
@@ -48,9 +48,9 @@ namespace harnesscpp::test_fixtures {
   };
 }
 
-[[nodiscard]] inline Config
+[[nodiscard]] inline AgentConfig
 openai_config(std::string base_url = "https://api.openai.test/v1") {
-  return Config{
+  return AgentConfig{
       .base_url = std::move(base_url),
       .api_key = "sanitized-key",
       .model = "chat-model",
@@ -94,7 +94,7 @@ member_strings(const schemacpp::JsonView& owner, const std::string_view name,
   return detail::make_provider_adapter(ProviderDialect::openai_compatible);
 }
 
-[[nodiscard]] inline std::string header(const detail::TransportRequest& request,
+[[nodiscard]] inline std::string header(const detail::HttpRequest& request,
                                         const std::string_view name) {
   for (const auto& value : request.headers) {
     if (value.name == name) {

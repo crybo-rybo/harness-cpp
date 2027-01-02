@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 
-# clang-tidy over the C++23 kernel (the rest of src/ uses C++26 reflection,
-# which clang-tidy cannot parse),
-# plus the repository rules clang-tidy does not cover.
+# clang-tidy over the reflection-free C++23 sources (the rest of src/ uses C++26
+# reflection, which clang-tidy cannot parse), plus repository include/TODO checks.
 
 set -euo pipefail
 
@@ -15,7 +14,8 @@ status=0
 lint_build_dir="${HARNESSCPP_LINT_BUILD_DIR:-build/lint}"
 cmake -S . -B "${lint_build_dir}" -G Ninja \
   -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" \
-  -DHARNESSCPP_BUILD_TESTS=OFF -DHARNESSCPP_BUILD_EXAMPLES=OFF
+  -DHARNESSCPP_BUILD_TESTS=OFF -DHARNESSCPP_BUILD_EXAMPLES=OFF \
+  -DHARNESSCPP_BUILD_TESTING_SUPPORT=OFF
 json_includes=()
 while IFS= read -r include_dir; do
   if [[ -n "${include_dir}" ]]; then
@@ -23,23 +23,47 @@ while IFS= read -r include_dir; do
   fi
 done < "${lint_build_dir}/schemacpp-json-includes.txt"
 
-kernel_sources=()
-while IFS= read -r source; do kernel_sources+=("${source}"); done \
-  < <(git ls-files 'src/kernel/*.cpp')
-"${clang_tidy}" --quiet "${kernel_sources[@]}" -- -std=c++23 -Iinclude -Isrc \
+# Discover every reflection-free C++23 source (tracked or untracked) by its
+# kernel.hpp guard include.
+c23_sources=()
+while IFS= read -r file; do
+  if [[ -f "${file}" && "${file}" == *.cpp ]] &&
+     grep -qE '^#[[:space:]]*include[[:space:]]*"kernel\.hpp"' "${file}"; then
+    c23_sources+=("${file}")
+  fi
+done < <(git ls-files --cached --others --exclude-standard -- 'src/*.cpp')
+
+if [[ ${#c23_sources[@]} -eq 0 ]]; then
+  echo "error: no C++23 reflection-free sources found to lint" >&2
+  exit 1
+fi
+
+"${clang_tidy}" --quiet "${c23_sources[@]}" -- -std=c++23 -Iinclude -Isrc \
   "${json_includes[@]}" || status=1
 
-# The kernel may include only these public headers, schemacpp's C++23 JSON
-# core headers, and no src/ header outside src/kernel/.
-if git grep -nE '#[[:space:]]*include[[:space:]]*[<"](harnesscpp|schemacpp|core|machine|provider|runtime)/' \
-  -- 'src/kernel/' |
-  grep -vE '<harnesscpp/(config|error|turn_id)\.hpp>' |
+# Reflection-free C++23 sources and their headers may include only the standard
+# library, libcurl, other C++23 src/ headers, <harnesscpp/(config|error).hpp>,
+# and <schemacpp/(error|json).hpp>.
+c23_headers=()
+for file in "${c23_sources[@]}"; do
+  header="${file%.cpp}.hpp"
+  if [[ -f "${header}" ]]; then
+    c23_headers+=("${header}")
+  fi
+done
+if [[ -f src/kernel.hpp ]]; then
+  c23_headers+=(src/kernel.hpp)
+fi
+
+if grep -nE '#[[:space:]]*include[[:space:]]*[<"](harnesscpp|schemacpp|providers)/|#[[:space:]]*include[[:space:]]*"tool_internal\.hpp"' \
+  "${c23_sources[@]}" "${c23_headers[@]}" |
+  grep -vE '<harnesscpp/(config|error)\.hpp>' |
   grep -vE '<schemacpp/(error|json)\.hpp>'; then
-  echo "error: the kernel includes a header outside its boundary" >&2
+  echo "error: a reflection-free C++23 file includes a header outside its boundary" >&2
   status=1
 fi
 
-if git grep -nE '//[[:space:]]*TODO([^[:alnum:]_]|$)' -- include src testing examples tests |
+if git grep --untracked -nE '//[[:space:]]*TODO([^[:alnum:]_]|$)' -- include src testing examples tests |
   grep -vE 'https?://|#[0-9]+'; then
   echo "error: TODO comments must link an issue" >&2
   status=1

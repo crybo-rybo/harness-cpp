@@ -45,4 +45,4 @@ run(
   -DHARNESSCPP_FETCH_SCHEMACPP=OFF -DHARNESSCPP_BUILD_TESTS=OFF -DHARNESSCPP_BUILD_EXAMPLES=OFF
   "-DHARNESSCPP_BUILD_TESTING_SUPPORT=${TESTING_SUPPORT}"
 )
-run("${CMAKE_COMMAND}" --build "${work_dir}/installed-dependency" --target harnesscpp_kernel)
+run("${CMAKE_COMMAND}" --build "${work_dir}/installed-dependency" --target harnesscpp_c23)
