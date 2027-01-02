@@ -1,5 +1,7 @@
 # A synchronous C++26 agent
 
+> Historical planning record. The synchronous redesign described below is complete. See [README.md](../README.md) and [docs/reference.md](reference.md) for current usage.
+
 **Agreed direction.** Make a breaking change from
 [v0.15.0](https://github.com/crybo-rybo/harness-cpp/releases/tag/v0.15.0)
 (`08c4c4e87d28138417386fbce099fd2f49955e37`). Ship one synchronous agent

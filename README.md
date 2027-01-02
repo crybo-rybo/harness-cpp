@@ -2,253 +2,123 @@
 
 <p align="center">
   <a href="https://github.com/crybo-rybo/harness-cpp/actions/workflows/ci.yml"><img src="https://github.com/crybo-rybo/harness-cpp/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/crybo-rybo/harness-cpp/releases/latest"><img src="https://img.shields.io/github/v/release/crybo-rybo/harness-cpp?color=249cd6" alt="Latest release"></a>
-  <a href="#installation"><img src="https://img.shields.io/badge/C%2B%2B-26-176da0" alt="C++26"></a>
+  <a href="#build-and-install"><img src="https://img.shields.io/badge/C%2B%2B-26-176da0" alt="C++26"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-14877e" alt="MIT license"></a>
 </p>
 
-**harness-cpp is a C++26 library for building LLM agents.**
+**harness-cpp is a synchronous C++26 library for LLM agents with reflected tool calling and inline text streaming.**
 
-- **Tool calling.** Register your C++ functions as tools. When the model asks
-  to use one, harness-cpp calls it for you. You don't have to write a tool loop.
-- **Structured outputs.** Get the model's answer as a validated C++ struct
-  without parsing JSON yourself.
-- **Streaming.** Show each part of a reply as it arrives.
-- **Conversation history.** Resume a saved conversation when your app restarts.
-- **Offline testing.** Test tool calls with scripted replies. You don't need an API key.
+Annotate an ordinary C++ function with [schema-cpp](https://github.com/crybo-rybo/schema-cpp), register it on an `Agent`, and call `run()`. The library derives the tool schema with C++26 static reflection, sends streaming HTTP requests to an Anthropic or OpenAI-compatible server, runs requested tools on the calling thread, and returns the final reply.
 
-Connect to Anthropic or an OpenAI-compatible Chat Completions server.
-Local options include Ollama, vLLM and llama.cpp.
+[Quickstart](#quickstart) · [Offline test](#try-the-offline-tool-test) · [Streaming](#streaming-follow-up-and-reset) · [Build and install](#build-and-install) · [Reference](docs/reference.md) · [Migrating from v0.15.0](#migrating-from-v0150)
 
-[Quickstart](#quickstart-with-ollama) · [Install](#installation) ·
-[Guide](docs/guide.md) · [Cookbook](docs/cookbook.md) ·
-[Providers](docs/providers.md)
+## Quickstart
 
-## Let an LLM use your C++ functions
-
-A customer asks, “Where is order 1042?” Your app already knows how to
-look up an order. Add a description to make that function available as a tool.
+This complete program is compiled as [examples/quickstart.cpp](examples/quickstart.cpp).
 
 ```cpp
-[[= schemacpp::tool{"Track an order"}]]
-std::string order_status(int order_id) {
-    if (order_id == 1042) {
-        return "Out for delivery. Expected by 6 PM.";
-    }
-    return "Order not found.";
+#include <harnesscpp/harnesscpp.hpp>
+#include <iostream>
+#include <string>
+
+[[= schemacpp::tool{"Track an order"}]] std::string order_status(int order_id) {
+  return order_id == 1042 ? "Out for delivery" : "Order not found";
 }
-```
 
-Register the function once on a [configured harness](examples/quickstart.cpp).
-
-```cpp
-auto& tools = harness->tools();
-const auto added = tools.add<^^order_status>();
-if (!added) {
+int main() {
+  auto agent = harnesscpp::Agent::create({
+      .base_url = "http://127.0.0.1:11434/v1",
+      .model = "qwen2.5:7b",
+      .dialect = harnesscpp::ProviderDialect::openai_compatible,
+  });
+  if (!agent) {
+    std::cerr << harnesscpp::describe(agent.error()) << '\n';
+    return 1;
+  }
+  if (auto added = agent->tools().add<^^order_status>(); !added) {
     std::cerr << harnesscpp::describe(added.error()) << '\n';
     return 1;
+  }
+
+  auto reply = agent->run("Where is order 1042?");
+  if (!reply) {
+    std::cerr << harnesscpp::describe(reply.error()) << '\n';
+    return 1;
+  }
+  std::cout << reply->text << '\n';
 }
 ```
 
-Start a conversation. Tell the model when to use the tool.
+When the model calls `order_status`, harness-cpp validates the JSON arguments, runs `order_status(1042)` on the thread that called `run()`, sends the result back with the original call ID, and returns the final text in `reply->text`.
+
+## Try the offline tool test
+
+You can verify the reflected `order_status` loop from a local checkout without a live model server or API key. Building requires GCC 16.2 or newer, CMake 3.30 or newer, Ninja, and libcurl 7.84 or newer on Linux or macOS. Set `CXX` if your GCC 16 binary has a different name.
+
+```sh
+cmake -S . -B build/dev -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_COMPILER="${CXX:-g++-16}"
+cmake --build build/dev
+ctest --test-dir build/dev --output-on-failure -R '^agent\.acceptance'
+```
+
+That runs the offline scripted loopback tests for direct text and the fragmented `order_status` tool round. Run the full offline test suite with `ctest --test-dir build/dev --output-on-failure` or `./scripts/test.sh`.
+
+To run the quickstart binary against a local Ollama server, start Ollama, pull `qwen2.5:7b`, and execute `./build/dev/examples/harnesscpp_quickstart_example`.
+
+## Streaming, follow-up, and reset
+
+Pass a second callback argument to `run()` to receive assistant text deltas on the calling thread while each response streams in.
 
 ```cpp
-auto conversation = harnesscpp::Conversation::create({
-    .system_prompt = "Use order_status to look up orders.",
+const auto reply = agent->run("Where is order 1042?", [](std::string_view delta) {
+  std::cout << delta << std::flush;
 });
 ```
 
-Pass the customer's question to `send_and_wait()`.
+Each `Agent` owns one conversation history. A follow-up `run()` sends the committed exchange from earlier calls, and `agent->reset()` clears history while keeping the system prompt, model, and registered tools. Failure leaves committed history unchanged, though already-streamed text and tool side effects remain. See the complete program in [examples/streaming.cpp](examples/streaming.cpp).
 
-```cpp
-const std::string question = "Where is order 1042?";
-const auto reply = harness->send_and_wait(conversation, question);
-if (!reply) {
-    std::cerr << harnesscpp::describe(reply.error()) << '\n';
-    return 1;
-}
-std::cout << reply->text << '\n';
-```
+## Build and install
 
-When the model requests the lookup, harness-cpp calls `order_status(1042)`
-for you. It sends the result back to the model. You get the final answer
-in `reply->text`.
+The current development branch targets CMake package version `0.16.0` and is not tagged as a release yet. By default, `HARNESSCPP_BUILD_TESTING_SUPPORT` matches `HARNESSCPP_BUILD_TESTS`, so setting `HARNESSCPP_BUILD_TESTS=OFF` omits the scripted-server testing component and its `Threads` dependency. Top-level examples remain enabled unless you also pass `-DHARNESSCPP_BUILD_EXAMPLES=OFF`.
 
-> Order 1042 is out for delivery and should arrive by 6 PM.
-
-You can [refuse a call before the function runs](docs/guide.md#refuse-or-limit-tool-calls).
-
-You don't have to write a JSON schema for the tool.
-[schema-cpp](https://github.com/crybo-rybo/schema-cpp) derives it from the
-function signature using C++26 static reflection (P2996).
-
-## Get the answer as a C++ struct
-
-You can also fill in a support ticket from a customer's message.
-Define the fields you want to extract. Leave off default initializers
-to make both fields required.
-
-```cpp
-struct OrderInquiry {
-    int order_id;
-    std::string item;
-};
-```
-
-Pass the type to `ask<T>()`. This example needs no order lookup.
-
-```cpp
-const std::string request =
-    "Extract the order number and item from this message. "
-    "'Where are the headphones I bought in order 1042?'";
-const auto answer = harness->ask<OrderInquiry>(conversation, request);
-if (!answer) {
-    std::cerr << harnesscpp::describe(answer.error()) << '\n';
-    return 1;
-}
-
-const OrderInquiry& inquiry = answer->value;
-std::cout << inquiry.order_id << " - " << inquiry.item << '\n';
-```
-
-The expected output is `1042 - headphones`.
-The struct's schema goes out through the provider's structured outputs. An answer
-that still fails your type or its checks goes back to the model for correction.
-See the [complete example of a typed answer](examples/typed_answer.cpp).
-
-## Stream a reply in your main loop
-
-Keep your UI responsive while you wait for the model. Start the request with
-`send()`. Call `update()` each frame. The `on_text_delta` callback receives
-each new piece of text.
-
-```cpp
-harnesscpp::TurnCallbacks callbacks;
-callbacks.on_text_delta = [](std::string_view text) {
-    std::cout << text << std::flush;
-};
-
-const std::string follow_up =
-    "Write a short update for the customer. Order 1042 is due by 6 PM.";
-auto turn = harness->send(conversation, follow_up, std::move(callbacks));
-if (!turn) {
-    std::cerr << harnesscpp::describe(turn.error()) << '\n';
-    return 1;
-}
-
-harnesscpp::UpdateOptions options;
-options.time_budget = std::chrono::milliseconds{2};
-
-// Inside your frame loop
-harness->update(options);
-```
-
-Tools and callbacks run on the thread where you call `update()`. Keep your
-tools short so they don't stall a frame. The time budget cannot interrupt
-a running tool.
-
-See the [full frame loop](examples/main_loop.cpp) for error handling.
-The [architecture guide](docs/architecture.md) explains the threading model.
-
-## Choose an API
-
-| Task | Entry point | Working example or guide |
-|---|---|---|
-| Wait for a text reply | `send_and_wait()` | [One tool and one question](examples/quickstart.cpp) |
-| Get a validated C++ struct | `ask<T>()` or `send<T>()` | [Typed answers](examples/typed_answer.cpp) |
-| Register functions or stateful objects | `ToolRegistry::add()` | [Stateful tools](examples/tools.cpp) |
-| Stream into a game or UI | `send()` and `update()` | [Frame loop](examples/main_loop.cpp) |
-| Give each conversation its own model and tools | `ConversationConfig` | [Several characters](docs/guide.md#run-several-characters) |
-| Keep a long conversation short | `Conversation::keep_last_turns()` | [Limit the history](docs/guide.md#limit-the-history) |
-| Approve or refuse a tool call | `on_tool_request` | [Tool controls](docs/guide.md#refuse-or-limit-tool-calls) |
-| Save and restore history | `Conversation::to_json()` and `from_json()` | [Persistence](docs/guide.md#save-a-conversation) |
-| Test without a model or API key | `testing::ScriptedServer` | [Scripted tool call](examples/testing_scripted.cpp) |
-| Pass JSON records and receive bytes | `JsonObject`, `JsonArray`, `std::vector<std::byte>` | [Offline typed reply](examples/typed_payloads.cpp) |
-
-## Quickstart with Ollama
-
-From a checkout, build the examples with **GCC 16.2+**, **CMake 3.30+**,
-**libcurl 7.84+** and Ninja on Linux or macOS. Set `CXX` to your GCC executable
-if it has a different name.
+### Install as a CMake package
 
 ```sh
-cmake -S . -B build/quickstart -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" \
-  -DHARNESSCPP_BUILD_TESTS=OFF
-cmake --build build/quickstart --target harnesscpp_quickstart_example harnesscpp_scripted_testing_example
+cmake -S . -B build/install-tree -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" -DHARNESSCPP_BUILD_TESTS=OFF
+cmake --build build/install-tree
+cmake --install build/install-tree --prefix /path/to/prefix
 ```
 
-**Try it offline** first. Run a complete tool call without starting Ollama.
-The test prints `passed` when the scripted server receives the tool result.
-
-```sh
-./build/quickstart/examples/harnesscpp_scripted_testing_example
-```
-
-The [offline batch example](docs/guide.md#process-json-records-and-receive-bytes)
-shows how the model can correct a rejected tool call and decode a typed reply
-with a two-byte receipt.
-
-For a live reply, start Ollama locally, then run the following commands.
-The [complete example](examples/quickstart.cpp) uses a sample order.
-You can try it without a database.
-
-```sh
-ollama pull qwen2.5:7b
-./build/quickstart/examples/harnesscpp_quickstart_example
-```
-
-## Installation
-
-The public API requires GCC 16.2+ for reflection, CMake 3.30+ and libcurl 7.84+.
-The CMake target supplies the compiler flags and the
-[schema-cpp 0.12.0](https://github.com/crybo-rybo/schema-cpp/releases/tag/v0.12.0)
-dependency. See [dependency setup](docs/schemacpp.md#dependency-setup) for
-installed packages.
-
-To fetch the latest release, add this after defining your `app` target.
+Then find the installed package in your project with `-DCMAKE_PREFIX_PATH=/path/to/prefix`.
 
 ```cmake
-include(FetchContent)
-FetchContent_Declare(
-  harness-cpp
-  GIT_REPOSITORY https://github.com/crybo-rybo/harness-cpp.git
-  GIT_TAG v0.15.0
-)
-FetchContent_MakeAvailable(harness-cpp)
+find_package(harness-cpp 0.16 CONFIG REQUIRED)
 target_link_libraries(app PRIVATE harness-cpp::harness-cpp)
 ```
 
-Existing projects can keep linking `harnesscpp::harnesscpp`. The header
-`#include <harnesscpp/harnesscpp.hpp>` and the `harnesscpp` namespace are unchanged.
+### Use from a local checkout
 
-To try a checkout directly, configure your application
-with `-DFETCHCONTENT_SOURCE_DIR_HARNESS-CPP=/absolute/path/to/checkout`.
+A project can also add a local checkout directly through `add_subdirectory` or `FetchContent`. Pass `-DFETCHCONTENT_SOURCE_DIR_HARNESS-CPP=/absolute/path/to/checkout` when using `FetchContent`. Both `harness-cpp::harness-cpp` and `harnesscpp::harnesscpp` are provided as link targets, and `<harnesscpp/harnesscpp.hpp>` brings in the public headers and `schema-cpp`.
 
-Prefer an installed package? See [installing with CMake](docs/cookbook.md#install-a-cmake-package).
-Minor releases before 1.0 may change the API.
+See [docs/reference.md](docs/reference.md) for provider configuration, tool signatures, error handling, limits, and the optional `harness-cpp::testing` scripted server.
 
-## Providers
+## Migrating from v0.15.0
 
-| Service | Protocol | `ProviderDialect` |
-|---|---|---|
-| Anthropic | Messages | `anthropic` (default) |
-| OpenAI | Chat Completions | `openai_compatible` |
-| Ollama, llama.cpp, vLLM | OpenAI-compatible Chat Completions | `openai_compatible` |
+This branch is a breaking redesign from [v0.15.0](https://github.com/crybo-rybo/harness-cpp/releases/tag/v0.15.0). Projects that rely on the asynchronous `send()` and `update()` runtime should stay on `v0.15.0`.
 
-Check [provider configuration](docs/providers.md) for base URLs, credentials and
-what tools and typed answers need from a server.
+- Replace `Harness`, `Config`, and `Conversation` with `Agent::create(AgentConfig)` and `Agent::run()`.
+- Schedule `Agent::run()` on whichever application thread you choose. HTTP transfers, streaming callbacks, and tool handlers execute inline on that thread, and an `Agent` must not be accessed concurrently or mutated during a run.
+- Expect no automatic retries or rollback of side effects. Committed history stays unchanged when a run fails, while external tool effects and streamed text deltas already delivered cannot be undone.
+- The following v0.15.0 APIs and features were removed. `Harness`, `Conversation`, `Turn`, `TurnId`, `send()`, `update()`, `send_and_wait()`, `ask<T>()`, `ResponseFormat`, `Conversation::to_json()`, `Conversation::from_json()`, `Conversation::keep_last_turns()`, `on_tool_request`, automatic retries, cancellation, dynamic tools, stateful toolboxes, and Anthropic `prompt_caching`.
 
-## Development and reference
+## Development checks
 
 ```sh
-./scripts/test.sh            # Also supports PRESET=asan and PRESET=tsan
+CXX=g++ ./scripts/test.sh
 ./scripts/format.sh --check
-./scripts/lint.sh
-doxygen docs/Doxyfile        # Optional HTML reference in build/api/html/index.html
+CXX=g++ ./scripts/lint.sh
 ```
-
-Set `CXX` if your compiler is named differently from `g++-16`.
-Browse the [public headers](include/harnesscpp/), [task guide](docs/guide.md)
-or [documentation index for coding agents](llms.txt).
 
 [MIT license](LICENSE)

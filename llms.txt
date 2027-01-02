@@ -1,35 +1,28 @@
 # harness-cpp
 
-> C++26 LLM and agent runtime for Anthropic Messages and OpenAI-compatible Chat Completions. Calls C++ tools, streams text and returns validated structs. Requires a model server for live inference.
+> Synchronous C++26 LLM agent library for Anthropic Messages and OpenAI-compatible Chat Completions. Calls reflected C++ tools on the caller thread and streams assistant text inline.
 
-Use GCC 16.2+, CMake 3.30+ and libcurl 7.84+ on Linux or macOS.
-Include <harnesscpp/harnesscpp.hpp> and link harness-cpp::harness-cpp.
-Use harnesscpp:: for the runtime and schemacpp:: for annotations.
-Each link is relative to this checkout.
+Use GCC 16.2 or newer, CMake 3.30 or newer, Ninja, and libcurl 7.84 or newer on Linux or macOS.
+Include `<harnesscpp/harnesscpp.hpp>` and link `harness-cpp::harness-cpp`.
+Use `harnesscpp::` for the agent API and `schemacpp::` for tool annotations and results.
+Each link below is relative to this checkout.
 
-## Integration
+## Guides
 
-- [Install and quickstart](README.md): CMake FetchContent and instructions for running the Ollama example.
-- [Task guide](docs/guide.md): registration, typed answers, tool policy, errors and persistence.
-- [Provider configuration](docs/providers.md): dialects, URLs, required capabilities, opt-in Claude prompt caching (`Config::prompt_caching = true`) and reasoning.
-- [Architecture](docs/architecture.md): call update() on the host thread after asynchronous send(). Turns of different conversations run at the same time and finish in any order.
-- [Cookbook](docs/cookbook.md): build examples and inspect schemas offline.
-- [schema-cpp integration](docs/schemacpp.md): dependency setup, upgrading, canonical JSON, duplicate keys and Base64 byte limits.
+- [README](README.md) covers quickstart, offline acceptance tests, build and install, and migrating from v0.15.0.
+- [Reference](docs/reference.md) covers provider configuration, limits, tool signatures, `schema-cpp` setup, and optional scripted testing.
 
 ## Compiled examples
 
-- [Blocking tool loop](examples/quickstart.cpp): ToolRegistry::add and send_and_wait.
-- [Stateful tools](examples/tools.cpp): constrained arguments and refusals.
-- [Structured output](examples/typed_answer.cpp): ask<T> and result handling.
-- [Streaming](examples/main_loop.cpp): send, callbacks and update.
-- [Offline testing](examples/testing_scripted.cpp): link harness-cpp::testing for scripted HTTP. Give each response a match text when several turns run at once.
-- [Offline batch and receipt](examples/typed_payloads.cpp): JsonObject, JsonArray, a corrected tool call and a typed Base64 reply.
+- [Quickstart](examples/quickstart.cpp) registers a reflected `order_status` function and runs one `Agent::run()` call.
+- [Streaming](examples/streaming.cpp) demonstrates inline text streaming, follow-up conversation history, and `reset()`.
 
-## Reference
+## Public headers
 
-- [Harness](include/harnesscpp/harness.hpp): blocking and asynchronous operations.
-- [Config](include/harnesscpp/config.hpp): defaults, limits, concurrent requests and retries.
-- [ToolRegistry](include/harnesscpp/tool_registry.hpp): reflected, pre-bound and dynamic tools.
-- [Callbacks](include/harnesscpp/events.hpp): tool requests, completion and typed answers.
-- [Conversation](include/harnesscpp/conversation.hpp): model, sampling and tools of one conversation, committed history, trimming and JSON restore.
-- [Errors](include/harnesscpp/error.hpp): categories, the provider's own explanation, and describe() for a one-line log message.
+- [Umbrella header](include/harnesscpp/harnesscpp.hpp) includes the core API and `<schemacpp/schemacpp.hpp>`.
+- [Agent](include/harnesscpp/agent.hpp) defines `Agent::create()`, blocking and streaming `run()`, `tools()`, `reset()`, and `messages()`.
+- [Configuration](include/harnesscpp/config.hpp) defines `AgentConfig`, `ProviderDialect`, `SamplingConfig`, `TransportTimeouts`, `AgentLimits`, `Usage`, and `Reply`.
+- [Tools](include/harnesscpp/tool.hpp) defines `ToolRegistry::add<^^entity>()`, `ToolCallContext`, and `to_json()`.
+- [Messages](include/harnesscpp/message.hpp) defines reflected `Message`, `Role`, `TextBlock`, `ToolCallBlock`, and `ToolResultBlock`.
+- [Errors](include/harnesscpp/error.hpp) defines `Error`, `ErrorCategory`, `Result<T>`, `Status`, and `describe()`.
+- [Scripted server](include/harnesscpp/testing/scripted_server.hpp) and [stream builders](include/harnesscpp/testing/streams.hpp) belong to the optional `harness-cpp::testing` component.

@@ -8,7 +8,7 @@
 #include <type_traits>
 #include <vector>
 
-static_assert(harnesscpp::version == "0.15.0");
+static_assert(harnesscpp::version == "0.16.0");
 
 constexpr std::size_t kibibyte = 1024;
 static_assert(harnesscpp::AgentLimits{}.max_sse_event_bytes == 256 * kibibyte);

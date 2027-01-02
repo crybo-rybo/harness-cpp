@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.30)
 
 project(
   harness-cpp
-  VERSION 0.15.0
+  VERSION 0.16.0
   DESCRIPTION "Synchronous C++26 LLM agent library with reflected tool calling and streaming"
   LANGUAGES CXX
 )
@@ -33,7 +33,7 @@ option(HARNESSCPP_BUILD_EXAMPLES "Compile harness-cpp's examples" ${PROJECT_IS_T
 option(
   HARNESSCPP_BUILD_TESTING_SUPPORT
   "Build and install harness-cpp::testing, the scripted-server package component"
-  ON
+  ${HARNESSCPP_BUILD_TESTS}
 )
 option(HARNESSCPP_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ${PROJECT_IS_TOP_LEVEL})
 set(

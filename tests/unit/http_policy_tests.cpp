@@ -303,14 +303,27 @@ TEST_CASE("request ID sanitizer bounds length, drops unsafe or key-bearing IDs, 
                             "c1")
             .empty());
 
-  // describe() also drops oversized or control-bearing request IDs even on raw Errors.
+  // describe() also drops oversized or control-bearing request IDs even on raw Errors,
+  // and cleans CRLF, tabs, C0/C1 controls, invalid UTF-8, and trailing spaces.
   const harnesscpp::Error huge{
       .category = ErrorCategory::protocol,
-      .message = "boom",
+      .message = "boom\r\n\t\x1b\xc2\x85\xffok  ",
+      .provider_message = "caf\xc3\xa9\nline2  ",
       .provider_request_id = std::string(20'000, 'x'),
   };
-  const auto described = harnesscpp::describe(huge);
-  CHECK(described == "protocol: boom");
+  CHECK(harnesscpp::describe(huge) == "protocol: boom  ok  : caf\xc3\xa9 line2");
+
+  const harnesscpp::Error safe{
+      .category = ErrorCategory::network,
+      .http_status = 503,
+      .message = "overloaded",
+      .provider_detail = "anthropic:overloaded_error",
+      .provider_message = "try again",
+      .provider_request_id = "req_safe-1.2",
+  };
+  CHECK(harnesscpp::describe(safe) ==
+        "network: overloaded (HTTP 503, anthropic:overloaded_error, request "
+        "req_safe-1.2): try again");
 }
 
 #ifdef HARNESSCPP_HAS_SCRIPTED_SERVER
