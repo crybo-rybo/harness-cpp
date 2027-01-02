@@ -168,6 +168,7 @@ if(HARNESSCPP_BUILD_TESTING_SUPPORT)
     TIMEOUT 15
     SOURCES
       agent/agent_acceptance_tests.cpp
+      agent/agent_dialect_streaming_tests.cpp
   )
 
   find_package(Python3 REQUIRED COMPONENTS Interpreter)

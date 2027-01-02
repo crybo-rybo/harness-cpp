@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <harnesscpp/config.hpp>
 #include <harnesscpp/error.hpp>
 #include <harnesscpp/events.hpp>
@@ -34,7 +35,8 @@ struct AgentLimits {
 struct AgentConfig {
   /// Provider base URL or supported full endpoint.
   std::string base_url{};
-  /// Provider credential. May be empty for an unauthenticated local server.
+  /// Provider credential. Required for Anthropic; may be empty for an
+  /// unauthenticated local OpenAI-compatible server.
   std::string api_key{};
   /// Provider-specific model identifier.
   std::string model{};
@@ -82,8 +84,8 @@ struct Reply {
   std::uint32_t tool_call_count{};
 };
 
-/// Synchronous single-conversation agent that runs HTTP and tools on the caller's
-/// thread.
+/// Synchronous single-conversation agent that runs HTTP, streaming callbacks, and
+/// tools on the caller's thread.
 ///
 /// One Agent owns its configuration, tools, and conversation history. A follow-up
 /// run() continues the conversation; reset() clears history while keeping
@@ -92,7 +94,7 @@ struct Reply {
 /// Callers must serialize access to an Agent and must not mutate the Agent or its
 /// ToolRegistry (for example by calling tools().add(), reset(), or moving or
 /// destroying the Agent) while run() is executing, including from inside a tool
-/// handler.
+/// handler or text callback.
 class Agent final {
 public:
   /// Validates `config`, initializes the HTTP client, and constructs an Agent.
@@ -115,6 +117,22 @@ public:
   /// Must not be called concurrently on the same Agent, and handlers must not mutate
   /// the Agent or its tools() during execution.
   [[nodiscard]] Result<Reply> run(std::string_view user_message);
+
+  /// Sends `user_message` and delivers streamed assistant text deltas to `on_text` on
+  /// this thread while decoding each response, before the HTTP transfer completes.
+  ///
+  /// The view passed to `on_text` is borrowed only for that invocation. An empty
+  /// callback behaves identically to the one-argument run().
+  ///
+  /// On error (including refusal, truncation, network/protocol failure, or a thrown
+  /// callback exception), committed history remains unchanged, but already-delivered
+  /// text deltas and executed tool effects cannot be undone and the run is never
+  /// automatically replayed. Any exception thrown by `on_text` is contained before
+  /// returning to libcurl, aborts the run with an error, invokes no further tools or
+  /// requests, and leaves committed history unchanged.
+  [[nodiscard]] Result<Reply>
+  run(std::string_view user_message,
+      std::move_only_function<void(std::string_view)> on_text);
 
   /// Clears committed conversation history while keeping configuration and tools.
   void reset() noexcept;

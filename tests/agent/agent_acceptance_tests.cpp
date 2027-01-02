@@ -591,12 +591,70 @@ TEST_CASE("Agent::create validates config and defaults TLS verification on") {
   REQUIRE(!zero_calls.has_value());
   CHECK(zero_calls.error().category == ErrorCategory::invalid_config);
 
-  const auto unsupported_dialect = Agent::create({
+  // Anthropic-specific config rules.
+  const auto valid_anthropic = Agent::create({
       .base_url = "http://127.0.0.1:8080",
-      .api_key = "k",
-      .model = "m",
+      .api_key = "anthropic-test-key",
+      .model = "claude-test",
       .dialect = ProviderDialect::anthropic,
   });
-  REQUIRE(!unsupported_dialect.has_value());
-  CHECK(unsupported_dialect.error().category == ErrorCategory::invalid_config);
+  CHECK(valid_anthropic.has_value());
+
+  const auto missing_key = Agent::create({
+      .base_url = "http://127.0.0.1:8080",
+      .model = "claude-test",
+      .dialect = ProviderDialect::anthropic,
+  });
+  REQUIRE(!missing_key.has_value());
+  CHECK(missing_key.error().category == ErrorCategory::invalid_config);
+
+  const auto disabled_reasoning = Agent::create({
+      .base_url = "http://127.0.0.1:8080",
+      .api_key = "anthropic-test-key",
+      .model = "claude-test",
+      .dialect = ProviderDialect::anthropic,
+      .reasoning_mode = harnesscpp::ReasoningMode::disabled,
+  });
+  REQUIRE(!disabled_reasoning.has_value());
+  CHECK(disabled_reasoning.error().category == ErrorCategory::invalid_config);
+
+  const auto anthropic_seed = Agent::create({
+      .base_url = "http://127.0.0.1:8080",
+      .api_key = "anthropic-test-key",
+      .model = "claude-test",
+      .dialect = ProviderDialect::anthropic,
+      .sampling = {.seed = 42},
+  });
+  REQUIRE(!anthropic_seed.has_value());
+  CHECK(anthropic_seed.error().category == ErrorCategory::invalid_config);
+
+  const auto anthropic_temp = Agent::create({
+      .base_url = "http://127.0.0.1:8080",
+      .api_key = "anthropic-test-key",
+      .model = "claude-test",
+      .dialect = ProviderDialect::anthropic,
+      .sampling = {.temperature = 1.5},
+  });
+  REQUIRE(!anthropic_temp.has_value());
+  CHECK(anthropic_temp.error().category == ErrorCategory::invalid_config);
+
+  const auto anthropic_zero_top_p = Agent::create({
+      .base_url = "http://127.0.0.1:8080",
+      .api_key = "anthropic-test-key",
+      .model = "claude-test",
+      .dialect = ProviderDialect::anthropic,
+      .sampling = {.top_p = 0.0},
+  });
+  REQUIRE(!anthropic_zero_top_p.has_value());
+  CHECK(anthropic_zero_top_p.error().category == ErrorCategory::invalid_config);
+
+  const auto anthropic_no_max_tokens = Agent::create({
+      .base_url = "http://127.0.0.1:8080",
+      .api_key = "anthropic-test-key",
+      .model = "claude-test",
+      .dialect = ProviderDialect::anthropic,
+      .sampling = {.max_tokens = std::nullopt},
+  });
+  REQUIRE(!anthropic_no_max_tokens.has_value());
+  CHECK(anthropic_no_max_tokens.error().category == ErrorCategory::invalid_config);
 }

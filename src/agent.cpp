@@ -5,7 +5,6 @@
 #include "kernel/json_text.hpp"
 #include "kernel/sse.hpp"
 #include "kernel/transport/transport.hpp"
-#include "provider/shared.hpp"
 #include "runtime/tool_dispatch.hpp"
 #include "runtime/tool_registry_impl.hpp"
 
@@ -14,6 +13,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <functional>
 #include <harnesscpp/agent.hpp>
 #include <limits>
 #include <optional>
@@ -60,6 +61,35 @@ constexpr std::size_t max_tool_argument_depth = schemacpp::max_json_depth - 5;
   });
 }
 
+[[nodiscard]] Status validate_sampling(const SamplingConfig& sampling,
+                                       const ProviderDialect dialect) {
+  const bool anthropic = dialect == ProviderDialect::anthropic;
+  const double max_temp = anthropic ? 1.0 : 2.0;
+  if (sampling.temperature &&
+      (!std::isfinite(*sampling.temperature) || *sampling.temperature < 0.0 ||
+       *sampling.temperature > max_temp)) {
+    return invalid_config(
+        anthropic ? "Anthropic temperature must be finite and between 0 and 1"
+                  : "OpenAI temperature must be finite and between 0 and 2");
+  }
+  if (sampling.top_p && (!std::isfinite(*sampling.top_p) ||
+                         (anthropic ? *sampling.top_p <= 0.0 : *sampling.top_p < 0.0) ||
+                         *sampling.top_p > 1.0)) {
+    return invalid_config(
+        anthropic ? "Anthropic top_p must be finite, greater than 0, and at most 1"
+                  : "OpenAI top_p must be finite and between 0 and 1");
+  }
+  if (sampling.max_tokens ? *sampling.max_tokens == 0 : anthropic) {
+    return invalid_config(anthropic
+                              ? "Anthropic max_tokens must be set and greater than 0"
+                              : "OpenAI max_tokens must be greater than 0 when set");
+  }
+  if (anthropic && sampling.seed) {
+    return invalid_config("seed requires the OpenAI-compatible provider dialect");
+  }
+  return {};
+}
+
 [[nodiscard]] Status validate_agent_config(const AgentConfig& config) {
   if (!valid_http_url(config.base_url)) {
     return invalid_config("base_url must be an absolute HTTP or HTTPS URL");
@@ -67,33 +97,30 @@ constexpr std::size_t max_tool_argument_depth = schemacpp::max_json_depth - 5;
   if (config.model.empty()) {
     return invalid_config("model must not be empty");
   }
-  if (config.dialect != ProviderDialect::openai_compatible) {
-    return invalid_config(
-        "only ProviderDialect::openai_compatible is supported in this milestone");
+  if (config.dialect != ProviderDialect::anthropic &&
+      config.dialect != ProviderDialect::openai_compatible) {
+    return invalid_config("provider dialect is invalid");
   }
   if (config.api_key.find_first_of("\r\n") != std::string::npos) {
     return invalid_config("api_key must contain no line breaks");
+  }
+  if (config.dialect == ProviderDialect::anthropic && config.api_key.empty()) {
+    return invalid_config("Anthropic api_key must be present");
   }
   if (config.reasoning_mode != ReasoningMode::provider_default &&
       config.reasoning_mode != ReasoningMode::disabled) {
     return invalid_config("reasoning_mode is invalid");
   }
-  const auto& sampling = config.sampling;
-  if (sampling.temperature &&
-      (!std::isfinite(*sampling.temperature) || *sampling.temperature < 0.0 ||
-       *sampling.temperature > 2.0)) {
-    return invalid_config("OpenAI temperature must be finite and between 0 and 2");
+  if (config.reasoning_mode == ReasoningMode::disabled &&
+      config.dialect != ProviderDialect::openai_compatible) {
+    return invalid_config(
+        "reasoning_mode = disabled requires the OpenAI-compatible provider dialect");
   }
-  if (sampling.top_p && (!std::isfinite(*sampling.top_p) || *sampling.top_p < 0.0 ||
-                         *sampling.top_p > 1.0)) {
-    return invalid_config("OpenAI top_p must be finite and between 0 and 1");
+  if (auto ok = validate_sampling(config.sampling, config.dialect); !ok) {
+    return ok;
   }
-  if (sampling.max_tokens && *sampling.max_tokens == 0) {
-    return invalid_config("OpenAI max_tokens must be greater than 0 when set");
-  }
-  if (auto timeouts = detail::transport_policy::validate_timeouts(config.timeouts);
-      !timeouts) {
-    return timeouts;
+  if (auto ok = detail::transport_policy::validate_timeouts(config.timeouts); !ok) {
+    return ok;
   }
   const auto& limits = config.limits;
   if (limits.max_sse_event_bytes == 0 || limits.max_response_bytes == 0 ||
@@ -148,6 +175,66 @@ constexpr std::size_t max_tool_argument_depth = schemacpp::max_json_depth - 5;
   return adapted;
 }
 
+[[nodiscard]] std::size_t
+committed_payload_bytes(const std::string_view system_prompt,
+                        const std::vector<Message>& history) noexcept {
+  std::size_t total = system_prompt.size();
+  for (const auto& message : history) {
+    total =
+        detail::saturating_payload_add(total, detail::message_payload_bytes(message));
+  }
+  return total;
+}
+
+[[nodiscard]] Status reserve_within(std::size_t& used, const std::size_t added,
+                                    const std::size_t limit,
+                                    const std::string_view message) {
+  if (added > limit || used > limit - added) {
+    return std::unexpected(
+        make_error(ErrorCategory::resource_limit, std::string{message}));
+  }
+  used += added;
+  return {};
+}
+
+// Plain per-run state local to one Agent::run() call; dropped on return or failure.
+struct RunState {
+  const AgentConfig& config;
+  std::span<const detail::ToolRegistrationPtr> tools;
+  std::string secret_key;
+  std::move_only_function<void(std::string_view)> on_text;
+  detail::ModelRequest request{};
+  Usage usage{};
+  std::uint32_t tool_rounds{0};
+  std::uint32_t tool_calls{0};
+  std::size_t conversation_bytes{0};
+  std::size_t thinking_bytes{0};
+  std::size_t thinking_limit{0};
+  std::vector<std::string> seen_call_ids{};
+
+  [[nodiscard]] Result<Reply> fail(Error error, std::string request_id = {}) const {
+    if (error.provider_request_id.empty()) {
+      error.provider_request_id = std::move(request_id);
+    }
+    detail::redact_error(error, secret_key);
+    return std::unexpected(std::move(error));
+  }
+
+  [[nodiscard]] Status reserve_conversation(const std::size_t added,
+                                            const std::string_view message) {
+    return reserve_within(conversation_bytes, added,
+                          config.limits.max_conversation_bytes, message);
+  }
+
+  // Intra-turn thinking is dropped at commit time, so its cumulative allowance is
+  // fixed once from the bytes remaining after prior history, system prompt, and user
+  // message, independent of later transcript growth.
+  [[nodiscard]] Status reserve_thinking(const std::size_t added,
+                                        const std::string_view message) {
+    return reserve_within(thinking_bytes, added, thinking_limit, message);
+  }
+};
+
 [[nodiscard]] std::optional<Error>
 observed_refusal(detail::ModelResponse& response,
                  const std::string_view fallback_request_id = {}) {
@@ -167,23 +254,24 @@ observed_refusal(detail::ModelResponse& response,
   };
 }
 
-// Sends one complete model request over blocking HTTP, feeds the SSE stream into
-// the provider decoder, and returns the decoded response.
+// Sends one model request over blocking HTTP, feeds SSE into the provider decoder,
+// and delivers text deltas synchronously to state.on_text as chunks arrive.
 [[nodiscard]] Result<detail::ModelResponse>
 request_model(const detail::ProviderAdapter& provider, const Config& provider_config,
-              const detail::ModelRequest& request, const AgentLimits& limits) {
-  auto wire_request = provider.make_request(provider_config, request);
+              RunState& state) {
+  auto wire_request = provider.make_request(provider_config, state.request);
   if (!wire_request) {
     return std::unexpected(std::move(wire_request.error()));
   }
 
-  detail::SseParser parser{limits.max_sse_event_bytes};
+  detail::SseParser parser{state.config.limits.max_sse_event_bytes};
   detail::ProviderDecodeState decode{
-      .max_tool_arguments_bytes = limits.max_tool_arguments_bytes,
+      .max_tool_arguments_bytes = state.config.limits.max_tool_arguments_bytes,
   };
   std::vector<detail::SseEvent> sse_events{};
   std::vector<detail::ProviderEvent> provider_events{};
   std::optional<detail::ModelResponse> completed{};
+  bool callback_threw = false;
 
   auto consume_sse = [&]() -> Status {
     for (const auto& sse : sse_events) {
@@ -194,7 +282,23 @@ request_model(const detail::ProviderAdapter& provider, const Config& provider_co
         return status;
       }
       for (auto& event : provider_events) {
-        if (auto* done = std::get_if<detail::ProviderCompleted>(&event)) {
+        if (const auto* delta = std::get_if<detail::ProviderTextDelta>(&event)) {
+          if (state.on_text && !delta->text.empty()) {
+            try {
+              state.on_text(delta->text);
+            } catch (const std::exception& thrown) {
+              callback_threw = true;
+              return std::unexpected(make_error(
+                  ErrorCategory::invalid_state,
+                  std::string{"text streaming callback threw: "} + thrown.what()));
+            } catch (...) {
+              callback_threw = true;
+              return std::unexpected(
+                  make_error(ErrorCategory::invalid_state,
+                             "text streaming callback threw an exception"));
+            }
+          }
+        } else if (auto* done = std::get_if<detail::ProviderCompleted>(&event)) {
           if (completed) {
             return std::unexpected(
                 make_error(ErrorCategory::protocol,
@@ -216,12 +320,14 @@ request_model(const detail::ProviderAdapter& provider, const Config& provider_co
   });
 
   auto refusal_or = [&](Error error, const std::string_view fallback_request_id = {}) {
-    auto& partial = completed ? *completed : decode.response;
-    const auto request_id = fallback_request_id.empty()
-                                ? std::string_view{error.provider_request_id}
-                                : fallback_request_id;
-    if (auto refusal = observed_refusal(partial, request_id)) {
-      return std::unexpected(std::move(*refusal));
+    if (!callback_threw) {
+      auto& partial = completed ? *completed : decode.response;
+      const auto request_id = fallback_request_id.empty()
+                                  ? std::string_view{error.provider_request_id}
+                                  : fallback_request_id;
+      if (auto refusal = observed_refusal(partial, request_id)) {
+        return std::unexpected(std::move(*refusal));
+      }
     }
     return std::unexpected(std::move(error));
   };
@@ -264,43 +370,64 @@ request_model(const detail::ProviderAdapter& provider, const Config& provider_co
          add_tokens(total.cache_write_input_tokens, delta.cache_write_input_tokens);
 }
 
-[[nodiscard]] std::size_t
-committed_payload_bytes(const std::string_view system_prompt,
-                        const std::vector<Message>& history) noexcept {
-  std::size_t total = system_prompt.size();
-  for (const auto& message : history) {
-    total =
-        detail::saturating_payload_add(total, detail::message_payload_bytes(message));
+// Removes empty text blocks while keeping every Anthropic thinking block in its
+// original position among the surviving content blocks.
+void drop_empty_text_blocks(detail::ModelResponse& response) {
+  std::size_t out = 0;
+  auto thinking = response.thinking.begin();
+  const auto place_thinking = [&](const std::size_t position) {
+    for (; thinking != response.thinking.end() && thinking->position == position;
+         ++thinking) {
+      thinking->position = out;
+    }
+  };
+  for (std::size_t index = 0; index < response.content.size(); ++index) {
+    place_thinking(index);
+    auto& block = response.content[index];
+    const auto* text = std::get_if<TextBlock>(&block);
+    if (text == nullptr || !text->text.empty()) {
+      if (out != index) {
+        response.content[out] = std::move(block);
+      }
+      ++out;
+    }
   }
-  return total;
+  place_thinking(response.content.size());
+  response.content.resize(out);
 }
 
-[[nodiscard]] Status reserve_conversation_bytes(std::size_t& used,
-                                                const std::size_t added,
-                                                const std::size_t limit,
-                                                const std::string_view message) {
-  if (added > limit || used > limit - added) {
-    return std::unexpected(
-        make_error(ErrorCategory::resource_limit, std::string{message}));
+// Claude rejects a signed thinking block when anything before it changed; arguments
+// replaced with `{}` invalidate any thinking block that followed that call.
+void drop_thinking_after_replaced_call(
+    detail::ModelResponse& response,
+    const std::span<const std::optional<Error>> argument_errors) {
+  std::size_t call = 0;
+  for (std::size_t index = 0; index < response.content.size(); ++index) {
+    if (std::holds_alternative<ToolCallBlock>(response.content[index]) &&
+        argument_errors[call++]) {
+      std::erase_if(response.thinking, [index](const detail::ThinkingBlock& block) {
+        return block.position > index;
+      });
+      return;
+    }
   }
-  used += added;
-  return {};
 }
 
-// Validates a complete model response before any tool handler runs or history commits.
-// Returns one slot per ToolCallBlock: nullopt for valid canonicalized arguments, or a
-// bounded model-visible Error when the model sent malformed/non-object arguments.
+// Validates a complete model response before any tool runs or history commits.
 [[nodiscard]] Result<std::vector<std::optional<Error>>>
-validate_response(detail::ModelResponse& response, const AgentConfig& config,
-                  const bool tools_offered,
-                  const std::vector<std::string>& seen_call_ids) {
+validate_response(detail::ModelResponse& response, const RunState& state) {
   if (auto refusal = observed_refusal(response)) {
     return std::unexpected(std::move(*refusal));
   }
-  std::erase_if(response.content, [](const ContentBlock& block) {
-    const auto* text = std::get_if<TextBlock>(&block);
-    return text != nullptr && text->text.empty();
-  });
+  if (response.schema_enforcement_failed) {
+    return std::unexpected(Error{
+        .category = ErrorCategory::protocol,
+        .message = "the model's output did not match a tool's strict schema",
+        .provider_detail = "anthropic:schema_enforcement_failed",
+        .provider_message = std::move(response.schema_enforcement_message),
+    });
+  }
+  drop_empty_text_blocks(response);
 
   const bool has_tool_call =
       std::ranges::any_of(response.content, [](const ContentBlock& block) {
@@ -308,12 +435,17 @@ validate_response(detail::ModelResponse& response, const AgentConfig& config,
       });
   if (response.finish_reason == FinishReason::length &&
       (has_tool_call || response.content.empty())) {
-    std::string message =
-        "model output reached its token limit (SamplingConfig::max_tokens";
-    message.append(config.sampling.max_tokens
-                       ? " = " + std::to_string(*config.sampling.max_tokens)
-                       : " is not set, so the server chose the limit");
-    message.append(") before ");
+    std::string message = response.context_window_exceeded
+                              ? "model output filled the model's context window"
+                              : "model output reached its token limit "
+                                "(SamplingConfig::max_tokens";
+    if (!response.context_window_exceeded) {
+      message.append(state.config.sampling.max_tokens
+                         ? " = " + std::to_string(*state.config.sampling.max_tokens)
+                         : " is not set, so the server chose the limit");
+      message.push_back(')');
+    }
+    message.append(" before ");
     message.append(has_tool_call ? "finishing a tool call"
                                  : "producing any text or tool call");
     return std::unexpected(
@@ -343,7 +475,7 @@ validate_response(detail::ModelResponse& response, const AgentConfig& config,
                                         "tool calls require non-empty IDs and names"));
     }
     if (std::ranges::contains(response_ids, call->id) ||
-        std::ranges::contains(seen_call_ids, call->id)) {
+        std::ranges::contains(state.seen_call_ids, call->id)) {
       return std::unexpected(make_error(ErrorCategory::protocol,
                                         "tool-call IDs must be unique within a run"));
     }
@@ -371,7 +503,7 @@ validate_response(detail::ModelResponse& response, const AgentConfig& config,
       continue;
     }
     auto canonical = parsed->to_json();
-    if (canonical.text.size() > config.limits.max_tool_arguments_bytes) {
+    if (canonical.text.size() > state.config.limits.max_tool_arguments_bytes) {
       return std::unexpected(
           make_error(ErrorCategory::resource_limit,
                      "tool-call arguments exceed the configured byte limit"));
@@ -389,7 +521,7 @@ validate_response(detail::ModelResponse& response, const AgentConfig& config,
         make_error(ErrorCategory::protocol,
                    "model finished with tool_use without calling any tools"));
   }
-  if (!argument_errors.empty() && !tools_offered) {
+  if (!argument_errors.empty() && state.tools.empty()) {
     return std::unexpected(
         make_error(ErrorCategory::protocol,
                    "model returned tool calls when no tools were available"));
@@ -397,16 +529,42 @@ validate_response(detail::ModelResponse& response, const AgentConfig& config,
   return argument_errors;
 }
 
-// Executes one validated round of tool calls in model order on the caller's thread.
-[[nodiscard]] Result<Message>
-execute_tool_round(const Message& assistant,
-                   const std::span<const std::optional<Error>> argument_errors,
-                   const std::span<const detail::ToolRegistrationPtr> tools,
-                   const std::uint32_t round, const AgentLimits& limits,
-                   std::size_t& conversation_bytes,
-                   std::vector<std::string>& seen_call_ids) {
+// Checks round/call/byte budgets before any side effects, invokes the round's tools
+// on the caller's thread in model order, and appends the exchange to state.request.
+[[nodiscard]] Status
+run_tool_round(detail::ModelResponse response,
+               const std::span<const std::optional<Error>> argument_errors,
+               RunState& state) {
+  if (state.tool_rounds >= state.config.max_tool_rounds) {
+    return std::unexpected(
+        make_error(ErrorCategory::max_tool_rounds,
+                   "model exceeded the configured tool-round limit"));
+  }
+  const auto batch_size = argument_errors.size();
+  const auto remaining_calls = state.config.max_tool_calls_per_run - state.tool_calls;
+  if (batch_size > remaining_calls) {
+    return std::unexpected(make_error(ErrorCategory::resource_limit,
+                                      "model exceeded the configured tool-call limit"));
+  }
+
+  drop_thinking_after_replaced_call(response, argument_errors);
+  Message assistant{.role = Role::assistant, .content = std::move(response.content)};
+  if (auto ok = state.reserve_thinking(
+          detail::thinking_payload_bytes(response.thinking),
+          "tool response exceeds the remaining conversation byte limit");
+      !ok) {
+    return ok;
+  }
+  if (auto ok = state.reserve_conversation(
+          detail::message_payload_bytes(assistant),
+          "tool response exceeds the remaining conversation byte limit");
+      !ok) {
+    return ok;
+  }
+
+  ++state.tool_rounds;
   Message results{.role = Role::user};
-  results.content.reserve(argument_errors.size());
+  results.content.reserve(batch_size);
   std::uint32_t call_index = 0;
 
   for (const auto& block : assistant.content) {
@@ -414,51 +572,59 @@ execute_tool_round(const Message& assistant,
     if (call == nullptr) {
       continue;
     }
-    seen_call_ids.push_back(call->id);
+    state.seen_call_ids.push_back(call->id);
 
     Result<ToolResultBlock> result;
     if (const auto& arg_error = argument_errors[call_index]) {
       result = detail::error_result(*call, arg_error->model_message,
-                                    limits.max_tool_result_bytes);
+                                    state.config.limits.max_tool_result_bytes);
     } else {
       const ToolCallContext context{
           .call_id = call->id,
           .tool_name = call->name,
-          .round = round,
+          .round = state.tool_rounds,
           .index = call_index,
       };
-      result =
-          detail::dispatch_tool(tools, *call, context, limits.max_tool_result_bytes);
+      result = detail::dispatch_tool(state.tools, *call, context,
+                                     state.config.limits.max_tool_result_bytes);
     }
     if (!result) {
       return std::unexpected(std::move(result.error()));
     }
-    if (auto budget = reserve_conversation_bytes(
-            conversation_bytes, detail::content_payload_bytes(*result),
-            limits.max_conversation_bytes,
+    if (auto ok = state.reserve_conversation(
+            detail::content_payload_bytes(*result),
             "tool results exceed the remaining conversation byte limit");
-        !budget) {
-      return std::unexpected(std::move(budget.error()));
+        !ok) {
+      return ok;
     }
     results.content.emplace_back(std::move(*result));
     ++call_index;
   }
-  return results;
+
+  state.tool_calls += static_cast<std::uint32_t>(batch_size);
+  if (!response.thinking.empty()) {
+    state.request.thinking.push_back({
+        .message = state.request.messages.size(),
+        .blocks = std::move(response.thinking),
+    });
+  }
+  state.request.messages.push_back(std::move(assistant));
+  state.request.messages.push_back(std::move(results));
+  if (state.tool_calls == state.config.max_tool_calls_per_run) {
+    state.request.disable_tools = true;
+  }
+  return {};
 }
 
-[[nodiscard]] Result<Reply>
-commit_reply(std::vector<Message>& history, std::vector<Message>& staged,
-             detail::ModelResponse response, const Usage& usage,
-             const std::uint32_t tool_round_count, const std::uint32_t tool_call_count,
-             const std::string_view secret_key, std::size_t& conversation_bytes,
-             const std::size_t max_conversation_bytes) {
+[[nodiscard]] Result<Reply> commit_reply(std::vector<Message>& history,
+                                         detail::ModelResponse response,
+                                         RunState& state) {
   Message assistant{.role = Role::assistant, .content = std::move(response.content)};
-  if (auto budget = reserve_conversation_bytes(
-          conversation_bytes, detail::message_payload_bytes(assistant),
-          max_conversation_bytes,
+  if (auto ok = state.reserve_conversation(
+          detail::message_payload_bytes(assistant),
           "completion exceeds the remaining conversation byte limit");
-      !budget) {
-    return std::unexpected(std::move(budget.error()));
+      !ok) {
+    return std::unexpected(std::move(ok.error()));
   }
 
   std::string text;
@@ -467,23 +633,23 @@ commit_reply(std::vector<Message>& history, std::vector<Message>& staged,
       text.append(part->text);
     }
   }
-  staged.push_back(std::move(assistant));
-  history.reserve(history.size() + staged.size());
-  for (auto& message : staged) {
+  state.request.messages.push_back(std::move(assistant));
+  history.reserve(history.size() + state.request.messages.size());
+  for (auto& message : state.request.messages) {
     history.push_back(std::move(message));
   }
 
   std::string request_id = std::move(response.provider_request_id);
-  if (detail::contains_secret(request_id, secret_key)) {
+  if (detail::contains_secret(request_id, state.secret_key)) {
     request_id.clear();
   }
   return Reply{
       .text = std::move(text),
       .finish_reason = response.finish_reason,
-      .usage = usage,
+      .usage = state.usage,
       .provider_request_id = std::move(request_id),
-      .tool_round_count = tool_round_count,
-      .tool_call_count = tool_call_count,
+      .tool_round_count = state.tool_rounds,
+      .tool_call_count = state.tool_calls,
   };
 }
 
@@ -529,6 +695,11 @@ void Agent::reset() noexcept { history_.clear(); }
 const std::vector<Message>& Agent::messages() const noexcept { return history_; }
 
 Result<Reply> Agent::run(const std::string_view user_message) {
+  return run(user_message, {});
+}
+
+Result<Reply> Agent::run(const std::string_view user_message,
+                         std::move_only_function<void(std::string_view)> on_text) {
   if (!active_) {
     return std::unexpected(
         make_error(ErrorCategory::invalid_state, "Agent is not active"));
@@ -538,115 +709,64 @@ Result<Reply> Agent::run(const std::string_view user_message) {
         make_error(ErrorCategory::invalid_argument, "user message must not be empty"));
   }
 
-  const std::string secret_key = detail::clean_text(config_.api_key);
-  auto fail = [&](Error error, std::string request_id = {}) -> Result<Reply> {
-    if (error.provider_request_id.empty()) {
-      error.provider_request_id = std::move(request_id);
-    }
-    detail::redact_error(error, secret_key);
-    return std::unexpected(std::move(error));
+  RunState state{
+      .config = config_,
+      .tools = detail::ToolRegistryAccess::entries(tools_),
+      .secret_key = detail::clean_text(config_.api_key),
+      .on_text = std::move(on_text),
+      .request =
+          {
+              .system_prompt = config_.system_prompt,
+              .messages = {Message{
+                  .role = Role::user,
+                  .content = {TextBlock{.text = std::string{user_message}}},
+              }},
+              .model = config_.model,
+              .sampling = config_.sampling,
+              .borrowed_history = history_,
+              .borrowed_tools = detail::ToolRegistryAccess::definitions(tools_),
+          },
+      .conversation_bytes = committed_payload_bytes(config_.system_prompt, history_),
   };
-
-  // 1. Stage the user's message locally alongside borrowed views of history and tools.
-  std::size_t conversation_bytes =
-      committed_payload_bytes(config_.system_prompt, history_);
-  Message prompt{
-      .role = Role::user,
-      .content = {TextBlock{.text = std::string{user_message}}},
-  };
-  if (auto budget = reserve_conversation_bytes(
-          conversation_bytes, detail::message_payload_bytes(prompt),
-          config_.limits.max_conversation_bytes,
+  if (auto ok = state.reserve_conversation(
+          detail::message_payload_bytes(state.request.messages.front()),
           "user message exceeds the configured conversation limit");
-      !budget) {
-    return fail(std::move(budget.error()));
+      !ok) {
+    return state.fail(std::move(ok.error()));
   }
+  state.thinking_limit =
+      config_.limits.max_conversation_bytes - state.conversation_bytes;
 
-  const auto provider = detail::make_openai_adapter();
+  const auto provider = detail::make_provider_adapter(config_.dialect);
   const Config provider_config = to_provider_config(config_);
-  const auto registered_tools = detail::ToolRegistryAccess::entries(tools_);
-  detail::ModelRequest request{
-      .system_prompt = config_.system_prompt,
-      .messages = {std::move(prompt)},
-      .model = config_.model,
-      .sampling = config_.sampling,
-      .borrowed_history = history_,
-      .borrowed_tools = detail::ToolRegistryAccess::definitions(tools_),
-  };
-
-  Usage total_usage{};
-  std::uint32_t tool_round_count = 0;
-  std::uint32_t tool_call_count = 0;
-  std::vector<std::string> seen_call_ids{};
 
   while (true) {
-    // 2. Ask the model for one complete response over blocking HTTP.
-    auto response = request_model(*provider, provider_config, request, config_.limits);
+    auto response = request_model(*provider, provider_config, state);
     if (!response) {
-      return fail(std::move(response.error()));
+      return state.fail(std::move(response.error()));
     }
     auto request_id = response->provider_request_id;
-    if (!accumulate_usage(total_usage, response->usage)) {
-      return fail(make_error(ErrorCategory::protocol,
-                             "model usage counters overflow the run total"),
-                  std::move(request_id));
+    if (!accumulate_usage(state.usage, response->usage)) {
+      return state.fail(make_error(ErrorCategory::protocol,
+                                   "model usage counters overflow the run total"),
+                        std::move(request_id));
     }
 
-    auto argument_errors =
-        validate_response(*response, config_, !registered_tools.empty(), seen_call_ids);
-    if (!argument_errors) {
-      return fail(std::move(argument_errors.error()), std::move(request_id));
+    auto arg_errors = validate_response(*response, state);
+    if (!arg_errors) {
+      return state.fail(std::move(arg_errors.error()), std::move(request_id));
     }
 
-    // 3. Final response: commit staged exchange and return the answer.
-    if (argument_errors->empty()) {
-      auto reply =
-          commit_reply(history_, request.messages, std::move(*response), total_usage,
-                       tool_round_count, tool_call_count, secret_key,
-                       conversation_bytes, config_.limits.max_conversation_bytes);
-      return reply ? reply : fail(std::move(reply.error()), std::move(request_id));
+    if (arg_errors->empty()) {
+      auto reply = commit_reply(history_, std::move(*response), state);
+      if (!reply) {
+        return state.fail(std::move(reply.error()), std::move(request_id));
+      }
+      return reply;
     }
 
-    // 4. Tool round: enforce round and whole-batch call budgets before any side
-    // effects.
-    if (tool_round_count >= config_.max_tool_rounds) {
-      return fail(make_error(ErrorCategory::max_tool_rounds,
-                             "model exceeded the configured tool-round limit"),
-                  std::move(request_id));
-    }
-    const auto batch_size = argument_errors->size();
-    const auto remaining_calls = config_.max_tool_calls_per_run - tool_call_count;
-    if (batch_size > remaining_calls) {
-      return fail(make_error(ErrorCategory::resource_limit,
-                             "model exceeded the configured tool-call limit"),
-                  std::move(request_id));
-    }
-
-    Message assistant{
-        .role = Role::assistant,
-        .content = std::move(response->content),
-    };
-    if (auto budget = reserve_conversation_bytes(
-            conversation_bytes, detail::message_payload_bytes(assistant),
-            config_.limits.max_conversation_bytes,
-            "tool response exceeds the remaining conversation byte limit");
-        !budget) {
-      return fail(std::move(budget.error()), std::move(request_id));
-    }
-
-    ++tool_round_count;
-    auto tool_results = execute_tool_round(
-        assistant, *argument_errors, registered_tools, tool_round_count, config_.limits,
-        conversation_bytes, seen_call_ids);
-    if (!tool_results) {
-      return fail(std::move(tool_results.error()), std::move(request_id));
-    }
-    tool_call_count += static_cast<std::uint32_t>(batch_size);
-
-    request.messages.push_back(std::move(assistant));
-    request.messages.push_back(std::move(*tool_results));
-    if (tool_call_count == config_.max_tool_calls_per_run) {
-      request.disable_tools = true;
+    if (auto ok = run_tool_round(std::move(*response), *arg_errors, state); !ok) {
+      return state.fail(std::move(ok.error()), std::move(request_id));
     }
   }
 }

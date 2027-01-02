@@ -193,11 +193,9 @@ encode_thinking(const ThinkingBlock& block) {
   OwnedText owned{};
   std::vector<AnthropicMessage> messages{};
   messages.reserve(request.message_count());
-  if (request.history) {
-    for (const auto& message : *request.history) {
-      if (auto status = append_message(messages, owned, message, {}); !status) {
-        return std::unexpected(std::move(status.error()));
-      }
+  for (const auto& message : request.history_view()) {
+    if (auto status = append_message(messages, owned, message, {}); !status) {
+      return std::unexpected(std::move(status.error()));
     }
   }
   std::size_t thinking_cursor = 0;

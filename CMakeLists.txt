@@ -182,6 +182,8 @@ add_library(
   STATIC
     src/agent.cpp
     src/core/describe.cpp
+    src/provider/answer_schema.cpp
+    src/provider/anthropic.cpp
     src/provider/openai.cpp
     src/runtime/tool_dispatch.cpp
     src/runtime/tool_registry.cpp
@@ -413,11 +415,16 @@ if(HARNESSCPP_BUILD_EXAMPLES)
     if(NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
       set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/examples")
     endif()
-    add_executable(harnesscpp_agent_quickstart_example examples/agent_quickstart.cpp)
-    target_link_libraries(
-      harnesscpp_agent_quickstart_example
-      PRIVATE harness-cpp::agent harnesscpp_project_options
-    )
+    foreach(HARNESSCPP_AGENT_EXAMPLE IN ITEMS agent_quickstart agent_streaming)
+      add_executable(
+        harnesscpp_${HARNESSCPP_AGENT_EXAMPLE}_example
+        examples/${HARNESSCPP_AGENT_EXAMPLE}.cpp
+      )
+      target_link_libraries(
+        harnesscpp_${HARNESSCPP_AGENT_EXAMPLE}_example
+        PRIVATE harness-cpp::agent harnesscpp_project_options
+      )
+    endforeach()
 
     foreach(HARNESSCPP_EXAMPLE IN ITEMS quickstart main_loop tools typed_answer)
       add_executable(harnesscpp_${HARNESSCPP_EXAMPLE}_example examples/${HARNESSCPP_EXAMPLE}.cpp)
