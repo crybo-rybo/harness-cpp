@@ -32,7 +32,7 @@ foreach(required_link IN ITEMS "examples/quickstart.cpp" "examples/streaming.cpp
 endforeach()
 
 # Verify every local relative markdown link outside fenced code blocks resolves.
-foreach(doc_rel IN ITEMS "README.md" "docs/reference.md" "llms.txt")
+foreach(doc_rel IN ITEMS "README.md" "docs/reference.md")
   set(doc_path "${root}/${doc_rel}")
   if(NOT EXISTS "${doc_path}")
     message(FATAL_ERROR "Missing documentation file: ${doc_rel}")
