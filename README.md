@@ -80,7 +80,9 @@ Each `Agent` owns one conversation history. A follow-up `run()` sends the commit
 
 ## Build and install
 
-The current development branch targets CMake package version `0.16.0` and is not tagged as a release yet. By default, `HARNESSCPP_BUILD_TESTING_SUPPORT` matches `HARNESSCPP_BUILD_TESTS`, so setting `HARNESSCPP_BUILD_TESTS=OFF` omits the scripted-server testing component and its `Threads` dependency. Top-level examples remain enabled unless you also pass `-DHARNESSCPP_BUILD_EXAMPLES=OFF`.
+To build [v0.16.0](https://github.com/crybo-rybo/harness-cpp/releases/tag/v0.16.0) from source, check out the `v0.16.0` tag and run the commands below.
+
+By default, `HARNESSCPP_BUILD_TESTING_SUPPORT` matches `HARNESSCPP_BUILD_TESTS`, so setting `HARNESSCPP_BUILD_TESTS=OFF` omits the scripted-server testing component and its `Threads` dependency. Top-level examples remain enabled unless you also pass `-DHARNESSCPP_BUILD_EXAMPLES=OFF`.
 
 ### Install as a CMake package
 
@@ -106,7 +108,7 @@ See [docs/reference.md](docs/reference.md) for provider configuration, tool sign
 
 ## Migrating from v0.15.0
 
-This branch is a breaking redesign from [v0.15.0](https://github.com/crybo-rybo/harness-cpp/releases/tag/v0.15.0). Projects that rely on the asynchronous `send()` and `update()` runtime should stay on `v0.15.0`.
+Version 0.16.0 introduces a breaking API change. Projects that rely on the asynchronous `send()` and `update()` runtime should stay on [v0.15.0](https://github.com/crybo-rybo/harness-cpp/releases/tag/v0.15.0).
 
 - Replace `Harness`, `Config`, and `Conversation` with `Agent::create(AgentConfig)` and `Agent::run()`.
 - Schedule `Agent::run()` on whichever application thread you choose. HTTP transfers, streaming callbacks, and tool handlers execute inline on that thread, and an `Agent` must not be accessed concurrently or mutated during a run.
