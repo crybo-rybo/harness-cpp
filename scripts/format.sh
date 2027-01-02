@@ -20,7 +20,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # paths containing spaces intact, and --exclude-standard skips build outputs.
 git ls-files --cached --others --exclude-standard -z -- \
   'examples/*.cpp' 'include/*.hpp' \
-  'src/*.cpp' 'src/*.hpp' 'testing/*.cpp' \
+  'src/*.cpp' 'src/*.hpp' \
   'tests/*.cpp' 'tests/*.hpp' |
   while IFS= read -r -d '' source; do
     if [[ -f "${source}" ]]; then

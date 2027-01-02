@@ -31,12 +31,13 @@ if(HARNESS_PACKAGE_PREFIX)
   unset(harness_DIR CACHE)
 endif()
 
-if(TESTING_SUPPORT)
-  find_package(harness 0.17 CONFIG REQUIRED COMPONENTS testing ${HARNESS_FIND_ARGS})
-else()
-  find_package(harness 0.17 CONFIG REQUIRED ${HARNESS_FIND_ARGS})
+set(CMAKE_DISABLE_FIND_PACKAGE_Threads TRUE)
+find_package(harness 0.17 CONFIG QUIET COMPONENTS testing ${HARNESS_FIND_ARGS})
+if(harness_FOUND)
+  message(FATAL_ERROR "The installed package must not provide a testing component")
 endif()
 
+find_package(harness 0.17 CONFIG REQUIRED ${HARNESS_FIND_ARGS})
 if(HARNESS_PACKAGE_PREFIX)
   cmake_path(
     IS_PREFIX staged_prefix "${harness_DIR}" NORMALIZE
@@ -50,10 +51,13 @@ if(HARNESS_PACKAGE_PREFIX)
   endif()
 endif()
 
-# Verify no legacy target aliases were exported.
-foreach(legacy_target IN ITEMS harness-cpp::harness-cpp harnesscpp::harnesscpp harness-cpp::testing harnesscpp::testing)
+# Verify no retired targets or aliases were exported.
+foreach(legacy_target IN ITEMS
+    harness::testing harness-cpp::harness-cpp harnesscpp::harnesscpp
+    harness-cpp::testing harnesscpp::testing
+)
   if(TARGET ${legacy_target})
-    message(FATAL_ERROR "Legacy target alias must not exist: ${legacy_target}")
+    message(FATAL_ERROR "Retired target must not exist: ${legacy_target}")
   endif()
 endforeach()
 
@@ -68,10 +72,6 @@ target_compile_options(json_consumer PRIVATE -Werror=c++26-extensions)
 
 add_executable(harness_package_consumer main.cpp)
 target_link_libraries(harness_package_consumer PRIVATE harness::harness)
-if(TESTING_SUPPORT)
-  target_link_libraries(harness_package_consumer PRIVATE harness::testing)
-  target_compile_definitions(harness_package_consumer PRIVATE TESTING_SUPPORT)
-endif()
 
 # Sanitizer flags are deliberately not part of harness.cpp's installed interface.
 foreach(consumer_target IN ITEMS json_consumer harness_package_consumer)

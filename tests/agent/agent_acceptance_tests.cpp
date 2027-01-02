@@ -1,13 +1,12 @@
+#include "support/scripted_server.hpp"
+#include "support/streams.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 #include <harness/harness.hpp>
-#include <harness/testing/scripted_server.hpp>
-#include <harness/testing/streams.hpp>
-#include <optional>
 #include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 #include <thread>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -17,11 +16,9 @@ using harness::AgentConfig;
 using harness::ErrorCategory;
 using harness::FinishReason;
 using harness::ProviderDialect;
-using harness::testing::openai_error_body;
-using harness::testing::openai_text_stream;
-using harness::testing::openai_tool_stream;
-using harness::testing::ScriptedResponse;
-using harness::testing::ScriptedServer;
+using test_support::openai_text_stream;
+using test_support::openai_tool_stream;
+using test_support::ScriptedServer;
 
 struct OrderRecorder {
   int call_count{0};
@@ -48,34 +45,6 @@ struct ScopedRecorder {
   ScopedRecorder& operator=(const ScopedRecorder&) = delete;
 };
 
-[[nodiscard]] ScriptedServer start_server() {
-  auto server = ScriptedServer::create();
-  REQUIRE(server.has_value());
-  return std::move(*server);
-}
-
-[[nodiscard]] ScriptedResponse byte_chunked(const std::string_view body,
-                                            std::string request_id = {}) {
-  ScriptedResponse response{};
-  if (!request_id.empty()) {
-    response.headers.push_back({.name = "request-id", .value = std::move(request_id)});
-  }
-  response.body_chunks.reserve(body.size());
-  for (const char byte : body) {
-    response.body_chunks.emplace_back(1, byte);
-  }
-  return response;
-}
-
-[[nodiscard]] ScriptedResponse whole_response(std::string body,
-                                              std::string request_id = {}) {
-  ScriptedResponse response{.body_chunks = {std::move(body)}};
-  if (!request_id.empty()) {
-    response.headers.push_back({.name = "request-id", .value = std::move(request_id)});
-  }
-  return response;
-}
-
 constexpr std::string_view fragmented_order_1042_stream =
     R"(data: {"id":"chatcmpl-order-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_order_1042","type":"function","function":{"name":"order_status","arguments":"{\"order_"}}]},"finish_reason":null}]}
 
@@ -96,11 +65,14 @@ data: [DONE]
 TEST_CASE("acceptance: reflected order_status tool runs once on caller thread across "
           "fragmented stream") {
   ScopedRecorder scope;
-  auto server = start_server();
-  server.enqueue(byte_chunked(fragmented_order_1042_stream, "req-tool-round"));
-  server.enqueue(byte_chunked(
-      openai_text_stream("Order 1042 is on its way.", "chatcmpl-order-2", 25, 9),
-      "req-final"));
+  ScriptedServer server;
+  server.enqueue({.request_id = "req-tool-round",
+                  .body = std::string{fragmented_order_1042_stream},
+                  .byte_chunked = true});
+  server.enqueue(
+      {.request_id = "req-final",
+       .body = openai_text_stream("Order 1042 is on its way.", "stop", 25, 9),
+       .byte_chunked = true});
 
   auto agent = Agent::create({
       .base_url = server.url() + "/v1",
@@ -131,7 +103,6 @@ TEST_CASE("acceptance: reflected order_status tool runs once on caller thread ac
   // Exactly two HTTP requests: initial tool request + follow-up with tool result.
   const auto requests = server.requests();
   REQUIRE(requests.size() == 2);
-  CHECK(server.remaining() == 0);
 
   // Request 1: reflected schema for order_status with required integer order_id.
   CHECK(requests[0].method == "POST");
@@ -186,10 +157,8 @@ TEST_CASE("acceptance: reflected order_status tool runs once on caller thread ac
 
 TEST_CASE("acceptance: direct text answer uses one request and invokes no tools") {
   ScopedRecorder scope;
-  auto server = start_server();
-  server.enqueue(whole_response(
-      openai_text_stream("Hello without tools.", "chatcmpl-direct", 5, 4),
-      "req-direct"));
+  ScriptedServer server;
+  server.enqueue(openai_text_stream("Hello without tools."), "req-direct");
 
   auto agent = Agent::create({
       .base_url = server.url() + "/v1",
@@ -214,8 +183,8 @@ TEST_CASE("acceptance: direct text answer uses one request and invokes no tools"
 }
 
 TEST_CASE("direct text answer without registered tools omits tools field") {
-  auto server = start_server();
-  server.enqueue(whole_response(openai_text_stream("Plain reply.")));
+  ScriptedServer server;
+  server.enqueue(openai_text_stream("Plain reply."));
 
   auto agent = Agent::create({
       .base_url = server.url() + "/v1",
@@ -237,23 +206,23 @@ TEST_CASE("direct text answer without registered tools omits tools field") {
 
 TEST_CASE("invalid tool arguments never invoke the function and send a diagnostic") {
   ScopedRecorder scope;
-  auto server = start_server();
+  ScriptedServer server;
   // Round 1: wrong type for order_id (string instead of integer).
-  server.enqueue(whole_response(openai_tool_stream({
+  server.enqueue(openai_tool_stream({
       {.id = "call-bad-type",
        .name = "order_status",
        .arguments = R"({"order_id":"oops"})"},
-  })));
+  }));
   // Round 2: malformed JSON arguments.
-  server.enqueue(whole_response(openai_tool_stream({
+  server.enqueue(openai_tool_stream({
       {.id = "call-bad-json", .name = "order_status", .arguments = R"({"order_id":)"},
-  })));
+  }));
   // Round 3: model recovers with valid call.
-  server.enqueue(whole_response(openai_tool_stream({
+  server.enqueue(openai_tool_stream({
       {.id = "call-good", .name = "order_status", .arguments = R"({"order_id":1042})"},
-  })));
+  }));
   // Round 4: final answer.
-  server.enqueue(whole_response(openai_text_stream("Recovered: Out for delivery.")));
+  server.enqueue(openai_text_stream("Recovered: Out for delivery."));
 
   auto agent = Agent::create({
       .base_url = server.url() + "/v1",
@@ -289,13 +258,13 @@ TEST_CASE("invalid tool arguments never invoke the function and send a diagnosti
 TEST_CASE(
     "unknown tool name never invokes registered functions and returns diagnostic") {
   ScopedRecorder scope;
-  auto server = start_server();
-  server.enqueue(whole_response(openai_tool_stream({
+  ScriptedServer server;
+  server.enqueue(openai_tool_stream({
       {.id = "call-unknown",
        .name = "cancel_order",
        .arguments = R"({"order_id":1042})"},
-  })));
-  server.enqueue(whole_response(openai_text_stream("I cannot cancel orders.")));
+  }));
+  server.enqueue(openai_text_stream("I cannot cancel orders."));
 
   auto agent = Agent::create({
       .base_url = server.url() + "/v1",
@@ -321,23 +290,22 @@ TEST_CASE(
 TEST_CASE("truncated stream and length-cut tool call fail without invoking tools or "
           "changing history") {
   ScopedRecorder scope;
-  auto server = start_server();
+  ScriptedServer server;
 
   // 1) Incomplete stream missing [DONE].
   const std::string incomplete_stream =
       R"(data: {"id":"chatcmpl-cut","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-cut","type":"function","function":{"name":"order_status","arguments":"{\"order_id\":1042}"}}]},"finish_reason":null}]})"
       "\n\n";
-  server.enqueue(whole_response(incomplete_stream));
+  server.enqueue(incomplete_stream);
 
   // 2) Tool call cut short by finish_reason = "length".
-  std::string length_cut = openai_tool_stream({
-      {.id = "call-len", .name = "order_status", .arguments = R"({"order_id":1042})"},
-  });
-  const auto pos = length_cut.find(R"("finish_reason":"tool_calls")");
-  REQUIRE(pos != std::string::npos);
-  length_cut.replace(pos, std::string_view{R"("finish_reason":"tool_calls")"}.size(),
-                     R"("finish_reason":"length")");
-  server.enqueue(whole_response(std::move(length_cut)));
+  server.enqueue(openai_tool_stream(
+      {
+          {.id = "call-len",
+           .name = "order_status",
+           .arguments = R"({"order_id":1042})"},
+      },
+      "length"));
 
   auto agent = Agent::create({
       .base_url = server.url() + "/v1",
@@ -362,14 +330,14 @@ TEST_CASE("truncated stream and length-cut tool call fail without invoking tools
 
 TEST_CASE("failure after a tool runs rolls back history and redacts api_key") {
   ScopedRecorder scope;
-  auto server = start_server();
-  server.enqueue(whole_response(openai_tool_stream({
+  ScriptedServer server;
+  server.enqueue(openai_tool_stream({
       {.id = "call-1", .name = "order_status", .arguments = R"({"order_id":1042})"},
-  })));
+  }));
   server.enqueue({
       .status = 500,
-      .body_chunks =
-          {R"({"error":{"type":"server_error","message":"failed with key sk-secret-token-999"}})"},
+      .body =
+          R"({"error":{"type":"server_error","message":"failed with key sk-secret-token-999"}})",
   });
 
   auto agent = Agent::create({
@@ -394,13 +362,13 @@ TEST_CASE("failure after a tool runs rolls back history and redacts api_key") {
 
 TEST_CASE("tool round limit fails cleanly and preserves committed history") {
   ScopedRecorder scope;
-  auto server = start_server();
-  server.enqueue(whole_response(openai_tool_stream({
+  ScriptedServer server;
+  server.enqueue(openai_tool_stream({
       {.id = "call-r1", .name = "order_status", .arguments = R"({"order_id":1042})"},
-  })));
-  server.enqueue(whole_response(openai_tool_stream({
+  }));
+  server.enqueue(openai_tool_stream({
       {.id = "call-r2", .name = "order_status", .arguments = R"({"order_id":1042})"},
-  })));
+  }));
 
   auto agent = Agent::create({
       .base_url = server.url() + "/v1",
@@ -420,10 +388,10 @@ TEST_CASE("tool round limit fails cleanly and preserves committed history") {
 
 TEST_CASE("follow-up run keeps history and reset clears it while keeping tools and "
           "system prompt") {
-  auto server = start_server();
-  server.enqueue(whole_response(openai_text_stream("First reply.")));
-  server.enqueue(whole_response(openai_text_stream("Second reply.")));
-  server.enqueue(whole_response(openai_text_stream("Fresh reply.")));
+  ScriptedServer server;
+  server.enqueue(openai_text_stream("First reply."));
+  server.enqueue(openai_text_stream("Second reply."));
+  server.enqueue(openai_text_stream("Fresh reply."));
 
   auto agent = Agent::create({
       .base_url = server.url() + "/v1",
@@ -463,14 +431,13 @@ TEST_CASE("follow-up run keeps history and reset clears it while keeping tools a
 
 TEST_CASE("empty stop response and tool_calls finish without calls return protocol "
           "error without mutating prior history") {
-  auto server = start_server();
+  ScriptedServer server;
   // Establish committed prior history first.
-  server.enqueue(whole_response(openai_text_stream("Initial reply.")));
+  server.enqueue(openai_text_stream("Initial reply."));
   // 1) Empty stop response (content delta is empty string, dropped as empty block).
-  server.enqueue(whole_response(openai_text_stream("")));
+  server.enqueue(openai_text_stream(""));
   // 2) Text response claiming finish_reason = "tool_calls" with no tool calls.
-  server.enqueue(whole_response(
-      openai_text_stream("Let me check.", "chatcmpl-no-calls", 4, 2, "tool_calls")));
+  server.enqueue(openai_text_stream("Let me check.", "tool_calls"));
 
   auto agent = Agent::create({
       .base_url = server.url() + "/v1",
@@ -498,14 +465,14 @@ TEST_CASE("empty stop response and tool_calls finish without calls return protoc
 TEST_CASE("batch exceeding remaining max_tool_calls_per_run fails before any side "
           "effects, follow-up, or commit") {
   ScopedRecorder scope;
-  auto server = start_server();
+  ScriptedServer server;
   // Establish prior committed history.
-  server.enqueue(whole_response(openai_text_stream("Baseline.")));
+  server.enqueue(openai_text_stream("Baseline."));
   // Single response requesting two valid calls when max_tool_calls_per_run == 1.
-  server.enqueue(whole_response(openai_tool_stream({
+  server.enqueue(openai_tool_stream({
       {.id = "call-1", .name = "order_status", .arguments = R"({"order_id":1042})"},
       {.id = "call-2", .name = "order_status", .arguments = R"({"order_id":1043})"},
-  })));
+  }));
 
   auto agent = Agent::create({
       .base_url = server.url() + "/v1",
@@ -531,11 +498,11 @@ TEST_CASE("batch exceeding remaining max_tool_calls_per_run fails before any sid
 
 TEST_CASE("text follow-up after reaching exact max_tool_calls_per_run succeeds") {
   ScopedRecorder scope;
-  auto server = start_server();
-  server.enqueue(whole_response(openai_tool_stream({
+  ScriptedServer server;
+  server.enqueue(openai_tool_stream({
       {.id = "call-exact", .name = "order_status", .arguments = R"({"order_id":1042})"},
-  })));
-  server.enqueue(whole_response(openai_text_stream("Order 1042 is out for delivery.")));
+  }));
+  server.enqueue(openai_text_stream("Order 1042 is out for delivery."));
 
   auto agent = Agent::create({
       .base_url = server.url() + "/v1",

@@ -1,6 +1,6 @@
 # Reference
 
-This page covers provider setup, practical limits, reflected tool signatures, and optional offline testing for `harness.cpp`. Core public types live in `namespace harness` and are available through `<harness/harness.hpp>`. Optional scripted-server helpers live in `namespace harness::testing` under `include/harness/testing/`.
+This page covers provider setup, practical limits, and reflected tool signatures for `harness.cpp`. Public types live in `namespace harness` and are available through `<harness/harness.hpp>`.
 
 ## Providers and limits
 
@@ -55,16 +55,3 @@ Annotate free functions, static member functions, or functions inside a namespac
 - Tool arguments from the model are validated as canonical JSON objects with duplicate keys rejected at any depth. `std::vector<std::byte>` parameters and results travel as Base64 text, so size `max_tool_arguments_bytes` and `max_tool_result_bytes` accordingly.
 
 Refer to the [schema-cpp v0.12.0 guide](https://github.com/crybo-rybo/schema-cpp/blob/v0.12.0/docs/guide.md) for supported C++ types and annotations. CMake resolves `schema-cpp` from parent-project targets first, then an installed `schema-cpp` package (`schema-cpp_DIR` or `CMAKE_PREFIX_PATH`), and finally fetches [v0.12.0](https://github.com/crybo-rybo/schema-cpp/releases/tag/v0.12.0) unless `HARNESS_FETCH_SCHEMACPP=OFF` or `FETCHCONTENT_SOURCE_DIR_SCHEMA-CPP` is set.
-
-## Optional scripted testing
-
-`harness::testing` provides `harness::testing::ScriptedServer` in [include/harness/testing/scripted_server.hpp](../include/harness/testing/scripted_server.hpp) and SSE builders in [include/harness/testing/streams.hpp](../include/harness/testing/streams.hpp) for deterministic offline tests over loopback HTTP.
-
-`HARNESS_BUILD_TESTING_SUPPORT` defaults to `HARNESS_BUILD_TESTS`. Normal consumers building with tests off do not build `harness_testing` or link `Threads`. Pass `-DHARNESS_BUILD_TESTING_SUPPORT=ON` when installing if you want the optional component, then request it in CMake.
-
-```cmake
-find_package(harness 0.17 CONFIG REQUIRED COMPONENTS testing)
-target_link_libraries(my_tests PRIVATE harness::testing)
-```
-
-See [tests/agent/agent_acceptance_tests.cpp](../tests/agent/agent_acceptance_tests.cpp) for complete offline loopback examples.

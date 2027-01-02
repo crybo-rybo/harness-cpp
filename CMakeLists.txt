@@ -30,11 +30,6 @@ include(GNUInstallDirs)
 
 option(HARNESS_BUILD_TESTS "Build harness.cpp's tests" ${PROJECT_IS_TOP_LEVEL})
 option(HARNESS_BUILD_EXAMPLES "Compile harness.cpp's examples" ${PROJECT_IS_TOP_LEVEL})
-option(
-  HARNESS_BUILD_TESTING_SUPPORT
-  "Build and install harness::testing, the scripted-server package component"
-  ${HARNESS_BUILD_TESTS}
-)
 option(HARNESS_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ${PROJECT_IS_TOP_LEVEL})
 set(
   HARNESS_SANITIZER
@@ -55,7 +50,7 @@ if(
 endif()
 
 if(HARNESS_BUILD_TESTS)
-  include(CTest)
+  enable_testing()
 endif()
 
 include(cmake/SchemaCpp.cmake)
@@ -71,9 +66,6 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 
 find_package(CURL 7.84 REQUIRED)
-if(HARNESS_BUILD_TESTING_SUPPORT)
-  find_package(Threads REQUIRED)
-endif()
 
 # Warning and sanitizer flags for harness.cpp's own targets; never exported.
 add_library(harness_project_options INTERFACE)
@@ -172,7 +164,7 @@ target_link_libraries(
 )
 
 set(
-  HARNESS_CORE_PUBLIC_HEADERS
+  HARNESS_PUBLIC_HEADERS
   include/harness/agent.hpp
   include/harness/config.hpp
   include/harness/error.hpp
@@ -186,50 +178,12 @@ target_sources(
     FILE_SET harness_core_headers
     TYPE HEADERS
     BASE_DIRS "${PROJECT_SOURCE_DIR}/include"
-    FILES ${HARNESS_CORE_PUBLIC_HEADERS}
+    FILES ${HARNESS_PUBLIC_HEADERS}
     FILE_SET harness_generated_headers
     TYPE HEADERS
     BASE_DIRS "${HARNESS_GENERATED_INCLUDE_DIR}"
     FILES "${HARNESS_GENERATED_VERSION_HEADER}"
 )
-
-set(
-  HARNESS_TESTING_PUBLIC_HEADERS
-  "${PROJECT_SOURCE_DIR}/include/harness/testing/scripted_server.hpp"
-  "${PROJECT_SOURCE_DIR}/include/harness/testing/streams.hpp"
-)
-if(HARNESS_BUILD_TESTING_SUPPORT)
-  add_library(harness_testing STATIC testing/src/scripted_server.cpp)
-  add_library(harness::testing ALIAS harness_testing)
-  set_target_properties(
-    harness_testing
-    PROPERTIES
-      EXPORT_NAME testing
-      POSITION_INDEPENDENT_CODE ON
-  )
-  target_link_libraries(
-    harness_testing
-    PUBLIC harness::harness
-    PRIVATE
-      Threads::Threads
-      "$<BUILD_INTERFACE:harness_project_options>"
-  )
-  target_sources(
-    harness_testing
-    PUBLIC
-      FILE_SET harness_testing_headers
-      TYPE HEADERS
-      BASE_DIRS "${PROJECT_SOURCE_DIR}/include"
-      FILES ${HARNESS_TESTING_PUBLIC_HEADERS}
-  )
-
-  install(
-    TARGETS harness_testing
-    EXPORT harnessTargets
-    FILE_SET harness_testing_headers
-      DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-  )
-endif()
 
 if(HARNESS_BUILD_EXAMPLES)
   block()

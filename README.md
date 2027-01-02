@@ -10,7 +10,7 @@
 
 Annotate an ordinary C++ function with [schema-cpp](https://github.com/crybo-rybo/schema-cpp), register it on an `Agent`, and call `run()`. The library derives the tool schema with C++26 static reflection, sends streaming HTTP requests to an Anthropic or OpenAI-compatible server, runs requested tools on the calling thread, and returns the final reply.
 
-[Quickstart](#quickstart) · [Offline test](#try-the-offline-tool-test) · [Streaming](#streaming-follow-up-and-reset) · [Build and install](#build-and-install) · [Reference](docs/reference.md) · [Migrating from v0.16.0](#migrating-from-v0160)
+[Quickstart](#quickstart) · [Offline test](#try-the-offline-tool-test) · [Streaming](#streaming-follow-up-and-reset) · [Build and install](#build-and-install) · [Reference](docs/reference.md) · [Migration](#migrating-from-v0170)
 
 ## Quickstart
 
@@ -80,9 +80,7 @@ Each `Agent` owns one conversation history. A follow-up `run()` sends the commit
 
 ## Build and install
 
-To build [v0.17.0](https://github.com/crybo-rybo/harness.cpp/releases/tag/v0.17.0) from source, check out the `v0.17.0` tag and run the commands below.
-
-By default, `HARNESS_BUILD_TESTING_SUPPORT` matches `HARNESS_BUILD_TESTS`, so setting `HARNESS_BUILD_TESTS=OFF` omits the scripted-server testing component and its `Threads` dependency. Top-level examples remain enabled unless you also pass `-DHARNESS_BUILD_EXAMPLES=OFF`.
+Top-level builds enable tests and examples by default. Use `-DHARNESS_BUILD_TESTS=OFF` to skip the offline suite and its dependencies, and `-DHARNESS_BUILD_EXAMPLES=OFF` to skip the examples. Both default to off when another project adds harness.cpp as a dependency. Only the production library and its public headers are packaged in either case.
 
 ### Install as a CMake package
 
@@ -104,15 +102,19 @@ target_link_libraries(app PRIVATE harness::harness)
 
 A project can also add a local checkout directly through `add_subdirectory` or `FetchContent`. Pass `-DFETCHCONTENT_SOURCE_DIR_HARNESS=/absolute/path/to/checkout` when using `FetchContent`. Link `harness::harness`, and include `<harness/harness.hpp>` for the public headers and `schema-cpp`.
 
-See [docs/reference.md](docs/reference.md) for provider configuration, tool signatures, error handling, limits, and the optional `harness::testing` scripted server.
+See [docs/reference.md](docs/reference.md) for provider configuration, tool signatures, error handling, and limits.
+
+## Migrating from v0.17.0
+
+This checkout removes the optional `harness::testing` library. Remove `COMPONENTS testing` from `find_package` and link only `harness::harness`. If your tests used the scripted server or stream builders, provide your own fixtures and point `AgentConfig::base_url` at a local HTTP server, or stay on [v0.17.0](https://github.com/crybo-rybo/harness.cpp/releases/tag/v0.17.0) while you migrate. Install to a clean prefix to avoid stale testing headers and archives.
 
 ## Migrating from v0.16.0
 
 Version 0.17.0 renames the package, headers, namespace, and build options from [v0.16.0](https://github.com/crybo-rybo/harness.cpp/releases/tag/v0.16.0) with no runtime behavior changes and no compatibility aliases. Rebuild your project in a fresh build directory so stale cached options are cleared.
 
-- Replace `#include <harnesscpp/harnesscpp.hpp>` and `<harnesscpp/...>` with `#include <harness/harness.hpp>` and `<harness/...>` (including `<harness/testing/...>` and `<harness/version.hpp>`).
+- Replace `#include <harnesscpp/harnesscpp.hpp>` and `<harnesscpp/...>` with `#include <harness/harness.hpp>` and `<harness/...>` (including `<harness/version.hpp>`).
 - Replace namespace `harnesscpp::` with `harness::` and version macros `HARNESSCPP_*` with `HARNESS_*`.
-- Replace `find_package(harness-cpp 0.16 ...)` and `harness-cpp::harness-cpp` or `harnesscpp::harnesscpp` with `find_package(harness 0.17 CONFIG REQUIRED)` and `harness::harness` (and `harness::testing` for scripted server support).
+- Replace `find_package(harness-cpp 0.16 ...)` and `harness-cpp::harness-cpp` or `harnesscpp::harnesscpp` with `find_package(harness 0.17 CONFIG REQUIRED)` and `harness::harness`.
 - Rename CMake options `HARNESSCPP_*` to `HARNESS_*` and smoke test environment variables `HARNESSCPP_E2E_*` to `HARNESS_E2E_*`.
 - If your project still uses the asynchronous `send()` and `update()` runtime, stay on [v0.15.0](https://github.com/crybo-rybo/harness.cpp/releases/tag/v0.15.0).
 

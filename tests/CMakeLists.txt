@@ -15,37 +15,15 @@ list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 include(Catch)
 
 # Every public header must compile standalone.
-file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/generated/header_checks")
-function(harness_add_header_checks TARGET LIBRARY PREFIX)
-  add_library("${TARGET}" OBJECT)
-  set_target_properties("${TARGET}" PROPERTIES UNITY_BUILD OFF)
-  target_link_libraries("${TARGET}" PRIVATE "${LIBRARY}" harness_project_options)
-  foreach(HARNESS_HEADER IN LISTS ARGN)
-    get_filename_component(HARNESS_HEADER_NAME "${HARNESS_HEADER}" NAME_WE)
-    string(REGEX REPLACE "^.*include/" "" HARNESS_HEADER_INCLUDE "${HARNESS_HEADER}")
-    set(
-      HARNESS_HEADER_CHECK_SOURCE
-      "${PROJECT_BINARY_DIR}/generated/header_checks/${PREFIX}${HARNESS_HEADER_NAME}.cpp"
-    )
-    file(
-      GENERATE
-      OUTPUT "${HARNESS_HEADER_CHECK_SOURCE}"
-      CONTENT "#include <${HARNESS_HEADER_INCLUDE}>\n"
-    )
-    target_sources("${TARGET}" PRIVATE "${HARNESS_HEADER_CHECK_SOURCE}")
-  endforeach()
-endfunction()
-
-harness_add_header_checks(
-  harness_header_checks harness::harness ""
-  ${HARNESS_CORE_PUBLIC_HEADERS} "${HARNESS_GENERATED_VERSION_HEADER}"
-)
-if(HARNESS_BUILD_TESTING_SUPPORT)
-  harness_add_header_checks(
-    harness_testing_header_checks harness::testing "testing_"
-    ${HARNESS_TESTING_PUBLIC_HEADERS}
-  )
-endif()
+add_library(harness_header_checks OBJECT)
+set_target_properties(harness_header_checks PROPERTIES UNITY_BUILD OFF)
+target_link_libraries(harness_header_checks PRIVATE harness::harness harness_project_options)
+foreach(header IN LISTS HARNESS_PUBLIC_HEADERS HARNESS_GENERATED_VERSION_HEADER)
+  get_filename_component(name "${header}" NAME)
+  set(source "${PROJECT_BINARY_DIR}/generated/header_checks/${name}.cpp")
+  file(GENERATE OUTPUT "${source}" CONTENT "#include <harness/${name}>\n")
+  target_sources(harness_header_checks PRIVATE "${source}")
+endforeach()
 
 add_executable(harness_public_api_contract public_api_contract.cpp)
 target_link_libraries(
@@ -74,7 +52,6 @@ if(PROJECT_IS_TOP_LEVEL)
       "-DHARNESS_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
       "-DHARNESS_BINARY_DIR=${PROJECT_BINARY_DIR}"
       "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
-      "-DTESTING_SUPPORT=${HARNESS_BUILD_TESTING_SUPPORT}"
       "-DSANITIZER=${HARNESS_SANITIZER}"
       "-DDEPENDENCY_PREFIX_PATH=${CMAKE_PREFIX_PATH}"
       "-DDEPENDENCY_DIR=${schemacpp_package_dir}"
@@ -125,47 +102,47 @@ function(harness_add_catch_suite TARGET)
   catch_discover_tests("${TARGET}" ${HARNESS_DISCOVER_ARGS})
 endfunction()
 
+# Share the loopback fixture only between the agent and HTTP tests.
+find_package(Threads REQUIRED)
+add_library(harness_test_server OBJECT support/scripted_server.cpp)
+target_include_directories(harness_test_server PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(
+  harness_test_server
+  PUBLIC Threads::Threads
+  PRIVATE harness_project_options
+)
+target_compile_features(harness_test_server PRIVATE cxx_std_26)
+
 # Synchronous Agent acceptance, dual-dialect, streaming, and TLS suites.
-if(HARNESS_BUILD_TESTING_SUPPORT)
-  harness_add_catch_suite(
-    harness_agent_tests
-    PREFIX "agent."
-    LIBS harness::testing
-    TIMEOUT 15
-    SOURCES
-      agent/agent_acceptance_tests.cpp
-      agent/agent_dialect_streaming_tests.cpp
-  )
+harness_add_catch_suite(
+  harness_agent_tests
+  PREFIX "agent."
+  LIBS harness::harness harness_test_server
+  TIMEOUT 15
+  SOURCES
+    agent/agent_acceptance_tests.cpp
+    agent/agent_dialect_streaming_tests.cpp
+)
 
-  harness_add_catch_suite(
-    harness_testing_tests
-    PREFIX "testing."
-    LIBS harness::testing
-    TIMEOUT 15
-    SOURCES
-      testing/scripted_server_tests.cpp
-  )
-
-  find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  add_executable(harness_agent_tls_probe agent/agent_tls_probe.cpp)
-  target_link_libraries(
-    harness_agent_tls_probe
-    PRIVATE harness::harness harness_project_options
-  )
-  add_test(
-    NAME "agent.self-signed TLS is rejected by default and accepted with ca_bundle or opt-out"
-    COMMAND
-      "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/agent/agent_tls_test.py"
-      --probe "$<TARGET_FILE:harness_agent_tls_probe>"
-      --cert "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-cert.pem"
-      --key "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-key.pem"
-  )
-  set_tests_properties(
-    "agent.self-signed TLS is rejected by default and accepted with ca_bundle or opt-out"
-    PROPERTIES TIMEOUT 15
-  )
-endif()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_executable(harness_agent_tls_probe agent/agent_tls_probe.cpp)
+target_link_libraries(
+  harness_agent_tls_probe
+  PRIVATE harness::harness harness_project_options
+)
+add_test(
+  NAME "agent.self-signed TLS is rejected by default and accepted with ca_bundle or opt-out"
+  COMMAND
+    "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/agent/agent_tls_test.py"
+    --probe "$<TARGET_FILE:harness_agent_tls_probe>"
+    --cert "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-cert.pem"
+    --key "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-key.pem"
+)
+set_tests_properties(
+  "agent.self-signed TLS is rejected by default and accepted with ca_bundle or opt-out"
+  PROPERTIES TIMEOUT 15
+)
 
 # Reflection-free C++23 SSE protocol tests.
 harness_add_catch_suite(
@@ -178,14 +155,10 @@ harness_add_catch_suite(
 )
 
 # Unit tests for JSON text helpers, HTTP policy/blocking errors, and message reflection.
-set(HARNESS_UNIT_LIBS harness::harness CURL::libcurl)
-if(HARNESS_BUILD_TESTING_SUPPORT)
-  set(HARNESS_UNIT_LIBS harness::testing CURL::libcurl)
-endif()
 harness_add_catch_suite(
   harness_unit_tests
   PREFIX "unit."
-  LIBS ${HARNESS_UNIT_LIBS}
+  LIBS harness::harness harness_test_server CURL::libcurl
   INCLUDES "${PROJECT_SOURCE_DIR}/src"
   TIMEOUT 15
   SOURCES
@@ -193,9 +166,6 @@ harness_add_catch_suite(
     unit/json_text_tests.cpp
     unit/message_reflection_tests.cpp
 )
-if(HARNESS_BUILD_TESTING_SUPPORT)
-  target_compile_definitions(harness_unit_tests PRIVATE HARNESS_HAS_SCRIPTED_SERVER)
-endif()
 
 # Provider request encoding, stream decoding, edge cases, and tool boundaries.
 harness_add_catch_suite(

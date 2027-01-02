@@ -14,8 +14,7 @@ status=0
 lint_build_dir="${HARNESS_LINT_BUILD_DIR:-build/lint}"
 cmake -S . -B "${lint_build_dir}" -G Ninja \
   -DCMAKE_CXX_COMPILER="${CXX:-g++-16}" \
-  -DHARNESS_BUILD_TESTS=OFF -DHARNESS_BUILD_EXAMPLES=OFF \
-  -DHARNESS_BUILD_TESTING_SUPPORT=OFF
+  -DHARNESS_BUILD_TESTS=OFF -DHARNESS_BUILD_EXAMPLES=OFF
 json_includes=()
 while IFS= read -r include_dir; do
   if [[ -n "${include_dir}" ]]; then
@@ -63,7 +62,7 @@ if grep -nE '#[[:space:]]*include[[:space:]]*[<"](harness|schemacpp|providers)/|
   status=1
 fi
 
-if git grep --untracked -nE '//[[:space:]]*TODO([^[:alnum:]_]|$)' -- include src testing examples tests |
+if git grep --untracked -nE '//[[:space:]]*TODO([^[:alnum:]_]|$)' -- include src examples tests |
   grep -vE 'https?://|#[0-9]+'; then
   echo "error: TODO comments must link an issue" >&2
   status=1
