@@ -2,7 +2,7 @@
 
 # Build and run the unit and integration tests; no live model needed.
 # PRESET selects dev (default), asan, or tsan. Extra arguments go to ctest,
-# for example -R 'runtime\.'.
+# for example -R '^agent\.'.
 
 set -euo pipefail
 

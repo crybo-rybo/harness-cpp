@@ -56,18 +56,11 @@ using ContentBlock = std::variant<TextBlock, ToolCallBlock, ToolResultBlock>;
 
 /// One committed conversation message.
 ///
-/// Messages are committed transactionally at a turn's successful terminal event, so a
-/// message observed through Conversation::messages() is already part of the history
-/// the next request will send.
+/// Messages are committed transactionally when Agent::run() succeeds, so messages
+/// observed through Agent::messages() are part of the history the next run sends.
 ///
-/// A Message is a reflected value: a host can write one with
-/// schemacpp::encode() and read it back with schemacpp::decode(). That
-/// encoding is the per-message shape of the Conversation::to_json() document, with
-/// `arguments` and `result` spliced as JSON values rather than quoted. Every member
-/// has an initializer, so decode() uses it for absent members by default.
-/// Conversation::from_json() enables `require_all_members` and `canonicalize_json`
-/// to require explicit fields and normalize `arguments` and `result`. harness-cpp then
-/// checks role and block rules.
+/// Message is a reflected value that round-trips through schemacpp::encode() and
+/// schemacpp::decode().
 struct Message {
   /// Author of this message.
   Role role{Role::user};

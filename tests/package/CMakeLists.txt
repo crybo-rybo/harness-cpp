@@ -2,10 +2,39 @@ cmake_minimum_required(VERSION 3.30)
 project(harnesscpp_package_consumer LANGUAGES CXX)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
+set(HARNESSCPP_FIND_ARGS)
+if(HARNESSCPP_PACKAGE_PREFIX)
+  get_filename_component(staged_prefix "${HARNESSCPP_PACKAGE_PREFIX}" ABSOLUTE)
+  unset(harness-cpp_DIR CACHE)
+  set(HARNESSCPP_FIND_ARGS PATHS "${staged_prefix}" NO_DEFAULT_PATH)
+
+  find_package(harness-cpp 0.15 CONFIG QUIET ${HARNESSCPP_FIND_ARGS})
+  if(harness-cpp_FOUND)
+    message(
+      FATAL_ERROR
+      "Staged 0.16 package at ${staged_prefix} must not satisfy find_package(harness-cpp 0.15)"
+    )
+  endif()
+  unset(harness-cpp_DIR CACHE)
+endif()
+
 if(TESTING_SUPPORT)
-  find_package(harness-cpp CONFIG REQUIRED COMPONENTS testing)
+  find_package(harness-cpp 0.16 CONFIG REQUIRED COMPONENTS testing ${HARNESSCPP_FIND_ARGS})
 else()
-  find_package(harness-cpp CONFIG REQUIRED)
+  find_package(harness-cpp 0.16 CONFIG REQUIRED ${HARNESSCPP_FIND_ARGS})
+endif()
+
+if(HARNESSCPP_PACKAGE_PREFIX)
+  cmake_path(
+    IS_PREFIX staged_prefix "${harness-cpp_DIR}" NORMALIZE
+    harnesscpp_from_stage
+  )
+  if(NOT harnesscpp_from_stage)
+    message(
+      FATAL_ERROR
+      "Expected harness-cpp_DIR (${harness-cpp_DIR}) under staged prefix ${staged_prefix}"
+    )
+  endif()
 endif()
 
 # Compile and run the public JSON helpers without the reflection target's flags.

@@ -1,8 +1,7 @@
-#include "core/model.hpp"
-#include "core/provider.hpp"
 #include "fixture_support.hpp"
-#include "kernel/json_text.hpp"
-#include "provider/shared.hpp"
+#include "json_text.hpp"
+#include "providers/provider.hpp"
+#include "providers/shared.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>

@@ -1,7 +1,7 @@
-#include "core/model.hpp"
 #include "fixture_support.hpp"
-#include "kernel/json_text.hpp"
-#include "provider/shared.hpp"
+#include "json_text.hpp"
+#include "providers/provider.hpp"
+#include "providers/shared.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -250,7 +250,6 @@ TEST_CASE("Anthropic stream start handles initial content and rejects bad envelo
       *adapter, "message_start",
       R"({"type":"message_start","message":{"type":"message","content":[],"stop_reason":"refusal","stop_details":{"category":"cyber","explanation":"Declined immediately."},"usage":{}}})",
       immediate_refusal));
-  CHECK(immediate_refusal.semantic_output_consumed);
   REQUIRE(immediate_refusal.response.refusal);
   CHECK(immediate_refusal.response.refusal->detail == "anthropic:cyber");
   CHECK(immediate_refusal.response.refusal->message == "Declined immediately.");
@@ -366,7 +365,6 @@ TEST_CASE("Anthropic stream validates thinking blocks and shows the host none") 
   REQUIRE(thinking.response.thinking.size() == 1);
   CHECK(std::get<ThinkingText>(thinking.response.thinking.front().value).signature ==
         "sig-part2");
-  CHECK_FALSE(thinking.semantic_output_consumed);
 
   constexpr std::array invalid_on_thinking{
       R"({"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"x"}})",
@@ -527,4 +525,19 @@ TEST_CASE("Anthropic stream envelopes and provider errors cover safe categories"
   REQUIRE_FALSE(bad_id);
   CHECK(bad_id.error().provider_detail == "anthropic:overloaded_error");
   CHECK(bad_id.error().provider_request_id.empty());
+
+  const auto oversized_body =
+      std::string{
+          R"({"type":"error","error":{"type":"overloaded_error"},"request_id":")"} +
+      std::string(20'000, 'a') + R"("})";
+  auto oversized_err = decode(*adapter, "error", oversized_body, state);
+  REQUIRE_FALSE(oversized_err);
+  CHECK(oversized_err.error().provider_request_id.empty());
+
+  auto control_err = decode(
+      *adapter, "error",
+      R"({"type":"error","error":{"type":"overloaded_error"},"request_id":"req-\u0001bad"})",
+      state);
+  REQUIRE_FALSE(control_err);
+  CHECK(control_err.error().provider_request_id.empty());
 }

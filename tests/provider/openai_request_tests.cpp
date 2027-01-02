@@ -1,5 +1,5 @@
-#include "core/model.hpp"
 #include "fixture_support.hpp"
+#include "providers/provider.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -17,6 +17,20 @@ namespace {
 using namespace harnesscpp;
 using namespace harnesscpp::detail;
 using namespace harnesscpp::test_fixtures;
+
+[[nodiscard]] const std::vector<RegisteredTool>& default_weather_tools() {
+  static const std::vector<RegisteredTool> tools = [] {
+    std::vector<RegisteredTool> list;
+    list.push_back(RegisteredTool{
+        .name = "weather",
+        .description = "Get weather",
+        .input_schema =
+            schemacpp::Json{.text = R"({"type":"object","required":["city"]})"},
+    });
+    return list;
+  }();
+  return tools;
+}
 
 [[nodiscard]] ModelRequest request() {
   return ModelRequest{
@@ -62,16 +76,7 @@ using namespace harnesscpp::test_fixtures;
                       },
               },
           },
-      .tools = std::make_shared<const std::vector<ToolDefinition>>(
-          std::vector<ToolDefinition>{
-              ToolDefinition{
-                  .name = "weather",
-                  .description = "Get weather",
-                  .input_schema =
-                      schemacpp::Json{.text =
-                                          R"({"type":"object","required":["city"]})"},
-              },
-          }),
+      .tools = default_weather_tools(),
       .sampling =
           SamplingConfig{
               .temperature = 1.5,
@@ -81,7 +86,8 @@ using namespace harnesscpp::test_fixtures;
   };
 }
 
-void require_invalid_request(const Config& value, const ModelRequest& model_request) {
+void require_invalid_request(const AgentConfig& value,
+                             const ModelRequest& model_request) {
   const auto adapter = openai_adapter();
   const auto encoded = adapter->make_request(value, model_request);
   REQUIRE_FALSE(encoded);
@@ -120,12 +126,7 @@ TEST_CASE("OpenAI request omits max_completion_tokens when the sampling value is
 TEST_CASE("OpenAI request sends max_completion_tokens and leaves messages untouched "
           "for every base URL") {
   const auto adapter = openai_adapter();
-  auto model_request = request();
-  model_request.answer_format = std::make_shared<const AnswerFormat>(AnswerFormat{
-      .name = "answer",
-      .schema = {.text = R"({"type":"object","description":"shown"})"},
-      .wire_schema = {.text = R"({"type":"object"})"},
-  });
+  const auto model_request = request();
   constexpr std::array bases{
       "https://api.openai.com/v1",
       "https://unit.openai.azure.com/openai/v1",
@@ -138,7 +139,6 @@ TEST_CASE("OpenAI request sends max_completion_tokens and leaves messages untouc
     REQUIRE(encoded);
     CHECK(encoded->body.contains(R"("max_completion_tokens":64)"));
     CHECK_FALSE(encoded->body.contains(R"("max_tokens")"));
-    CHECK_FALSE(encoded->body.contains("shown"));
   }
 }
 
@@ -202,7 +202,7 @@ TEST_CASE("OpenAI authentication is optional for local servers") {
 TEST_CASE("OpenAI request preserves assistant text-only and tool-only shapes") {
   const auto adapter = openai_adapter();
   auto model_request = request();
-  model_request.system_prompt.clear();
+  model_request.system_prompt = {};
   model_request.messages = {
       Message{.role = Role::assistant,
               .content = {TextBlock{.text = "plain response"}}},
@@ -213,7 +213,7 @@ TEST_CASE("OpenAI request preserves assistant text-only and tool-only shapes") {
                   .arguments = schemacpp::Json{.text = "{}"},
               }}},
   };
-  model_request.tools.reset();
+  model_request.tools = {};
   model_request.sampling.top_p.reset();
 
   const auto encoded = adapter->make_request(openai_config(), model_request);
@@ -257,39 +257,12 @@ TEST_CASE("OpenAI request rejects malformed tool boundary fields") {
   require_invalid_request(openai_config(), invalid);
 
   invalid = request();
-  invalid.tools = std::make_shared<const std::vector<ToolDefinition>>(
-      std::vector<ToolDefinition>{{.name = "",
-                                   .description = "lookup",
-                                   .input_schema = {.text = R"({"type":"object"})"}}});
+  std::vector<RegisteredTool> bad_tools;
+  bad_tools.push_back(RegisteredTool{
+      .name = "",
+      .description = "lookup",
+      .input_schema = {.text = R"({"type":"object"})"},
+  });
+  invalid.tools = bad_tools;
   require_invalid_request(openai_config(), invalid);
-}
-
-TEST_CASE("OpenAI answer format honors strict explicitly and sends beside tools") {
-  const auto adapter = openai_adapter();
-  const schemacpp::Json schema{
-      .text =
-          R"({"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false})"};
-
-  for (const bool strict : {false, true}) {
-    auto format = adapter->answer_format(schema, strict);
-    REQUIRE(format);
-    CHECK(format->strict == strict);
-    CHECK(format->beside_tools);
-    format->name = "answer";
-
-    auto model_request = request();
-    model_request.answer_format =
-        std::make_shared<const AnswerFormat>(std::move(*format));
-    const auto encoded = adapter->make_request(openai_config(), model_request);
-    REQUIRE(encoded);
-    const auto body = json_view(encoded->body);
-    CHECK(body.find("tools"));
-    const auto json_schema = body.at_pointer("/response_format/json_schema");
-    REQUIRE(json_schema);
-    if (strict) {
-      CHECK(json_schema->find("strict")->boolean() == true);
-    } else {
-      CHECK_FALSE(json_schema->find("strict"));
-    }
-  }
 }

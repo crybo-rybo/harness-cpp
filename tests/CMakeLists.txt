@@ -1,27 +1,4 @@
-# harness-cpp's test suites. ctest registers each Catch2 suite under a prefix: runtime.,
-# machine., protocol., provider., transport., integration., tools., and
-# testing. public-api-contract, readme-quickstart, package-smoke, the header
-# checks, the multi-TU links, and the tools.compile-fail.* diagnostics checks
-# are plain tests. Run one suite with `ctest --test-dir build/dev -R 'runtime\.'`
-# and one case with `-R 'event queue coalesces'`.
-#
-# Rules the suites follow:
-# - Test behavior at the seams, not the implementation inside them: the machine,
-#   adapter, and transport interfaces. A test that a refactor of the internals
-#   breaks was coupled to the wrong thing.
-# - Use fakes, not mocks. The scripted server is the fake; it survives refactors
-#   and reads as documentation.
-# - Stay deterministic. No real sleeps, wall-clock time, or network in unit
-#   tests; time is an injected event, so a fake clock tests backoff to the
-#   millisecond. Transport and integration tests use loopback HTTP/TLS servers
-#   through the public API and harnesscpp::testing::ScriptedServer, and wait for a
-#   request, a hold, or a callback, never a sleep. A retry waits in real time, so
-#   a delay test checks a lower bound and an upper bound only to catch a hang.
-# - Each bug fix lands with a regression test, kept permanently.
-# - Test what harness-cpp does. A test that calls only schemacpp:: functions belongs in
-#   schemacpp's repository.
-#
-# The e2e/ smoke needs a live model and runs only through scripts/test-e2e.sh.
+# harness-cpp test suites. Run one suite with `ctest --test-dir build/lean -R '^agent\.'`.
 
 FetchContent_Declare(
   Catch2
@@ -37,14 +14,10 @@ endforeach()
 list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 include(Catch)
 
-# Every public header must compile on its own, so each one becomes a lone
-# translation unit that includes nothing else, on an object target of its own
-# per library. The generated <harnesscpp/version.hpp> lives in the build tree, so the
-# include spelling is derived from the last "include/" in each path.
+# Every public header must compile standalone.
 file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/generated/header_checks")
 function(harnesscpp_add_header_checks TARGET LIBRARY PREFIX)
   add_library("${TARGET}" OBJECT)
-  # Keep one translation unit per header even in a unity build.
   set_target_properties("${TARGET}" PROPERTIES UNITY_BUILD OFF)
   target_link_libraries("${TARGET}" PRIVATE "${LIBRARY}" harnesscpp_project_options)
   foreach(HARNESSCPP_HEADER IN LISTS ARGN)
@@ -81,7 +54,6 @@ target_link_libraries(
 )
 add_test(NAME public-api-contract COMMAND harnesscpp_public_api_contract)
 
-# The README quickstart links to the standalone example that CI compiles.
 add_test(
   NAME readme-quickstart
   COMMAND
@@ -90,11 +62,7 @@ add_test(
     -P "${CMAKE_CURRENT_SOURCE_DIR}/readme_quickstart.cmake"
 )
 
-# Install to an isolated prefix and build a consumer using only exported targets.
-# This catches accidental dependencies on fetched source/build paths.
 if(PROJECT_IS_TOP_LEVEL)
-  # A fetched schema-cpp leaves schema-cpp_DIR NOTFOUND; the consumer then finds
-  # the copy that was installed into the stage prefix.
   set(schemacpp_package_dir "")
   if(schema-cpp_DIR)
     set(schemacpp_package_dir "${schema-cpp_DIR}")
@@ -157,156 +125,79 @@ function(harnesscpp_add_catch_suite TARGET)
   catch_discover_tests("${TARGET}" ${HARNESSCPP_DISCOVER_ARGS})
 endfunction()
 
-harnesscpp_add_catch_suite(
-  harnesscpp_runtime_tests
-  PREFIX "runtime."
-  INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
-  SOURCES
-    runtime/answer_pump_tests.cpp
-    runtime/config_tests.cpp
-    runtime/conversation_persistence_tests.cpp
-    runtime/json_text_tests.cpp
-    runtime/message_reflection_tests.cpp
-    runtime/pump_regression_tests.cpp
-    runtime/queue_tests.cpp
-    runtime/runtime_tests.cpp
-    runtime/tool_dispatch_tests.cpp
-    runtime/tool_pump_tests.cpp
-    runtime/tool_registry_tests.cpp
-    runtime/worker_tests.cpp
-)
-
-# These suites run against harness-cpp::testing's scripted server.
+# Synchronous Agent acceptance, dual-dialect, streaming, and TLS suites.
 if(HARNESSCPP_BUILD_TESTING_SUPPORT)
-  # This suite is a consumer of harness-cpp::testing: it reaches the runtime only through
-  # the installed public surface, so it links no private include directory.
+  harnesscpp_add_catch_suite(
+    harnesscpp_agent_tests
+    PREFIX "agent."
+    LIBS harness-cpp::testing
+    TIMEOUT 15
+    SOURCES
+      agent/agent_acceptance_tests.cpp
+      agent/agent_dialect_streaming_tests.cpp
+  )
+
   harnesscpp_add_catch_suite(
     harnesscpp_testing_tests
     PREFIX "testing."
     LIBS harness-cpp::testing
-    INCLUDES "${PROJECT_SOURCE_DIR}/tests"
     TIMEOUT 15
     SOURCES
       testing/scripted_server_tests.cpp
-      testing/typed_answer_tests.cpp
-  )
-
-  # The offline examples check the exchange and signal failure with their exit code.
-  if(HARNESSCPP_BUILD_EXAMPLES)
-    add_test(
-      NAME "testing.deferred tools example"
-      COMMAND harnesscpp_deferred_tools_example
-    )
-    add_test(
-      NAME "testing.scripted consumer example"
-      COMMAND harnesscpp_scripted_testing_example
-    )
-    add_test(
-      NAME "testing.typed payloads example"
-      COMMAND harnesscpp_typed_payloads_example
-    )
-    set_tests_properties(
-      "testing.deferred tools example" "testing.scripted consumer example"
-      "testing.typed payloads example"
-      PROPERTIES TIMEOUT 15
-    )
-  endif()
-
-  harnesscpp_add_catch_suite(
-    harnesscpp_transport_tests
-    PREFIX "transport."
-    LIBS harness-cpp::testing
-    INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
-    TIMEOUT 15
-    SOURCES
-      transport/curl_transport_tests.cpp
-      transport/transport_policy_tests.cpp
-  )
-
-  # The suite drives the public API against harness-cpp::testing's scripted server, so
-  # it has no private include directory.
-  harnesscpp_add_catch_suite(
-    harnesscpp_harness_integration_tests
-    PREFIX "integration."
-    LIBS harness-cpp::testing
-    INCLUDES "${PROJECT_SOURCE_DIR}/tests"
-    TIMEOUT 15
-    SOURCES
-      integration/cancel_tests.cpp
-      integration/claude_loop_tests.cpp
-      integration/concurrency_tests.cpp
-      integration/conversation_config_tests.cpp
-      integration/curl_harness_tests.cpp
-      integration/deferred_tool_tests.cpp
-      integration/harness_edge_tests.cpp
-      integration/harness_tests.cpp
-      integration/openai_integration_tests.cpp
-      integration/persistence_during_turn_tests.cpp
-      integration/provider_failure_tests.cpp
-      integration/retry_timing_tests.cpp
-      integration/runtime_edge_tests.cpp
-      integration/tool_loop_tests.cpp
   )
 
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  add_executable(harnesscpp_tls_probe integration/tls_probe.cpp)
+  add_executable(harnesscpp_agent_tls_probe agent/agent_tls_probe.cpp)
   target_link_libraries(
-    harnesscpp_tls_probe
+    harnesscpp_agent_tls_probe
     PRIVATE harness-cpp::harness-cpp harnesscpp_project_options
   )
-  # The self-signed key is a disposable test key that protects nothing.
   add_test(
-    NAME "integration.self-signed TLS is rejected unless explicitly disabled"
+    NAME "agent.self-signed TLS is rejected by default and accepted with ca_bundle or opt-out"
     COMMAND
       "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/integration/tls_server_test.py"
-      --probe "$<TARGET_FILE:harnesscpp_tls_probe>"
+      "${CMAKE_CURRENT_SOURCE_DIR}/agent/agent_tls_test.py"
+      --probe "$<TARGET_FILE:harnesscpp_agent_tls_probe>"
       --cert "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-cert.pem"
       --key "${PROJECT_SOURCE_DIR}/tests/fixtures/tls/self-signed-key.pem"
   )
   set_tests_properties(
-    "integration.self-signed TLS is rejected unless explicitly disabled"
+    "agent.self-signed TLS is rejected by default and accepted with ca_bundle or opt-out"
     PROPERTIES TIMEOUT 15
   )
 endif()
 
-# The turn machine includes the public message model, whose blocks carry P3394
-# annotations, so its tests are C++26 and take the machine from harnesscpp itself.
-harnesscpp_add_catch_suite(
-  harnesscpp_turn_machine_tests
-  PREFIX "machine."
-  INCLUDES "${PROJECT_SOURCE_DIR}/src"
-  SOURCES
-    machine/retry_tests.cpp
-    machine/tool_budget_tests.cpp
-    machine/tool_loop_tests.cpp
-    machine/turn_machine_tests.cpp
-    machine/typed_answer_tests.cpp
-)
-
-# The end-to-end smoke drives a live Anthropic or OpenAI-compatible server
-# through the public API. It is a plain executable with no ctest registration on
-# purpose: scripts/test-e2e.sh builds and runs it on demand.
-# No per-commit gate depends on a live model.
-add_executable(harnesscpp_e2e_smoke EXCLUDE_FROM_ALL e2e/live_smoke.cpp)
-set_target_properties(
-  harnesscpp_e2e_smoke
-  PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/e2e"
-)
-target_link_libraries(
-  harnesscpp_e2e_smoke
-  PRIVATE harness-cpp::harness-cpp harnesscpp_project_options
-)
-
+# Reflection-free C++23 SSE protocol tests.
 harnesscpp_add_catch_suite(
   harnesscpp_sse_tests
   PREFIX "protocol."
   CXX_STANDARD 23
-  LIBS harnesscpp_kernel
+  LIBS harnesscpp_c23
   INCLUDES "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/src"
   SOURCES protocol/sse_tests.cpp
 )
 
+# Unit tests for JSON text helpers, HTTP policy/blocking errors, and message reflection.
+set(HARNESSCPP_UNIT_LIBS harness-cpp::harness-cpp CURL::libcurl)
+if(HARNESSCPP_BUILD_TESTING_SUPPORT)
+  set(HARNESSCPP_UNIT_LIBS harness-cpp::testing CURL::libcurl)
+endif()
+harnesscpp_add_catch_suite(
+  harnesscpp_unit_tests
+  PREFIX "unit."
+  LIBS ${HARNESSCPP_UNIT_LIBS}
+  INCLUDES "${PROJECT_SOURCE_DIR}/src"
+  TIMEOUT 15
+  SOURCES
+    unit/http_policy_tests.cpp
+    unit/json_text_tests.cpp
+    unit/message_reflection_tests.cpp
+)
+if(HARNESSCPP_BUILD_TESTING_SUPPORT)
+  target_compile_definitions(harnesscpp_unit_tests PRIVATE HARNESSCPP_HAS_SCRIPTED_SERVER)
+endif()
+
+# Provider request encoding, stream decoding, edge cases, and tool boundaries.
 harnesscpp_add_catch_suite(
   harnesscpp_provider_tests
   PREFIX "provider."
@@ -315,7 +206,6 @@ harnesscpp_add_catch_suite(
     "HARNESSCPP_ANTHROPIC_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/anthropic\""
     "HARNESSCPP_OPENAI_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/openai\""
   SOURCES
-    provider/answer_schema_tests.cpp
     provider/anthropic_edge_tests.cpp
     provider/openai_request_tests.cpp
     provider/openai_stream_tests.cpp
@@ -325,25 +215,14 @@ harnesscpp_add_catch_suite(
     provider/tool_boundary_tests.cpp
 )
 
-file(
-  GLOB
-  HARNESSCPP_TOOL_TEST_SOURCES
-  CONFIGURE_DEPENDS
-  "${CMAKE_CURRENT_SOURCE_DIR}/tools/*.cpp"
+# Reflected tool registration, dispatch, multi-TU link order, and compile-fail diagnostics.
+harnesscpp_add_catch_suite(
+  harnesscpp_tool_tests
+  PREFIX "tools."
+  INCLUDES "${PROJECT_SOURCE_DIR}/src"
+  SOURCES tools/tool_tests.cpp
 )
-if(HARNESSCPP_TOOL_TEST_SOURCES)
-  harnesscpp_add_catch_suite(
-    harnesscpp_tool_tests
-    PREFIX "tools."
-    INCLUDES "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests"
-    SOURCES ${HARNESSCPP_TOOL_TEST_SOURCES}
-  )
-endif()
 
-# A registration must generate code from the declarations its own translation
-# unit sees (a namespace's tools, a function's parameter names and annotations),
-# however the linker orders the units, so the same program is linked in both
-# orders.
 foreach(HARNESSCPP_LINK_ORDER IN ITEMS a_then_b b_then_a)
   if(HARNESSCPP_LINK_ORDER STREQUAL "a_then_b")
     set(HARNESSCPP_MULTI_TU_UNITS tools_a.cpp tools_b.cpp)
@@ -386,57 +265,23 @@ function(
 endfunction()
 
 harnesscpp_add_compile_fail_test(
-  unsupported-arguments
-  unsupported_arguments.cpp
-  "does not satisfy schemacpp::ToolArguments: UnsupportedArguments::value: char is a character type"
-)
-
-# Reflected tool declarations: each rejection names the function, member, or
-# namespace at fault and the reason.
-harnesscpp_add_compile_fail_test(
-  toolbox-without-tools
-  toolbox_without_tools.cpp
-  "Lamp does not satisfy schemacpp::Toolbox: Lamp declares no function annotated with schemacpp::tool"
-)
-harnesscpp_add_compile_fail_test(
   tool-on-non-function
   tool_on_non_function.cpp
   "harnesscpp::ToolRegistry::add<^^lamp_tools>(): lamp_tools::brightness carries schemacpp::tool, which applies to functions"
 )
 harnesscpp_add_compile_fail_test(
-  borrowed-toolbox
-  borrowed_toolbox.cpp
-  "Lamp is passed as an lvalue: ToolRegistry::add(Toolbox&&) takes ownership of a toolbox"
+  unsupported-parameter
+  unsupported_parameter.cpp
+  "char is a character type"
 )
-# A pre-bound source that add() cannot adopt is refused with the rule, in any
-# position, not by a failed copy deep in the standard library.
-foreach(HARNESSCPP_BAD_SOURCE IN ITEMS borrowed foreign)
-  harnesscpp_add_compile_fail_test(
-    ${HARNESSCPP_BAD_SOURCE}-tool-source
-    ${HARNESSCPP_BAD_SOURCE}_tool_source.cpp
-    "ToolRegistry::add takes ownership of pre-bound schemacpp tools: every argument must be a BoundTool, a std::vector of them or a ToolSet, bound with no context or with harnesscpp::ToolCallContext, and moved in with std::move"
-  )
-endforeach()
-# A typed answer is always a JSON object, so an answer type is held to ToolArguments.
-harnesscpp_add_compile_fail_test(
-  scalar-answer
-  scalar_answer.cpp
-  "int does not satisfy schemacpp::ToolArguments: int is not a plain aggregate"
+
+# Live smoke executable (built on demand only, never run under ctest).
+add_executable(harnesscpp_e2e_smoke EXCLUDE_FROM_ALL e2e/live_smoke.cpp)
+set_target_properties(
+  harnesscpp_e2e_smoke
+  PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/e2e"
 )
-# A type that the providers' strict modes cannot describe names the member at fault.
-harnesscpp_add_compile_fail_test(
-  strict-answer
-  strict_answer.cpp
-  "Inventory has no strict schema: Inventory::counts"
-)
-# Deferred reflected tool handlers must take ToolReply<T> and return void.
-harnesscpp_add_compile_fail_test(
-  deferred-wrong-signature
-  deferred_wrong_signature.cpp
-  "last parameter must be harnesscpp::ToolReply<T>"
-)
-harnesscpp_add_compile_fail_test(
-  deferred-non-void-return
-  deferred_non_void_return.cpp
-  "a deferred tool handler must return void and resolve through"
+target_link_libraries(
+  harnesscpp_e2e_smoke
+  PRIVATE harness-cpp::harness-cpp harnesscpp_project_options
 )

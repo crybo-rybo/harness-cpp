@@ -1,4 +1,4 @@
-#include <harnesscpp/tool_registry.hpp>
+#include <harnesscpp/tool.hpp>
 
 namespace lamp_tools {
 [[= schemacpp::tool{"Switch the lamp on"}]] inline bool switch_on() { return true; }

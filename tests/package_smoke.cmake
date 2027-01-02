@@ -29,6 +29,7 @@ run(
   "${CMAKE_COMMAND}" -S "${HARNESSCPP_SOURCE_DIR}/tests/package" -B "${work_dir}/consumer"
   -G Ninja -C "${work_dir}/dependency-paths.cmake"
   "-DCMAKE_CXX_COMPILER=${CXX_COMPILER}" ${dependency_dir_flag}
+  "-DHARNESSCPP_PACKAGE_PREFIX=${prefix}"
   "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DTESTING_SUPPORT=${TESTING_SUPPORT}"
   "-DSANITIZER=${SANITIZER}"
 )
@@ -45,4 +46,4 @@ run(
   -DHARNESSCPP_FETCH_SCHEMACPP=OFF -DHARNESSCPP_BUILD_TESTS=OFF -DHARNESSCPP_BUILD_EXAMPLES=OFF
   "-DHARNESSCPP_BUILD_TESTING_SUPPORT=${TESTING_SUPPORT}"
 )
-run("${CMAKE_COMMAND}" --build "${work_dir}/installed-dependency" --target harnesscpp_kernel)
+run("${CMAKE_COMMAND}" --build "${work_dir}/installed-dependency" --target harnesscpp_c23)

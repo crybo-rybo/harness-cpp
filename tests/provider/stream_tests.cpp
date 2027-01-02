@@ -1,7 +1,6 @@
-#include "core/model.hpp"
-#include "core/provider.hpp"
 #include "fixture_support.hpp"
-#include "kernel/sse.hpp"
+#include "providers/provider.hpp"
+#include "sse.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <memory>
@@ -70,7 +69,6 @@ TEST_CASE("Anthropic stream decoder preserves deltas, usage, and completion") {
   CHECK(completed.usage.input_tokens == 12);
   CHECK(completed.usage.output_tokens == 3);
   CHECK(completed.provider_request_id == "req_stream_header");
-  CHECK(state.semantic_output_consumed);
   CHECK(state.completed);
 }
 

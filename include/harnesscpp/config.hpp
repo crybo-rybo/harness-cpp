@@ -5,16 +5,17 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
-/// Public C++26 API for the harness-cpp runtime.
+/// Public C++26 API for the harness-cpp synchronous agent library.
 namespace harnesscpp {
 
-/// Selects the wire protocol used by a Harness.
+/// Wire protocol used by an Agent.
 enum class ProviderDialect : std::uint8_t {
   /// Anthropic Messages API.
   anthropic,
-  /// The supported OpenAI-compatible Chat Completions subset.
+  /// OpenAI-compatible Chat Completions API.
   openai_compatible,
 };
 
@@ -22,226 +23,145 @@ enum class ProviderDialect : std::uint8_t {
 enum class ReasoningMode : std::uint8_t {
   /// Omit reasoning controls and use the provider or model default.
   provider_default,
-  /// Request that reasoning be disabled. Only the OpenAI-compatible dialect
-  /// supports this; Harness::create() rejects it for the Anthropic dialect.
+  /// Request that reasoning be disabled (OpenAI-compatible dialect only).
   disabled,
 };
 
-/// What a turn does when a model response requests tools past Config::max_tool_rounds.
-enum class ToolRoundLimitPolicy : std::uint8_t {
-  /// Fail the turn with ErrorCategory::max_tool_rounds and roll the Conversation
-  /// back, discarding the rounds that already ran.
-  fail,
-  /// Complete the turn: commit the executed rounds and the final response's text,
-  /// drop that response's tool-call blocks, and report
-  /// FinishReason::tool_round_limit with the dropped calls in
-  /// Completion::unexecuted_tool_calls.
-  complete,
+/// Provider-neutral reason a model response stopped.
+enum class FinishReason : std::uint8_t {
+  /// The model completed normally.
+  completed,
+  /// The token limit or context window cut plain text short.
+  length,
+  /// Internal to the loop; a Reply never carries this value.
+  tool_use,
+  /// The provider supplied no recognized finish reason.
+  unknown,
+};
+
+/// Returns the enumerator's name, such as "length".
+[[nodiscard]] std::string_view to_string(FinishReason reason) noexcept;
+
+/// Token usage reported by the provider, accumulated across all rounds of a run.
+struct Usage {
+  /// Tokens consumed by provider input, including cached and cache-write counts.
+  std::uint64_t input_tokens{};
+  /// Tokens emitted by provider output.
+  std::uint64_t output_tokens{};
+  /// Input tokens read from the provider's prompt cache.
+  std::uint64_t cached_input_tokens{};
+  /// Input tokens written to Anthropic's prompt cache. Always zero for OpenAI.
+  std::uint64_t cache_write_input_tokens{};
 };
 
 /// Sampling parameters sent with each model request.
-///
-/// Values are validated for the selected provider dialect: Config::sampling by
-/// Harness::create(), ConversationConfig::sampling by Harness::send().
 struct SamplingConfig {
-  /// Optional sampling temperature.
-  ///
-  /// When unset, the field is omitted from provider requests so the provider,
-  /// server, or model default applies. When set, its valid range is dialect-specific:
-  /// `[0, 1]` for the Anthropic dialect and `[0, 2]` for the OpenAI-compatible
-  /// dialect. Current Claude models reject any value, so leave it unset for them.
+  /// Optional sampling temperature ([0, 1] Anthropic, [0, 2] OpenAI-compatible).
   std::optional<double> temperature{};
-  /// Optional nucleus-sampling probability. Current Claude models reject it too.
+  /// Optional nucleus-sampling probability ((0, 1] Anthropic, [0, 1] OpenAI).
   std::optional<double> top_p{};
-  /// Optional maximum number of output tokens requested from the provider. A
-  /// reasoning model's reasoning counts toward it.
-  ///
-  /// Plain text cut off at the limit completes with FinishReason::length. A response
-  /// that the limit leaves unusable, such as half a tool call, fails the turn with
-  /// ErrorCategory::resource_limit.
-  ///
-  /// Defaults to 4096, including when only other sampling fields are initialized.
-  /// The Anthropic Messages API requires this field. OpenAI-compatible servers
-  /// receive it as `max_completion_tokens` when set. Reset it to use the server
-  /// default there. Both dialects reject zero.
+  /// Optional output token limit. Required and nonzero for Anthropic; defaults to
+  /// 4096. OpenAI-compatible sends `max_completion_tokens` when set.
   std::optional<std::uint32_t> max_tokens{4096};
-  /// Optional sampling seed, for repeatable experiments against one server.
-  ///
-  /// The OpenAI-compatible dialect sends it as `seed` when set and omits the field
-  /// when unset. The Anthropic Messages API has no seed, so the Anthropic dialect
-  /// rejects a set value rather than drop it silently. Repeatability is the
-  /// server's to provide, not harness-cpp's: the same seed, model, prompt, and sampling
-  /// values often reproduce an output on one server, but servers treat the seed as
-  /// best-effort, and nothing carries across models, servers, or their versions.
+  /// Optional sampling seed (OpenAI-compatible dialect only).
   std::optional<std::uint32_t> seed{};
 };
 
-/// Retry limits and exponential-backoff settings for transient failures.
-struct RetryPolicy {
-  /// Maximum number of attempts for one model request, including the first attempt.
-  std::uint32_t max_attempts{3};
-  /// Backoff before the second attempt.
-  std::chrono::milliseconds initial_backoff{250};
-  /// Maximum backoff harness-cpp chooses between attempts. A longer delay that the
-  /// server asks for with `Retry-After` is waited out in full.
-  std::chrono::milliseconds max_backoff{10'000};
-  /// Maximum elapsed retry window for one model request, counted from its first
-  /// attempt. When the next attempt would start after it, the turn fails at once;
-  /// Error::retry_after then holds the delay the server asked for, if any.
-  std::chrono::milliseconds max_elapsed{30'000};
-  /// Fractional random variation applied to calculated backoffs.
-  double jitter_ratio{0.2};
-};
-
-/// Time bounds for network operations.
+/// Time bounds for blocking HTTP requests.
+///
+/// Enforced through libcurl easy-handle options (`CURLOPT_CONNECTTIMEOUT_MS`,
+/// `CURLOPT_LOW_SPEED_LIMIT`/`CURLOPT_LOW_SPEED_TIME`, and `CURLOPT_TIMEOUT_MS`).
+/// On libcurl builds without an asynchronous resolver (threaded resolver or c-ares),
+/// synchronous DNS resolution may exceed `connect` or `transfer`.
 struct TransportTimeouts {
-  /// Maximum time allowed to establish a connection, including name resolution.
+  /// Maximum time allowed to establish a connection, including name resolution
+  /// when libcurl uses an asynchronous resolver.
   std::chrono::milliseconds connect{10'000};
-  /// Maximum time the response may stay silent. The transfer fails when no bytes
-  /// arrive for this long, including while waiting for the first byte. Curl applies
-  /// this in whole seconds; sub-second values round up to one second. Curl compares
-  /// a rolling average rather than a strict gap, so a stall is reported some seconds
-  /// after this bound rather than exactly at it.
-  ///
-  /// Local servers can spend minutes processing a long prompt before the first
-  /// token; raise this bound for that deployment rather than disabling it.
+  /// Maximum time a response may stay below 1 byte/second before failing (rounded
+  /// up to whole seconds, minimum 1 s, via libcurl's low-speed timer). A peer that
+  /// trickles at least 1 byte/second satisfies this check; set `transfer` to cap
+  /// total wall-clock duration.
   std::chrono::milliseconds idle{120'000};
-  /// Optional maximum time for one whole HTTP transfer. Unset means the transfer is
-  /// bounded only by `idle`, `connect`, and the configured byte limits, which is the
-  /// right default for streaming responses of unknown length.
+  /// Optional total wall-clock limit for one HTTP transfer (including DNS, connect,
+  /// and response streaming).
   std::optional<std::chrono::milliseconds> transfer{};
 };
 
-/// Memory and admission limits applied by a Harness.
+/// One HTTP header appended verbatim to every provider request.
+struct HttpHeader {
+  /// Non-empty RFC 7230 token.
+  std::string name{};
+  /// RFC 9110 field value (no control bytes other than horizontal tab).
+  std::string value{};
+};
+
+/// Finite payload and memory limits enforced by an Agent.
 ///
-/// Every limit must be nonzero; zero is rejected by Harness::create().
-struct ResourceLimits {
-  /// Maximum accepted turns that may be active or queued in one Harness.
-  std::size_t max_pending_turns{64};
+/// Every limit must be nonzero; zero is rejected by Agent::create().
+struct AgentLimits {
   /// Maximum bytes in one decoded server-sent event.
   std::size_t max_sse_event_bytes{std::size_t{256} * 1024};
   /// Maximum cumulative response bytes accepted for one HTTP transfer.
   std::size_t max_response_bytes{std::size_t{8} * 1024 * 1024};
-  /// Maximum serialized argument bytes across a tool call.
+  /// Maximum serialized argument bytes across a single tool call.
   std::size_t max_tool_arguments_bytes{std::size_t{1024} * 1024};
   /// Maximum serialized result bytes returned by one tool.
   std::size_t max_tool_result_bytes{std::size_t{4} * 1024 * 1024};
-  /// Maximum queued callback payload bytes retained for one turn: the text
-  /// deltas, tool-call batches, and error diagnostics awaiting delivery.
-  /// Completion payloads are charged to max_conversation_bytes instead, so a
-  /// completion that fits the Conversation limit is always deliverable. At least
-  /// 4096, of which 2048 are kept for the diagnostic of a failed turn.
-  std::size_t max_queued_event_bytes_per_turn{std::size_t{2} * 1024 * 1024};
-  /// Maximum Conversation payload bytes, including the system prompt, text, tool
-  /// identifiers and names, and serialized arguments/results. JSON envelope syntax
-  /// and allocator overhead are excluded. The limit covers committed history plus
-  /// the pending exchange and is checked by the Harness, not by from_json(). Claude's
-  /// intra-turn reasoning is bounded separately up to the remaining turn budget so it
-  /// does not take committed bytes from tool results or completions, and is dropped at
-  /// the end of the turn. Conversation::keep_last_turns() makes room.
+  /// Maximum payload bytes retained in the Agent's conversation, including
+  /// system_prompt, committed history, and the staged exchange of an active run.
   std::size_t max_conversation_bytes{std::size_t{16} * 1024 * 1024};
-  /// Maximum model requests in flight at once in one Harness. Further requests wait
-  /// and go out first come, first served. A turn that waits for a retry or for a tool
-  /// takes no place. Lower it for a server that answers one request at a time: a
-  /// request that waits inside such a server uses up TransportTimeouts::idle.
-  std::size_t max_concurrent_requests{4};
 };
 
-/// One HTTP request header appended verbatim to every provider request.
-struct HttpHeader {
-  /// Header name. Must be a non-empty RFC 7230 token.
-  std::string name{};
-  /// Header value. Must contain no control characters other than tab.
-  std::string value{};
-};
-
-/// Complete configuration used to create a Harness.
-///
-/// This is a designated-initializer-friendly value type. Changing dialects or pointing
-/// at a local OpenAI-compatible server requires configuration changes only.
-struct Config {
+/// Configuration for creating a synchronous Agent.
+struct AgentConfig {
   /// Provider base URL or supported full endpoint.
   std::string base_url{};
-  /// Provider credential. May be empty for an unauthenticated local server.
+  /// Provider credential. Required for Anthropic; optional for local OpenAI servers.
   std::string api_key{};
-  /// Provider-specific model identifier. A ConversationConfig can name another.
+  /// Provider-specific model identifier.
   std::string model{};
-  /// Wire protocol selected for this Harness.
-  ProviderDialect dialect{ProviderDialect::anthropic};
-  /// Sampling parameters; max_tokens defaults to 4096. A ConversationConfig can
-  /// override individual fields.
+  /// Wire protocol selected for this Agent.
+  ProviderDialect dialect{ProviderDialect::openai_compatible};
+  /// Optional system instructions sent at the start of every request.
+  std::string system_prompt{};
+  /// Sampling parameters sent with each model request.
   SamplingConfig sampling{};
   /// Reasoning behavior requested from the provider.
   ReasoningMode reasoning_mode{ReasoningMode::provider_default};
-  /// Retry behavior for transient pre-output failures.
-  RetryPolicy retry{};
-  /// Network time bounds.
+  /// Network time bounds for each blocking HTTP transfer.
   TransportTimeouts timeouts{};
-  /// Admission and memory limits.
-  ResourceLimits limits{};
-  /// Maximum tool-call rounds in one turn.
+  /// Payload and memory bounds.
+  AgentLimits limits{};
+  /// Maximum tool-call rounds permitted in one Agent::run() call. Must be nonzero.
   std::uint32_t max_tool_rounds{8};
-  /// Maximum tool calls dispatched to handlers in one turn, across every round.
-  ///
-  /// max_tool_rounds cannot bound this on its own, because one response may request
-  /// many calls. Once the budget is exhausted, follow-up requests
-  /// disable further tool calls at the wire level (`tool_choice: "none"` for
-  /// OpenAI-compatible, `{"type": "none"}` for Anthropic) while keeping the declared
-  /// tools intact for conversation history; an endpoint that rejects `tool_choice:
-  /// "none"` will fail the follow-up request and roll back the turn. Calls past the
-  /// limit within a batch, or from a server that ignores the wire-level
-  /// choice, are refused with a fixed model-visible message instead of running their
-  /// handler, and the turn continues. Unset means unlimited; zero is rejected by
-  /// Harness::create() and Harness::validate().
-  std::optional<std::uint32_t> max_tool_calls_per_turn{};
-  /// What happens when a response requests tools past max_tool_rounds.
-  ///
-  /// The default fails the turn, which rolls back every round that already ran even
-  /// though their handlers already changed host state. ToolRoundLimitPolicy::complete
-  /// keeps host state and history in agreement instead.
-  ToolRoundLimitPolicy tool_round_limit{ToolRoundLimitPolicy::fail};
-  /// Whether HTTPS peer certificates are verified.
-  ///
-  /// Disabling verification is intended only for explicitly trusted development
-  /// endpoints.
+  /// Maximum total tool calls permitted across all rounds of one Agent::run() call.
+  /// Must be nonzero. A model batch exceeding the remaining call budget fails before
+  /// any handler in that batch runs.
+  std::uint32_t max_tool_calls_per_run{32};
+  /// Whether HTTPS peer certificates are verified. Defaults to true.
   bool tls_verify_peer{true};
-  /// Path to a PEM CA bundle used to verify the provider's certificate, for private
-  /// or corporate CAs.
-  ///
-  /// Empty uses libcurl's default trust store. Supplying a bundle is the supported
-  /// way to reach an internally signed endpoint; it does not require disabling
-  /// tls_verify_peer.
+  /// Optional PEM CA bundle path used instead of libcurl's default trust store.
   std::string ca_bundle_path{};
-  /// Proxy URL passed to libcurl, for example "http://proxy.internal:3128".
-  ///
-  /// Empty leaves libcurl's default behavior, which honors the http_proxy family of
-  /// environment variables.
+  /// Optional proxy URL passed to libcurl.
   std::string proxy{};
-  /// Headers appended verbatim to every request after the dialect's own headers.
-  ///
-  /// Names that collide with a harness-cpp-managed header are rejected by
-  /// Harness::create() and Harness::validate().
+  /// Extra HTTP headers appended verbatim after harness-cpp's own headers.
   std::vector<HttpHeader> extra_headers{};
-  /// For OpenAI-compatible servers that cannot combine tools and structured outputs.
-  /// When a typed turn offers tools, wait until the model stops calling them or
-  /// reaches a call or round limit, then request the answer without tools. This
-  /// can cost an extra request. With no tools, the first request asks for the answer.
-  bool defer_answer_format{false};
-  /// Whether requests ask Claude to cache their prompt, so that the next tool round or
-  /// turn reads what it repeats at a tenth of the input price or less.
-  ///
-  /// Opt-in (`false` by default): what a request adds is written to the cache for five
-  /// minutes at 1.25 times the input price. Enable it for multi-round or multi-turn
-  /// Anthropic workloads whose prompts are followed up within five minutes, and leave
-  /// it off for one-shot prompts or Anthropic-compatible endpoints that reject a
-  /// top-level `cache_control`. Claude leaves a prompt below the model's minimum size
-  /// uncached, at no extra cost.
-  ///
-  /// Only the Anthropic dialect supports this; Harness::create() and
-  /// Harness::validate() reject `prompt_caching = true` with the OpenAI-compatible
-  /// dialect, whose servers cache on their own. Usage reports what was read and
-  /// written.
-  bool prompt_caching{false};
+};
+
+/// Successful result of one synchronous Agent::run() call.
+struct Reply {
+  /// Final assistant text.
+  std::string text{};
+  /// Provider-neutral finish reason of the final model response.
+  FinishReason finish_reason{FinishReason::unknown};
+  /// Provider-reported token usage accumulated across all rounds in this run.
+  Usage usage{};
+  /// Sanitized provider request identifier for the final response, if any.
+  std::string provider_request_id{};
+  /// Tool rounds executed before the final response.
+  std::uint32_t tool_round_count{};
+  /// Total tool calls issued by the model across those rounds.
+  std::uint32_t tool_call_count{};
 };
 
 } // namespace harnesscpp
