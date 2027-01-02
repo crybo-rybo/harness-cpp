@@ -25,12 +25,17 @@ if(DEPENDENCY_DIR)
 endif()
 run("${CMAKE_COMMAND}" --install "${HARNESS_BINARY_DIR}" --prefix "${prefix}" --config "${CONFIG}")
 
+file(GLOB_RECURSE test_files "${prefix}/*harness_testing*" "${prefix}/include/harness/testing/*")
+if(test_files)
+  message(FATAL_ERROR "Test support must not be installed: ${test_files}")
+endif()
+
 run(
   "${CMAKE_COMMAND}" -S "${HARNESS_SOURCE_DIR}/tests/package" -B "${work_dir}/consumer"
   -G Ninja -C "${work_dir}/dependency-paths.cmake"
   "-DCMAKE_CXX_COMPILER=${CXX_COMPILER}" ${dependency_dir_flag}
   "-DHARNESS_PACKAGE_PREFIX=${prefix}"
-  "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DTESTING_SUPPORT=${TESTING_SUPPORT}"
+  "-DCMAKE_BUILD_TYPE=${CONFIG}"
   "-DSANITIZER=${SANITIZER}"
 )
 run("${CMAKE_COMMAND}" --build "${work_dir}/consumer")
@@ -44,6 +49,5 @@ run(
   "-DCMAKE_CXX_COMPILER=${CXX_COMPILER}" ${dependency_dir_flag}
   "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DHARNESS_SANITIZER=${SANITIZER}"
   -DHARNESS_FETCH_SCHEMACPP=OFF -DHARNESS_BUILD_TESTS=OFF -DHARNESS_BUILD_EXAMPLES=OFF
-  "-DHARNESS_BUILD_TESTING_SUPPORT=${TESTING_SUPPORT}"
 )
 run("${CMAKE_COMMAND}" --build "${work_dir}/installed-dependency" --target harness_c23)

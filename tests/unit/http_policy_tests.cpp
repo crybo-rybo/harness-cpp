@@ -1,5 +1,6 @@
 #include "error.hpp"
 #include "http.hpp"
+#include "support/scripted_server.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -12,10 +13,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-
-#ifdef HARNESS_HAS_SCRIPTED_SERVER
-#include <harness/testing/scripted_server.hpp>
-#endif
 
 namespace {
 
@@ -326,17 +323,15 @@ TEST_CASE("request ID sanitizer bounds length, drops unsafe or key-bearing IDs, 
         "req_safe-1.2): try again");
 }
 
-#ifdef HARNESS_HAS_SCRIPTED_SERVER
 TEST_CASE("blocking http_post enforces max_response_bytes and transfer timeout") {
   using namespace std::chrono_literals;
-  auto server = harness::testing::ScriptedServer::create();
-  REQUIRE(server);
+  test_support::ScriptedServer server;
 
   // 1) Oversized response fails with resource_limit.
-  server->enqueue({.body_chunks = {std::string(512, 'a')}});
+  server.enqueue(std::string(512, 'a'));
   auto oversized = harness::detail::http_post(
       {
-          .url = server->url() + "/v1/chat/completions",
+          .url = server.url() + "/v1/chat/completions",
           .body = "{}",
           .max_response_bytes = 256,
       },
@@ -345,10 +340,10 @@ TEST_CASE("blocking http_post enforces max_response_bytes and transfer timeout")
   CHECK(oversized.error().category == ErrorCategory::resource_limit);
 
   // 2) Held response times out under transfer timeout.
-  server->enqueue({.hold = true});
+  server.enqueue({.after_release = "never sent"});
   auto timed_out = harness::detail::http_post(
       {
-          .url = server->url() + "/v1/chat/completions",
+          .url = server.url() + "/v1/chat/completions",
           .body = "{}",
           .timeouts = {.connect = 2s, .idle = 2s, .transfer = 200ms},
       },
@@ -356,5 +351,5 @@ TEST_CASE("blocking http_post enforces max_response_bytes and transfer timeout")
   REQUIRE_FALSE(timed_out);
   CHECK(timed_out.error().category == ErrorCategory::network);
   CHECK(timed_out.error().message == "transfer timed out");
+  CHECK(server.requests().size() == 2);
 }
-#endif
