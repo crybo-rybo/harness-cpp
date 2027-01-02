@@ -7,23 +7,23 @@
 #include <cstddef>
 #include <cstdint>
 #include <curl/curl.h>
-#include <harnesscpp/error.hpp>
+#include <harness/error.hpp>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
 
-#ifdef HARNESSCPP_HAS_SCRIPTED_SERVER
-#include <harnesscpp/testing/scripted_server.hpp>
+#ifdef HARNESS_HAS_SCRIPTED_SERVER
+#include <harness/testing/scripted_server.hpp>
 #endif
 
 namespace {
 
-using harnesscpp::ErrorCategory;
-using harnesscpp::HttpHeader;
-namespace http_policy = harnesscpp::detail::http_policy;
+using harness::ErrorCategory;
+using harness::HttpHeader;
+namespace http_policy = harness::detail::http_policy;
 
-void check_category(const harnesscpp::Error& error, const ErrorCategory category,
+void check_category(const harness::Error& error, const ErrorCategory category,
                     const bool retryable, const char* message) {
   CHECK(error.category == category);
   CHECK(error.retryable == retryable);
@@ -33,14 +33,14 @@ void check_category(const harnesscpp::Error& error, const ErrorCategory category
 } // namespace
 
 TEST_CASE("HTTP request validation rejects incomplete requests") {
-  harnesscpp::detail::BodyChunkSink body_sink{
-      [](std::string_view) -> harnesscpp::Status { return {}; }};
-  auto request = harnesscpp::detail::HttpRequest{
+  harness::detail::BodyChunkSink body_sink{
+      [](std::string_view) -> harness::Status { return {}; }};
+  auto request = harness::detail::HttpRequest{
       .url = "https://example.invalid/messages",
   };
   CHECK(http_policy::validate_request(request, body_sink));
 
-  harnesscpp::detail::BodyChunkSink missing_sink;
+  harness::detail::BodyChunkSink missing_sink;
   auto result = http_policy::validate_request(request, missing_sink);
   REQUIRE_FALSE(result);
   CHECK(result.error().category == ErrorCategory::invalid_state);
@@ -63,10 +63,10 @@ TEST_CASE("HTTP timeout validation requires positive bounds") {
   CHECK(http_policy::validate_timeouts({}));
   CHECK(http_policy::validate_timeouts({.transfer = 1ms}));
   for (const auto& timeouts : {
-           harnesscpp::TransportTimeouts{.connect = 0ms},
-           harnesscpp::TransportTimeouts{.idle = 0ms},
-           harnesscpp::TransportTimeouts{.transfer = 0ms},
-           harnesscpp::TransportTimeouts{.transfer = -1ms},
+           harness::TransportTimeouts{.connect = 0ms},
+           harness::TransportTimeouts{.idle = 0ms},
+           harness::TransportTimeouts{.transfer = 0ms},
+           harness::TransportTimeouts{.transfer = -1ms},
        }) {
     const auto result = http_policy::validate_timeouts(timeouts);
     REQUIRE_FALSE(result);
@@ -210,7 +210,7 @@ TEST_CASE("provider detail policy accepts only bounded structured identifiers") 
 }
 
 TEST_CASE("curl error classification prefers callback error and maps transfer codes") {
-  const harnesscpp::Error callback{
+  const harness::Error callback{
       .category = ErrorCategory::tool,
       .retryable = true,
       .message = "consumer failed",
@@ -259,35 +259,35 @@ TEST_CASE("curl error classification prefers callback error and maps transfer co
 
 TEST_CASE("secret redaction cleans control bytes, respects short token boundaries, "
           "and bounds provider_message") {
-  harnesscpp::Error error{
+  harness::Error error{
       .category = ErrorCategory::network,
       .message = "key sk-sec\x01ret-12345 leaked",
       .provider_detail = "openai:sk-sec\x01ret-12345",
       .provider_message = "\x1b[31m  bad\r\nkey\tsk-sec\x01ret-12345  ",
       .provider_request_id = "req-sk-sec\x01ret-12345",
   };
-  harnesscpp::detail::redact_error(error, "sk-secret-12345");
+  harness::detail::redact_error(error, "sk-secret-12345");
   CHECK(error.message == "key [redacted] leaked");
   CHECK(error.provider_detail.empty());
   CHECK(error.provider_request_id.empty());
   CHECK(error.provider_message == "[31m  bad key [redacted]");
-  const auto described = harnesscpp::describe(error);
+  const auto described = harness::describe(error);
   CHECK_FALSE(described.contains("sk-secret-12345"));
   CHECK(described.contains("[redacted]"));
 
   // Short secret (<8 chars) only matches on non-alphanumeric boundaries.
-  harnesscpp::Error short_key{
+  harness::Error short_key{
       .category = ErrorCategory::network,
       .provider_message = "example x and x!",
   };
-  harnesscpp::detail::redact_error(short_key, "x");
+  harness::detail::redact_error(short_key, "x");
   CHECK(short_key.provider_message == "example [redacted] and [redacted]!");
 }
 
 TEST_CASE("request ID sanitizer bounds length, drops unsafe or key-bearing IDs, "
           "and preserves safe IDs") {
-  using harnesscpp::detail::maximum_request_id_bytes;
-  using harnesscpp::detail::sanitize_request_id;
+  using harness::detail::maximum_request_id_bytes;
+  using harness::detail::sanitize_request_id;
 
   CHECK(sanitize_request_id("req_011CPY-test.1:2/3+a=", "sk-secret-12345") ==
         "req_011CPY-test.1:2/3+a=");
@@ -305,15 +305,15 @@ TEST_CASE("request ID sanitizer bounds length, drops unsafe or key-bearing IDs, 
 
   // describe() also drops oversized or control-bearing request IDs even on raw Errors,
   // and cleans CRLF, tabs, C0/C1 controls, invalid UTF-8, and trailing spaces.
-  const harnesscpp::Error huge{
+  const harness::Error huge{
       .category = ErrorCategory::protocol,
       .message = "boom\r\n\t\x1b\xc2\x85\xffok  ",
       .provider_message = "caf\xc3\xa9\nline2  ",
       .provider_request_id = std::string(20'000, 'x'),
   };
-  CHECK(harnesscpp::describe(huge) == "protocol: boom  ok  : caf\xc3\xa9 line2");
+  CHECK(harness::describe(huge) == "protocol: boom  ok  : caf\xc3\xa9 line2");
 
-  const harnesscpp::Error safe{
+  const harness::Error safe{
       .category = ErrorCategory::network,
       .http_status = 503,
       .message = "overloaded",
@@ -321,38 +321,38 @@ TEST_CASE("request ID sanitizer bounds length, drops unsafe or key-bearing IDs, 
       .provider_message = "try again",
       .provider_request_id = "req_safe-1.2",
   };
-  CHECK(harnesscpp::describe(safe) ==
+  CHECK(harness::describe(safe) ==
         "network: overloaded (HTTP 503, anthropic:overloaded_error, request "
         "req_safe-1.2): try again");
 }
 
-#ifdef HARNESSCPP_HAS_SCRIPTED_SERVER
+#ifdef HARNESS_HAS_SCRIPTED_SERVER
 TEST_CASE("blocking http_post enforces max_response_bytes and transfer timeout") {
   using namespace std::chrono_literals;
-  auto server = harnesscpp::testing::ScriptedServer::create();
+  auto server = harness::testing::ScriptedServer::create();
   REQUIRE(server);
 
   // 1) Oversized response fails with resource_limit.
   server->enqueue({.body_chunks = {std::string(512, 'a')}});
-  auto oversized = harnesscpp::detail::http_post(
+  auto oversized = harness::detail::http_post(
       {
           .url = server->url() + "/v1/chat/completions",
           .body = "{}",
           .max_response_bytes = 256,
       },
-      [](std::string_view) -> harnesscpp::Status { return {}; });
+      [](std::string_view) -> harness::Status { return {}; });
   REQUIRE_FALSE(oversized);
   CHECK(oversized.error().category == ErrorCategory::resource_limit);
 
   // 2) Held response times out under transfer timeout.
   server->enqueue({.hold = true});
-  auto timed_out = harnesscpp::detail::http_post(
+  auto timed_out = harness::detail::http_post(
       {
           .url = server->url() + "/v1/chat/completions",
           .body = "{}",
           .timeouts = {.connect = 2s, .idle = 2s, .transfer = 200ms},
       },
-      [](std::string_view) -> harnesscpp::Status { return {}; });
+      [](std::string_view) -> harness::Status { return {}; });
   REQUIRE_FALSE(timed_out);
   CHECK(timed_out.error().category == ErrorCategory::network);
   CHECK(timed_out.error().message == "transfer timed out");

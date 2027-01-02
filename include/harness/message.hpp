@@ -7,7 +7,7 @@
 #include <variant>
 #include <vector>
 
-namespace harnesscpp {
+namespace harness {
 
 /// Author of a committed message.
 enum class Role : std::uint8_t {
@@ -64,9 +64,9 @@ using ContentBlock = std::variant<TextBlock, ToolCallBlock, ToolResultBlock>;
 struct Message {
   /// Author of this message.
   Role role{Role::user};
-  /// Ordered content blocks, as the provider dialect reported or harness-cpp produced
+  /// Ordered content blocks, as the provider dialect reported or harness.cpp produced
   /// them.
   std::vector<ContentBlock> content{};
 };
 
-} // namespace harnesscpp
+} // namespace harness

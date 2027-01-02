@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
-#include <harnesscpp/harnesscpp.hpp>
-#include <harnesscpp/testing/scripted_server.hpp>
-#include <harnesscpp/testing/streams.hpp>
+#include <harness/harness.hpp>
+#include <harness/testing/scripted_server.hpp>
+#include <harness/testing/streams.hpp>
 #include <optional>
 #include <schemacpp/json.hpp>
 #include <string>
@@ -12,16 +12,16 @@
 
 namespace {
 
-using harnesscpp::Agent;
-using harnesscpp::AgentConfig;
-using harnesscpp::ErrorCategory;
-using harnesscpp::FinishReason;
-using harnesscpp::ProviderDialect;
-using harnesscpp::testing::openai_error_body;
-using harnesscpp::testing::openai_text_stream;
-using harnesscpp::testing::openai_tool_stream;
-using harnesscpp::testing::ScriptedResponse;
-using harnesscpp::testing::ScriptedServer;
+using harness::Agent;
+using harness::AgentConfig;
+using harness::ErrorCategory;
+using harness::FinishReason;
+using harness::ProviderDialect;
+using harness::testing::openai_error_body;
+using harness::testing::openai_text_stream;
+using harness::testing::openai_tool_stream;
+using harness::testing::ScriptedResponse;
+using harness::testing::ScriptedServer;
 
 struct OrderRecorder {
   int call_count{0};
@@ -613,7 +613,7 @@ TEST_CASE("Agent::create validates config and defaults TLS verification on") {
       .api_key = "anthropic-test-key",
       .model = "claude-test",
       .dialect = ProviderDialect::anthropic,
-      .reasoning_mode = harnesscpp::ReasoningMode::disabled,
+      .reasoning_mode = harness::ReasoningMode::disabled,
   });
   REQUIRE(!disabled_reasoning.has_value());
   CHECK(disabled_reasoning.error().category == ErrorCategory::invalid_config);

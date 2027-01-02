@@ -13,10 +13,10 @@ namespace echo_tools {
 [[= schemacpp::tool{"Echo a quantity"}]] std::int32_t echo(std::int32_t quantity);
 } // namespace echo_tools
 
-harnesscpp::Status register_inventory_from_b(harnesscpp::ToolRegistry& registry) {
+harness::Status register_inventory_from_b(harness::ToolRegistry& registry) {
   return registry.add<^^inventory_tools>();
 }
 
-harnesscpp::Status register_echo_from_b(harnesscpp::ToolRegistry& registry) {
+harness::Status register_echo_from_b(harness::ToolRegistry& registry) {
   return registry.add<^^echo_tools::echo>();
 }

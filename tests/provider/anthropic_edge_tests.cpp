@@ -5,7 +5,7 @@
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
-#include <harnesscpp/config.hpp>
+#include <harness/config.hpp>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -13,9 +13,9 @@
 #include <variant>
 #include <vector>
 namespace {
-using namespace harnesscpp;
-using namespace harnesscpp::detail;
-using namespace harnesscpp::test_fixtures;
+using namespace harness;
+using namespace harness::detail;
+using namespace harness::test_fixtures;
 [[nodiscard]] ProviderDecodeState text_state(const ProviderAdapter& adapter) {
   ProviderDecodeState state;
   start_anthropic_message(adapter, state);

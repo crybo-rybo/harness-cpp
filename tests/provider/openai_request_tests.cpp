@@ -14,9 +14,9 @@
 
 namespace {
 
-using namespace harnesscpp;
-using namespace harnesscpp::detail;
-using namespace harnesscpp::test_fixtures;
+using namespace harness;
+using namespace harness::detail;
+using namespace harness::test_fixtures;
 
 [[nodiscard]] const std::vector<RegisteredTool>& default_weather_tools() {
   static const std::vector<RegisteredTool> tools = [] {

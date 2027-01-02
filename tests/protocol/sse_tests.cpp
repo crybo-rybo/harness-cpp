@@ -2,15 +2,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
-#include <harnesscpp/error.hpp>
+#include <harness/error.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace {
 
-using harnesscpp::detail::SseEvent;
-using harnesscpp::detail::SseParser;
+using harness::detail::SseEvent;
+using harness::detail::SseParser;
 
 constexpr auto stream = std::string_view{": keepalive\r\n"
                                          "event: alpha\r\n"
@@ -41,9 +41,9 @@ parse_chunks(const std::vector<std::string_view>& chunks) {
   };
 }
 
-void check_resource_limit(const harnesscpp::Status& status) {
+void check_resource_limit(const harness::Status& status) {
   REQUIRE_FALSE(status);
-  CHECK(status.error().category == harnesscpp::ErrorCategory::resource_limit);
+  CHECK(status.error().category == harness::ErrorCategory::resource_limit);
   CHECK(status.error().message == "SSE event exceeds the configured byte limit");
 }
 

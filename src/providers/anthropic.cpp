@@ -19,7 +19,7 @@
 #include <variant>
 #include <vector>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -705,4 +705,4 @@ std::unique_ptr<ProviderAdapter> make_provider_adapter(const ProviderDialect dia
   std::unreachable();
 }
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

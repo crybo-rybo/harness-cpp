@@ -3,27 +3,27 @@
 # To work on both libraries at once, set FETCHCONTENT_SOURCE_DIR_SCHEMA-CPP to your
 # schema-cpp checkout. New codec, schema, or binding behavior belongs there, not
 # worked around here.
-set(HARNESSCPP_SCHEMACPP_MIN_VERSION 0.12.0)
-option(HARNESSCPP_FETCH_SCHEMACPP "Fetch schema-cpp when no package is available" ON)
+set(HARNESS_SCHEMACPP_MIN_VERSION 0.12.0)
+option(HARNESS_FETCH_SCHEMACPP "Fetch schema-cpp when no package is available" ON)
 
 # Releases before 0.12 define only the schemacpp:: names. Fetching beside one would
 # define its targets twice, so say what is wrong instead.
 if(TARGET schemacpp::schemacpp AND NOT TARGET schema-cpp::schema-cpp)
   message(
     FATAL_ERROR
-    "The parent project supplies a schemacpp older than ${HARNESSCPP_SCHEMACPP_MIN_VERSION}. harness-cpp needs schema-cpp ${HARNESSCPP_SCHEMACPP_MIN_VERSION}, which defines schema-cpp::schema-cpp."
+    "The parent project supplies a schemacpp older than ${HARNESS_SCHEMACPP_MIN_VERSION}. harness.cpp needs schema-cpp ${HARNESS_SCHEMACPP_MIN_VERSION}, which defines schema-cpp::schema-cpp."
   )
 endif()
 
 if(NOT TARGET schema-cpp::schema-cpp)
-  find_package(schema-cpp ${HARNESSCPP_SCHEMACPP_MIN_VERSION} CONFIG QUIET)
+  find_package(schema-cpp ${HARNESS_SCHEMACPP_MIN_VERSION} CONFIG QUIET)
 endif()
 
 if(NOT TARGET schema-cpp::schema-cpp)
-  if(NOT HARNESSCPP_FETCH_SCHEMACPP)
+  if(NOT HARNESS_FETCH_SCHEMACPP)
     message(
       FATAL_ERROR
-      "schema-cpp ${HARNESSCPP_SCHEMACPP_MIN_VERSION} is required. Set CMAKE_PREFIX_PATH or schema-cpp_DIR to its installation, or enable HARNESSCPP_FETCH_SCHEMACPP."
+      "schema-cpp ${HARNESS_SCHEMACPP_MIN_VERSION} is required. Set CMAKE_PREFIX_PATH or schema-cpp_DIR to its installation, or enable HARNESS_FETCH_SCHEMACPP."
     )
   endif()
 
@@ -31,7 +31,7 @@ if(NOT TARGET schema-cpp::schema-cpp)
     # Dependency tests and examples belong to schema-cpp's own repository.
     set(SCHEMACPP_BUILD_TESTS OFF)
     set(SCHEMACPP_BUILD_EXAMPLES OFF)
-    set(SCHEMACPP_SANITIZER ${HARNESSCPP_SANITIZER})
+    set(SCHEMACPP_SANITIZER ${HARNESS_SANITIZER})
     FetchContent_Declare(
       schema-cpp
       GIT_REPOSITORY https://github.com/crybo-rybo/schema-cpp.git

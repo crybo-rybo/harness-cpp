@@ -7,9 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
-#include <harnesscpp/harnesscpp.hpp>
-#include <harnesscpp/testing/scripted_server.hpp>
-#include <harnesscpp/testing/streams.hpp>
+#include <harness/harness.hpp>
+#include <harness/testing/scripted_server.hpp>
+#include <harness/testing/streams.hpp>
 #include <netinet/in.h>
 #include <string>
 #include <string_view>
@@ -21,12 +21,12 @@
 #include <vector>
 
 using namespace std::chrono_literals;
-using harnesscpp::Agent;
-using harnesscpp::AgentConfig;
-using harnesscpp::ErrorCategory;
-using harnesscpp::ProviderDialect;
-using harnesscpp::testing::ScriptedResponse;
-using harnesscpp::testing::ScriptedServer;
+using harness::Agent;
+using harness::AgentConfig;
+using harness::ErrorCategory;
+using harness::ProviderDialect;
+using harness::testing::ScriptedResponse;
+using harness::testing::ScriptedServer;
 
 static_assert(std::is_move_constructible_v<ScriptedServer>);
 static_assert(!std::is_copy_constructible_v<ScriptedServer>);
@@ -135,7 +135,7 @@ struct RoundTrip {
 TEST_CASE("close_after_chunks cuts the response and fails the run without committing") {
   auto server = start_server();
   server.enqueue({
-      .body_chunks = split_before(harnesscpp::testing::anthropic_text_stream("partial"),
+      .body_chunks = split_before(harness::testing::anthropic_text_stream("partial"),
                                   "event: message_delta"),
       .close_after_chunks = 1,
   });
@@ -171,17 +171,15 @@ TEST_CASE("scripted error bodies supply sanitized provider tokens for 429 and 40
   auto server = start_server();
   server.enqueue({
       .status = 429,
-      .body_chunks = {harnesscpp::testing::openai_error_body(429,
-                                                             "rate_limit_exceeded")},
+      .body_chunks = {harness::testing::openai_error_body(429, "rate_limit_exceeded")},
   });
   server.enqueue({
       .status = 401,
-      .body_chunks = {harnesscpp::testing::openai_error_body(401, "invalid_api_key")},
+      .body_chunks = {harness::testing::openai_error_body(401, "invalid_api_key")},
   });
   server.enqueue({
       .status = 401,
-      .body_chunks = {harnesscpp::testing::anthropic_error_body(
-          "authentication_error")},
+      .body_chunks = {harness::testing::anthropic_error_body("authentication_error")},
   });
 
   auto openai =
@@ -212,20 +210,20 @@ TEST_CASE("scripted Anthropic and OpenAI bodies round-trip text and arguments ne
           "escaping") {
   const auto anthropic = round_trip(
       ProviderDialect::anthropic,
-      harnesscpp::testing::anthropic_tool_stream(
+      harness::testing::anthropic_tool_stream(
           {{.id = R"(call_"a")", .name = "lookup", .arguments = pretty_arguments}},
           R"(msg_"tools")"),
-      harnesscpp::testing::anthropic_text_stream(tricky_text, R"(msg_"text")",
-                                                 R"(req_"id")"));
+      harness::testing::anthropic_text_stream(tricky_text, R"(msg_"text")",
+                                              R"(req_"id")"));
   CHECK(anthropic.text == tricky_text);
   CHECK(anthropic.city == expected_city);
 
   const auto openai = round_trip(
       ProviderDialect::openai_compatible,
-      harnesscpp::testing::openai_tool_stream(
+      harness::testing::openai_tool_stream(
           {{.id = R"(call_"a")", .name = "lookup", .arguments = pretty_arguments}},
           R"(chatcmpl_"tools")"),
-      harnesscpp::testing::openai_text_stream(tricky_text, R"(chatcmpl_"text")"));
+      harness::testing::openai_text_stream(tricky_text, R"(chatcmpl_"text")"));
   CHECK(openai.text == tricky_text);
   CHECK(openai.city == expected_city);
 }
@@ -254,7 +252,7 @@ TEST_CASE("destroying the server does not wait on a client that stopped reading"
 
 TEST_CASE("raw_response sends verbatim wire bytes and honors hold") {
   auto server = start_server();
-  const auto stream = harnesscpp::testing::anthropic_text_stream("raw answer");
+  const auto stream = harness::testing::anthropic_text_stream("raw answer");
   server.enqueue({
       .hold = true,
       .raw_response = "HTTP/1.1 200 Raw\r\n"
@@ -281,10 +279,10 @@ TEST_CASE("raw_response sends verbatim wire bytes and honors hold") {
 
 TEST_CASE("match routes responses and releases to the matching request body") {
   auto server = start_server();
-  auto beta = answer(harnesscpp::testing::anthropic_text_stream("for beta"));
+  auto beta = answer(harness::testing::anthropic_text_stream("for beta"));
   beta.match = "beta";
   beta.hold = true;
-  auto any = answer(harnesscpp::testing::anthropic_text_stream("for anyone"));
+  auto any = answer(harness::testing::anthropic_text_stream("for anyone"));
   any.hold = true;
   server.enqueue(beta);
   server.enqueue(any);

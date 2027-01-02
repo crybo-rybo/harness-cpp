@@ -4,7 +4,7 @@
 
 #include <utility>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 namespace {
 
 [[nodiscard]] Error size_error() {
@@ -127,4 +127,4 @@ void SseParser::dispatch(std::vector<SseEvent>& events) {
   has_data_ = false;
 }
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

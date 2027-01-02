@@ -1,6 +1,6 @@
 # Reference
 
-This page covers provider setup, practical limits, reflected tool signatures, and optional offline testing for `harness-cpp`. Core public types live in `namespace harnesscpp` and are available through `<harnesscpp/harnesscpp.hpp>`. Optional scripted-server helpers live in `namespace harnesscpp::testing` under `include/harnesscpp/testing/`.
+This page covers provider setup, practical limits, reflected tool signatures, and optional offline testing for `harness.cpp`. Core public types live in `namespace harness` and are available through `<harness/harness.hpp>`. Optional scripted-server helpers live in `namespace harness::testing` under `include/harness/testing/`.
 
 ## Providers and limits
 
@@ -31,40 +31,40 @@ Claude models may emit signed `thinking` and `redacted_thinking` blocks during a
 - `TransportTimeouts` maps to blocking libcurl easy-handle options. `idle` uses `CURLOPT_LOW_SPEED_LIMIT` of 1 byte per second rounded up to whole seconds, so a peer trickling at least 1 byte per second stays alive unless `transfer` is also set. On libcurl builds without an asynchronous resolver, synchronous DNS lookup may exceed `connect` or `transfer`.
 - `Agent::create()` checks the runtime libcurl library and requires version 7.84 or newer built with `CURL_VERSION_THREADSAFE` for thread-safe global initialization.
 - `tls_verify_peer` defaults to `true`. Pass `ca_bundle_path` to trust a custom PEM CA bundle, or set `tls_verify_peer = false` only for local testing.
-- `AgentConfig::api_key` is redacted from every error leaving `Agent::run()`. In prose fields such as `Error::message` and `Error::provider_message`, keys shorter than 8 bytes are replaced only on non-alphanumeric token boundaries so short local placeholders do not corrupt ordinary words. Provider request IDs are bounded to 256 safe ASCII characters with secret-bearing or unsafe IDs dropped. Use `harnesscpp::describe(error)` for a single-line sanitized diagnostic.
+- `AgentConfig::api_key` is redacted from every error leaving `Agent::run()`. In prose fields such as `Error::message` and `Error::provider_message`, keys shorter than 8 bytes are replaced only on non-alphanumeric token boundaries so short local placeholders do not corrupt ordinary words. Provider request IDs are bounded to 256 safe ASCII characters with secret-bearing or unsafe IDs dropped. Use `harness::describe(error)` for a single-line sanitized diagnostic.
 
 ### Optional live smoke binary
 
 The repository includes an optional on-demand smoke binary in [tests/e2e/live_smoke.cpp](../tests/e2e/live_smoke.cpp) driven by [scripts/test-e2e.sh](../scripts/test-e2e.sh). CTest and CI never run it.
 
 ```sh
-HARNESSCPP_E2E_BASE_URL=http://127.0.0.1:11434/v1 \
-HARNESSCPP_E2E_MODEL=qwen2.5:7b ./scripts/test-e2e.sh
+HARNESS_E2E_BASE_URL=http://127.0.0.1:11434/v1 \
+HARNESS_E2E_MODEL=qwen2.5:7b ./scripts/test-e2e.sh
 ```
 
-Set `HARNESSCPP_E2E_DIALECT=anthropic` and `HARNESSCPP_E2E_API_KEY` to target Anthropic.
+Set `HARNESS_E2E_DIALECT=anthropic` and `HARNESS_E2E_API_KEY` to target Anthropic.
 
 ## Tool signatures and schema-cpp
 
 Annotate free functions, static member functions, or functions inside a namespace with `[[= schemacpp::tool{"..."}]]` and register them with `ToolRegistry::add<^^entity>()`. Each `add()` call is atomic and rejects duplicate or invalid tool names without modifying the registry.
 
-- Take `const harnesscpp::ToolCallContext&` as the first parameter if a tool needs `call_id`, `tool_name`, `round`, or `index`.
+- Take `const harness::ToolCallContext&` as the first parameter if a tool needs `call_id`, `tool_name`, `round`, or `index`.
 - Return any `schema-cpp`-encodable value, or return `schemacpp::Result<T>` to report a recoverable failure via `schemacpp::fail(model_message, host_detail)`. Only `model_message` is sent back to the model. Host details and thrown C++ exceptions never leave the process toward the model.
 - Pass `schemacpp::SchemaMode::standard` (default), `compact`, or `strict` as the second template argument of `add()`. `strict` also sends `"strict":true` on the wire tool definition.
 - Call `ToolRegistry::to_json()` to inspect the version-1 JSON manifest of registered tools offline.
 - Tool arguments from the model are validated as canonical JSON objects with duplicate keys rejected at any depth. `std::vector<std::byte>` parameters and results travel as Base64 text, so size `max_tool_arguments_bytes` and `max_tool_result_bytes` accordingly.
 
-Refer to the [schema-cpp v0.12.0 guide](https://github.com/crybo-rybo/schema-cpp/blob/v0.12.0/docs/guide.md) for supported C++ types and annotations. CMake resolves `schema-cpp` from parent-project targets first, then an installed `schema-cpp` package (`schema-cpp_DIR` or `CMAKE_PREFIX_PATH`), and finally fetches [v0.12.0](https://github.com/crybo-rybo/schema-cpp/releases/tag/v0.12.0) unless `HARNESSCPP_FETCH_SCHEMACPP=OFF` or `FETCHCONTENT_SOURCE_DIR_SCHEMA-CPP` is set.
+Refer to the [schema-cpp v0.12.0 guide](https://github.com/crybo-rybo/schema-cpp/blob/v0.12.0/docs/guide.md) for supported C++ types and annotations. CMake resolves `schema-cpp` from parent-project targets first, then an installed `schema-cpp` package (`schema-cpp_DIR` or `CMAKE_PREFIX_PATH`), and finally fetches [v0.12.0](https://github.com/crybo-rybo/schema-cpp/releases/tag/v0.12.0) unless `HARNESS_FETCH_SCHEMACPP=OFF` or `FETCHCONTENT_SOURCE_DIR_SCHEMA-CPP` is set.
 
 ## Optional scripted testing
 
-`harness-cpp::testing` provides `harnesscpp::testing::ScriptedServer` in [include/harnesscpp/testing/scripted_server.hpp](../include/harnesscpp/testing/scripted_server.hpp) and SSE builders in [include/harnesscpp/testing/streams.hpp](../include/harnesscpp/testing/streams.hpp) for deterministic offline tests over loopback HTTP.
+`harness::testing` provides `harness::testing::ScriptedServer` in [include/harness/testing/scripted_server.hpp](../include/harness/testing/scripted_server.hpp) and SSE builders in [include/harness/testing/streams.hpp](../include/harness/testing/streams.hpp) for deterministic offline tests over loopback HTTP.
 
-`HARNESSCPP_BUILD_TESTING_SUPPORT` defaults to `HARNESSCPP_BUILD_TESTS`. Normal consumers building with tests off do not build `harnesscpp_testing` or link `Threads`. Pass `-DHARNESSCPP_BUILD_TESTING_SUPPORT=ON` when installing if you want the optional component, then request it in CMake.
+`HARNESS_BUILD_TESTING_SUPPORT` defaults to `HARNESS_BUILD_TESTS`. Normal consumers building with tests off do not build `harness_testing` or link `Threads`. Pass `-DHARNESS_BUILD_TESTING_SUPPORT=ON` when installing if you want the optional component, then request it in CMake.
 
 ```cmake
-find_package(harness-cpp 0.16 CONFIG REQUIRED COMPONENTS testing)
-target_link_libraries(my_tests PRIVATE harness-cpp::testing)
+find_package(harness 0.17 CONFIG REQUIRED COMPONENTS testing)
+target_link_libraries(my_tests PRIVATE harness::testing)
 ```
 
 See [tests/agent/agent_acceptance_tests.cpp](../tests/agent/agent_acceptance_tests.cpp) for complete offline loopback examples.

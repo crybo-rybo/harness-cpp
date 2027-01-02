@@ -1,12 +1,12 @@
 #pragma once
 
 #include <cstddef>
-#include <harnesscpp/error.hpp>
+#include <harness/error.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 
 struct SseEvent {
   std::string name{};
@@ -36,4 +36,4 @@ private:
   bool after_carriage_return_{false};
 };
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

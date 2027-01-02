@@ -4,7 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <harnesscpp/tool.hpp>
+#include <harness/tool.hpp>
 #include <iterator>
 #include <schemacpp/codec.hpp>
 #include <schemacpp/error.hpp>
@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-namespace harnesscpp {
+namespace harness {
 namespace {
 
 // Keep tool results within schemacpp's JSON depth bound when embedded in requests.
@@ -207,4 +207,4 @@ Result<ToolResultBlock> dispatch_tool(const std::span<const RegisteredTool> tool
 }
 
 } // namespace detail
-} // namespace harnesscpp
+} // namespace harness

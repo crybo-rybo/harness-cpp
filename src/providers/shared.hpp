@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
-#include <harnesscpp/config.hpp>
+#include <harness/config.hpp>
 #include <memory>
 #include <optional>
 #include <schemacpp/annotations.hpp>
@@ -22,7 +22,7 @@
 #include <variant>
 #include <vector>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 
 [[nodiscard]] std::unique_ptr<ProviderAdapter> make_anthropic_adapter();
 [[nodiscard]] std::unique_ptr<ProviderAdapter> make_openai_adapter();
@@ -273,4 +273,4 @@ inline void append_text_delta(std::string& dst, std::string text,
   return {};
 }
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

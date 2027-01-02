@@ -1,14 +1,14 @@
 #pragma once
 
 #include <functional>
-#include <harnesscpp/config.hpp>
-#include <harnesscpp/error.hpp>
-#include <harnesscpp/message.hpp>
-#include <harnesscpp/tool.hpp>
+#include <harness/config.hpp>
+#include <harness/error.hpp>
+#include <harness/message.hpp>
+#include <harness/tool.hpp>
 #include <string_view>
 #include <vector>
 
-namespace harnesscpp {
+namespace harness {
 
 /// Synchronous single-conversation agent that runs HTTP, streaming callbacks, and
 /// tools on the caller's thread.
@@ -77,4 +77,4 @@ private:
   bool active_{false};
 };
 
-} // namespace harnesscpp
+} // namespace harness

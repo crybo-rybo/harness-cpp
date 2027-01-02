@@ -1,12 +1,12 @@
 #pragma once
 
 #if !defined(__cpp_impl_reflection)
-#error "harness-cpp requires a compiler implementing P2996 (GCC 16.2 or newer)"
+#error "harness.cpp requires a compiler implementing P2996 (GCC 16.2 or newer)"
 #endif
 
 #include <cstddef>
 #include <cstdint>
-#include <harnesscpp/error.hpp>
+#include <harness/error.hpp>
 #include <meta>
 #include <schemacpp/decode_options.hpp>
 #include <schemacpp/diagnostics.hpp>
@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-namespace harnesscpp {
+namespace harness {
 
 /// Identity of the tool call a reflected function is servicing.
 ///
@@ -111,7 +111,7 @@ template <std::meta::info Entity, schemacpp::SchemaMode Mode, typename Tools>
 Status ToolRegistry::add(const schemacpp::DecodeOptions options) {
   constexpr std::string_view problem =
       schemacpp::tools_diagnostic<Entity, ToolCallContext>(
-          "harnesscpp::ToolRegistry::add");
+          "harness::ToolRegistry::add");
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
     return {};
@@ -128,4 +128,4 @@ Status ToolRegistry::add(const schemacpp::DecodeOptions options) {
   }
 }
 
-} // namespace harnesscpp
+} // namespace harness

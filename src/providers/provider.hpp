@@ -3,10 +3,10 @@
 #include "http.hpp"
 
 #include <cstddef>
-#include <harnesscpp/config.hpp>
-#include <harnesscpp/error.hpp>
-#include <harnesscpp/message.hpp>
-#include <harnesscpp/tool.hpp>
+#include <harness/config.hpp>
+#include <harness/error.hpp>
+#include <harness/message.hpp>
+#include <harness/tool.hpp>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -16,7 +16,7 @@
 #include <variant>
 #include <vector>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 
 // Anthropic reasoning blocks carried verbatim within a single run and dropped on
 // commit.
@@ -192,4 +192,4 @@ public:
 [[nodiscard]] std::unique_ptr<ProviderAdapter>
 make_provider_adapter(ProviderDialect dialect);
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

@@ -3,15 +3,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <harnesscpp/config.hpp>
-#include <harnesscpp/error.hpp>
+#include <harness/config.hpp>
+#include <harness/error.hpp>
 #include <optional>
 #include <schemacpp/json.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
 
-namespace harnesscpp::detail {
+namespace harness::detail {
 
 struct HttpRequest {
   std::string url{};
@@ -77,4 +77,4 @@ void append_error_body(std::string& body, std::string_view chunk);
 [[nodiscard]] Result<HttpResult> http_post(const HttpRequest& request,
                                            const BodyChunkSink& body_sink);
 
-} // namespace harnesscpp::detail
+} // namespace harness::detail

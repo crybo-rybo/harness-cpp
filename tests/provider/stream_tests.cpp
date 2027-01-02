@@ -12,12 +12,12 @@
 
 namespace {
 
-using namespace harnesscpp;
-using namespace harnesscpp::detail;
-using namespace harnesscpp::test_fixtures;
+using namespace harness;
+using namespace harness::detail;
+using namespace harness::test_fixtures;
 
 [[nodiscard]] std::string stream_fixture() {
-  return harnesscpp::test_fixtures::anthropic_fixture("stream.sse");
+  return harness::test_fixtures::anthropic_fixture("stream.sse");
 }
 
 // Every decoded event of the whole response lands in one caller-owned sink, so

@@ -12,9 +12,9 @@
 
 namespace {
 
-using namespace harnesscpp;
-using namespace harnesscpp::detail;
-using namespace harnesscpp::test_fixtures;
+using namespace harness;
+using namespace harness::detail;
+using namespace harness::test_fixtures;
 
 constexpr auto weather_arguments =
     std::string_view{R"({"city":"Paris","options":{"units":"metric","verbose":true}})"};
@@ -118,15 +118,15 @@ struct ToolHistoryFixture {
 TEST_CASE("Anthropic request over a tool history matches the encoder golden") {
   const ToolHistoryFixture data{};
   const auto body = encoded_body(anthropic_config(), data.make_request());
-  CHECK(canonical(body) == canonical(harnesscpp::test_fixtures::anthropic_fixture(
+  CHECK(canonical(body) == canonical(harness::test_fixtures::anthropic_fixture(
                                "request_tool_history.json")));
 }
 
 TEST_CASE("OpenAI request over a tool history matches the encoder golden") {
   const ToolHistoryFixture data{};
   const auto body = encoded_body(openai_config(), data.make_request());
-  CHECK(canonical(body) == canonical(harnesscpp::test_fixtures::openai_fixture(
-                               "request_tool_history.json")));
+  CHECK(canonical(body) ==
+        canonical(harness::test_fixtures::openai_fixture("request_tool_history.json")));
 }
 
 TEST_CASE("request encoders omit the options a request leaves unset") {

@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
-#include <harnesscpp/agent.hpp>
+#include <harness/agent.hpp>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -24,7 +24,7 @@
 #include <variant>
 #include <vector>
 
-namespace harnesscpp {
+namespace harness {
 namespace {
 
 using detail::make_error;
@@ -139,7 +139,7 @@ constexpr std::size_t max_tool_argument_depth = schemacpp::max_json_depth - 5;
   if (std::ranges::any_of(config.extra_headers, [](const HttpHeader& header) {
         return collides_with_managed_header(header.name);
       })) {
-    return invalid_config("extra header collides with a harness-cpp-managed header");
+    return invalid_config("extra header collides with a harness.cpp-managed header");
   }
   constexpr std::string_view control{"\0\r\n", 3};
   constexpr std::string_view control_and_space{"\0\r\n \t", 5};
@@ -725,4 +725,4 @@ Result<Reply> Agent::run(const std::string_view user_message,
   }
 }
 
-} // namespace harnesscpp
+} // namespace harness

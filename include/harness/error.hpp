@@ -7,9 +7,9 @@
 #include <string>
 #include <string_view>
 
-namespace harnesscpp {
+namespace harness {
 
-/// Programmatic categories for harness-cpp failures.
+/// Programmatic categories for harness.cpp failures.
 enum class ErrorCategory : std::uint8_t {
   /// Configuration failed validation.
   invalid_config,
@@ -40,7 +40,7 @@ enum class ErrorCategory : std::uint8_t {
 /// Returns the enumerator's name, such as "rate_limit".
 [[nodiscard]] std::string_view to_string(ErrorCategory category) noexcept;
 
-/// Error value returned by every fallible harness-cpp operation.
+/// Error value returned by every fallible harness.cpp operation.
 ///
 /// AgentConfig::api_key is redacted from every error leaving Agent::run().
 /// `provider_message` holds cleaned untrusted provider text (up to 1 KiB) for
@@ -51,7 +51,7 @@ struct Error {
   bool retryable{false};
   /// HTTP status of the provider response that produced this error, or zero.
   std::uint16_t http_status{};
-  /// Human-readable harness-cpp diagnostic.
+  /// Human-readable harness.cpp diagnostic.
   std::string message{};
   /// Sanitized provider error identifier prefixed with the dialect, such as
   /// "openai:not_found_error". Empty when unavailable.
@@ -67,10 +67,10 @@ struct Error {
 /// Describes an error in one single-line string for logs or CLI output.
 [[nodiscard]] std::string describe(const Error& error);
 
-/// Result of a fallible harness-cpp operation.
+/// Result of a fallible harness.cpp operation.
 template <typename T> using Result = std::expected<T, Error>;
 
 /// Result of a fallible operation that returns no value on success.
 using Status = Result<void>;
 
-} // namespace harnesscpp
+} // namespace harness

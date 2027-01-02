@@ -8,8 +8,8 @@
 #include <string_view>
 #include <vector>
 
-/// Public C++26 API for the harness-cpp synchronous agent library.
-namespace harnesscpp {
+/// Public C++26 API for the harness.cpp synchronous agent library.
+namespace harness {
 
 /// Wire protocol used by an Agent.
 enum class ProviderDialect : std::uint8_t {
@@ -144,7 +144,7 @@ struct AgentConfig {
   std::string ca_bundle_path{};
   /// Optional proxy URL passed to libcurl.
   std::string proxy{};
-  /// Extra HTTP headers appended verbatim after harness-cpp's own headers.
+  /// Extra HTTP headers appended verbatim after harness.cpp's own headers.
   std::vector<HttpHeader> extra_headers{};
 };
 
@@ -164,4 +164,4 @@ struct Reply {
   std::uint32_t tool_call_count{};
 };
 
-} // namespace harnesscpp
+} // namespace harness

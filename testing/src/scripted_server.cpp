@@ -11,9 +11,9 @@
 #include <deque>
 #include <format>
 #include <future>
-#include <harnesscpp/config.hpp>
-#include <harnesscpp/error.hpp>
-#include <harnesscpp/testing/scripted_server.hpp>
+#include <harness/config.hpp>
+#include <harness/error.hpp>
+#include <harness/testing/scripted_server.hpp>
 #include <memory>
 #include <mutex>
 #include <netinet/in.h>
@@ -29,7 +29,7 @@
 #include <utility>
 #include <vector>
 
-namespace harnesscpp::testing {
+namespace harness::testing {
 namespace {
 
 // How long a blocking step waits before it checks for shutdown or for a client
@@ -473,4 +473,4 @@ std::size_t ScriptedServer::accepted_connections() const {
   return impl_->accepted_connections;
 }
 
-} // namespace harnesscpp::testing
+} // namespace harness::testing
